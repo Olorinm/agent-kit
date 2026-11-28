@@ -84,7 +84,7 @@ test("Claude keeps stable instructions separate from current context across nati
   );
 });
 test("Claude shows the model the images the API takes and leaves an image of another type out of the turn", async (t) => {
-  const png = { mediaType: "image/png", data: "iVBORw0KGgo=" };
+  const png = { mediaType: "image/PNG; charset=binary", data: "iVBORw0KGgo=" };
   const svg = { mediaType: "image/svg+xml", data: "PHN2Zy8+" };
   const mixed = await run(agent(t), { images: [svg, png] });
   assert.equal(terminal(mixed).status, "completed");

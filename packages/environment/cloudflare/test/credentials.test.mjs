@@ -196,7 +196,7 @@ test("an Anthropic key for the operator's own endpoint is stored with it, shown 
   assert.equal(view.baseUrl, "https://relay.example.test/api");
   assert.doesNotMatch(JSON.stringify(view), /relay-secret/);
   assert.deepEqual(parseModelCredential({ service: "anthropic", mode: "api_key", apiKey: "sk-ant" }), { service: "anthropic", mode: "api_key", apiKey: "sk-ant" });
-  for (const baseUrl of ["", "http://relay.example.test", "https://relay.example.test?x=1", "https://api.anthropic.com", "https://127.0.0.1", 1, null])
+  for (const baseUrl of ["", "http://relay.example.test", "https://relay.example.test?x=1", "https://api.anthropic.com", "https://api.deepseek.com/anthropic", "https://registry.npmjs.org", "https://127.0.0.1", 1, null])
     assert.throws(() => parseModelCredential({ service: "anthropic", mode: "api_key", apiKey: "k", baseUrl }), { message: "invalid_model_credential" }, String(baseUrl));
   for (const service of ["deepseek", "github"])
     assert.throws(() => parseModelCredential({ service, mode: service === "github" ? "token" : "api_key", [service === "github" ? "accessToken" : "apiKey"]: "k", baseUrl: "https://relay.example.test" }), { message: "invalid_model_credential" });

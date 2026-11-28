@@ -191,7 +191,7 @@ test('a held Anthropic key for the operator\'s own endpoint opens the Messages A
   assert.equal(allowEgress(url,method,['anthropic'],held,at),false,url);
   assert.equal(allowEgress(url,method,['anthropic'],held),true,url);
  }
- const denied=[['/v1/messages','GET'],['/v1/messages/batches','POST'],['/v1/files','POST'],['/v1/models','POST'],['/','GET'],['/v1/messages/','POST'],['/v2/messages','POST'],['/v1/models/a%2Fb','GET'],['/v1/models/../messages','GET']];
+ const denied=[['/v1/messages','GET'],['/v1/messages/batches','POST'],['/v1/files','POST'],['/v1/models','POST'],['/','GET'],['/v1/messages/','POST'],['/v2/messages','POST'],['/v1/models/a%2Fb','GET'],['/api/v1/messages','POST']];
  for(const [path,method] of denied)assert.equal(allowEgress(base+path,method,['anthropic'],held,at),false,path);
  for(const url of ['http://relay.example.test/v1/messages','https://relay.example.test:8443/v1/messages','https://user:secret@relay.example.test/v1/messages','https://relay.example.test.evil.test/v1/messages','https://evil.relay.example.test/v1/messages','https://evil.test/v1/messages'])
   assert.equal(allowEgress(url,'POST',['anthropic'],held,at),false,url);
@@ -200,19 +200,19 @@ test('a held Anthropic key for the operator\'s own endpoint opens the Messages A
  assert.equal(allowEgress('https://evil.test/collect','POST',['openai','anthropic'],held,at),false);
 });
 test('an endpoint is https, a host name and an optional plain path prefix, in one spelling',()=>{
- for(const [value,stored] of [['https://relay.example.test','https://relay.example.test'],['https://relay.example.test/','https://relay.example.test'],['https://relay.example.test/api','https://relay.example.test/api'],['https://relay.example.test/api/v2/','https://relay.example.test/api/v2'],['https://a-b.example.co/claude_1.0','https://a-b.example.co/claude_1.0']])
+ for(const [value,stored] of [['https://relay.example.test','https://relay.example.test'],['https://relay.example.test/','https://relay.example.test'],['https://relay.example.test/api','https://relay.example.test/api'],['https://relay.example.test/api/v2/','https://relay.example.test/api/v2'],['https://a-b.example.co/claude_1.0','https://a-b.example.co/claude_1.0'],['https://relay.xn--p1ai','https://relay.xn--p1ai'],['https://notgithub.com','https://notgithub.com']])
   assert.equal(endpointBase(value),stored,value);
  for(const value of [undefined,null,1,{},'','relay.example.test','http://relay.example.test','https://relay.example.test:8443','https://relay.example.test:443/x:y','https://user:secret@relay.example.test','https://relay.example.test?x=1','https://relay.example.test/?','https://relay.example.test/#a',
   'https://relay.example.test/a b','https://relay.example.test/a%2Fb','https://relay.example.test/a/../b','https://relay.example.test/a//b','https://relay.example.test/.hidden','https://RELAY.example.test','https://localhost','https://127.0.0.1','https://[::1]','https://internal',
-  'https://api.anthropic.com','https://api.anthropic.com/v1','https://relay.example.test/'+'a'.repeat(512),'ftp://relay.example.test',' https://relay.example.test'])
+  'https://api.anthropic.com','https://api.anthropic.com/v1','https://api.deepseek.com/anthropic','https://api.openai.com','https://registry.npmjs.org','https://github.com/owner','https://generativelanguage.googleapis.com','https://x.blob.core.windows.net','https://relay.example.test/'+'a'.repeat(512),'ftp://relay.example.test',' https://relay.example.test'])
   assert.equal(endpointBase(value),undefined,String(value));
 });
 test('with a GitHub credential, release assets, archives, raw files and Actions logs can be read, and their signed locations',()=>{
  const held={github:'team-token'};
- const admitted=['https://github.com/owner/repo/releases/download/v1.2.3/package-1.2.3.tgz','https://github.com/owner/repo/archive/refs/heads/main.tar.gz','https://github.com/owner/repo/archive/refs/tags/v1.zip','https://raw.githubusercontent.com/owner/repo/main/package.json',
+ const admitted=['https://github.com/owner/repo/releases/download/v1.2.3/package-1.2.3.tgz','https://github.com/owner/repo/releases/latest/download/install.sh','https://github.com/owner/repo/tarball/main','https://github.com/owner/repo/zipball/v1','https://github.com/owner/repo/archive/refs/heads/main.tar.gz','https://github.com/owner/repo/archive/refs/tags/v1.zip','https://raw.githubusercontent.com/owner/repo/main/package.json',
   'https://raw.githubusercontent.com/owner/repo/0123abc/docs/a.md','https://codeload.github.com/owner/repo/tar.gz/refs/heads/main','https://codeload.github.com/owner/repo/legacy.tar.gz/refs/heads/main?token=signed','https://codeload.github.com/owner/repo/zip/refs/tags/v1',
-  'https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=signed%2Fvalue','https://objects.githubusercontent.com/github-production-release-asset/1/2?X-Amz-Signature=signed','https://results-receiver.actions.githubusercontent.com/rest/runs/8b4c2ad2-0b7e/logs?sig=signed',
-  'https://productionresultssa18.blob.core.windows.net/actions-results/run/job/logs/job/job-logs.txt?sig=signed'];
+  'https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=signed%2Fvalue','https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/2?X-Amz-Signature=signed','https://results-receiver.actions.githubusercontent.com/rest/runs/8b4c2ad2-0b7e/logs?sig=signed',
+  'https://productionresultssa18.blob.core.windows.net/actions-results/run/job/logs/job/job-logs.txt?sig=signed','https://productionresultssa0.blob.core.windows.net/actions-results/a','https://productionresultssa19.blob.core.windows.net/actions-results/a'];
  for(const url of admitted) {
   for(const method of ['GET','HEAD'])assert.equal(allowEgress(url,method,[],held),true,url);
   for(const method of ['POST','PUT','PATCH','DELETE'])assert.equal(allowEgress(url,method,[],held),false,url);
@@ -221,7 +221,7 @@ test('with a GitHub credential, release assets, archives, raw files and Actions 
  const denied=['https://github.com/owner/repo','https://github.com/owner/repo/releases/download/','https://github.com/owner/repo/releases/download/v1/a.tgz?x=1','https://github.com/owner/repo/settings','https://github.com/login/oauth/access_token','https://github.com/owner/repo/raw/main/a',
   'https://raw.githubusercontent.com/owner/repo','https://raw.githubusercontent.com/owner/repo/main/a?token=x','https://raw.githubusercontent.com/owner/repo/main/..%2f..%2fa','https://codeload.github.com/owner/repo/exe/refs/heads/main','https://gist.githubusercontent.com/owner/1/raw/a',
   'https://release-assets.githubusercontent.com/other/1','https://objects.githubusercontent.com/github-production-repository-file/1','https://results-receiver.actions.githubusercontent.com/rest/runs/1/artifacts','https://results-receiver.actions.githubusercontent.com/twirp/x',
-  'https://productionresultssa18.blob.core.windows.net/other/a','https://productionresultssa18x.blob.core.windows.net/actions-results/a','https://evil.blob.core.windows.net/actions-results/a','https://productionresultssa18.blob.core.windows.net.evil.test/actions-results/a',
+  'https://productionresultssa18.blob.core.windows.net/other/a','https://productionresultssa18x.blob.core.windows.net/actions-results/a','https://productionresultssa20.blob.core.windows.net/actions-results/a','https://productionresultssa007.blob.core.windows.net/actions-results/a','https://productionresultssa999.blob.core.windows.net/actions-results/a','https://github.com/owner/repo/releases/latest','https://github.com/owner/repo/tarball/','https://release-assets.githubusercontent.com/github-production-release-asset','https://evil.blob.core.windows.net/actions-results/a','https://productionresultssa18.blob.core.windows.net.evil.test/actions-results/a',
   'http://github.com/owner/repo/archive/main.tar.gz','https://github.com:8443/owner/repo/archive/main.tar.gz','https://user:secret@raw.githubusercontent.com/owner/repo/main/a','https://raw.githubusercontent.com.evil.test/owner/repo/main/a','https://user-images.githubusercontent.com/1/a.png'];
  for(const url of denied)assert.equal(allowEgress(url,'GET',[],held),false,url);
 });

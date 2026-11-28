@@ -1,6 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { UUID, equalSecret, signAccess, verifyAccess, createSpec, lifetime, strings, codexAuthUsers } from "./security.mjs";
-import { allowEgress, githubDestination, anthropicEndpoint, accountRefusal, modelServices, modelAccounts, modelCredentials, DEFAULT_MODEL_SERVICES } from "./egress.mjs";
+import { allowEgress, githubDestination, githubDownload, anthropicEndpoint, accountRefusal, modelServices, modelAccounts, modelCredentials, DEFAULT_MODEL_SERVICES } from "./egress.mjs";
 import { CREDENTIAL_ID, GOOGLE_API_HOST, parseModelCredential, credentialView, needsRefresh, refreshOpenAiToken, injectOpenAiAuth, injectGoogleAuth, injectServiceAuth, placeholderAuth, installGuestAuth } from "./credentials.mjs";
 import { installAge, archiveAgent } from "./backup";
 
@@ -205,20 +205,22 @@ export class AgentEgress extends WorkerEntrypoint<Env, { modelServices?: readonl
   async fetch(request: Request) {
     const credentials = this.ctx.props.modelCredentials, endpoints = this.ctx.props.modelEndpoints;
     const target = new URL(request.url), host = target.hostname;
-    if (!allowEgress(request.url, request.method, this.ctx.props.modelServices ?? DEFAULT_MODEL_SERVICES, credentials, endpoints)) {
-      // What a guest was refused, for the operator: the destination without its query, which may carry a secret.
-      console.log(JSON.stringify({ event: "egress_refused", method: request.method, host, path: target.pathname.slice(0, 200) }));
-      return json({error:"destination_not_allowed"},403);
-    }
+    // What a guest was refused and why, for the operator: the destination without its query, which may carry a secret.
+    const refuse = (error: string, status = 403) => {
+      console.log(JSON.stringify({ event: "egress_refused", error, method: request.method, host, path: target.pathname.slice(0, 200) }));
+      return json({ error }, status);
+    };
+    if (!allowEgress(request.url, request.method, this.ctx.props.modelServices ?? DEFAULT_MODEL_SERVICES, credentials, endpoints))
+      return refuse("destination_not_allowed");
     // Every request, a WebSocket upgrade included, is checked before anything is sent upstream.
     if (credentials && Object.hasOwn(credentials, "openai") && (host === "chatgpt.com" || host === "api.openai.com")) {
       const store = this.env.CATALOG.getByName("credentials");
       let resolved;
       try { resolved = await store.resolveOpenAiCredential(credentials.openai); }
-      catch { return json({ error: "model_credential_refresh_failed" }, 502); }
-      if (!resolved) return json({ error: "model_credential_missing" }, 403);
+      catch { return refuse("model_credential_refresh_failed", 502); }
+      if (!resolved) return refuse("model_credential_missing");
       const injected = injectOpenAiAuth(request.url, request.headers, resolved, this.ctx.props.modelAccounts);
-      if (injected.error) return json({ error: injected.error }, 403);
+      if (injected.error) return refuse(injected.error);
       const retryable = request.headers.get("upgrade") === null && resolved.mode === "chatgpt" && resolved.renewable;
       const retryCopy = retryable ? request.clone() : undefined;
       const response = await fetch(new Request(request, { headers: injected.headers }), { redirect: "manual" });
@@ -238,14 +240,21 @@ export class AgentEgress extends WorkerEntrypoint<Env, { modelServices?: readonl
       githubDestination(target, request.method) ? "github" : undefined;
     if (service && credentials && Object.hasOwn(credentials, service)) {
       const resolved = await this.env.CATALOG.getByName("credentials").resolveServiceCredential(credentials[service], service);
-      if (!resolved) return json({ error: "model_credential_missing" }, 403);
+      if (!resolved) return refuse("model_credential_missing");
       const injected = service === "google" ? injectGoogleAuth(request.url, request.headers, resolved) :
         injectServiceAuth(request, service, resolved);
-      if (injected.error || !injected.headers) return json({ error: injected.error ?? "model_credential_invalid" }, 403);
+      if (injected.error || !injected.headers) return refuse(injected.error ?? "model_credential_invalid");
       return fetch(new Request(new Request(injected.url, request), { headers: injected.headers }), { redirect: "manual" });
     }
     const refusal = accountRefusal(request.url, request.headers, this.ctx.props.modelAccounts);
-    if (refusal) return json({error:refusal},403);
+    if (refusal) return refuse(refusal);
+    // A download beside Git and the API goes out without the token, and without the placeholder a tool may have
+    // attached in its place: a public file needs neither and a signed location carries its own.
+    if (credentials && Object.hasOwn(credentials, "github") && githubDownload(target, request.method)) {
+      const headers = new Headers(request.headers);
+      for (const name of ["authorization", "cookie"]) headers.delete(name);
+      return fetch(new Request(request, { headers }), { redirect: "manual" });
+    }
     return fetch(request, {redirect:"manual"});
   }
 }

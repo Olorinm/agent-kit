@@ -55,9 +55,13 @@ export interface ClaudeRunRequest {
     context: InteractionContext,
   ): Promise<JsonValue | undefined>;
 }
-/** Whether the Messages API takes an image of this media type as an image block. */
-export const claudeImage = (mediaType: string) =>
-  ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(mediaType);
+/** The media type the Messages API takes this image under as an image block, when it takes it at all. */
+export function claudeImage(mediaType: string) {
+  const type = mediaType.split(";")[0]!.trim().toLowerCase();
+  return ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(type)
+    ? (type as "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+    : undefined;
+}
 
 export interface ClaudeAgentOptions {
   command?: string;
@@ -486,7 +490,7 @@ export class ClaudeAgent {
             type: "image" as const,
             source: {
               type: "base64" as const,
-              media_type: image.mediaType as "image/png",
+              media_type: claudeImage(image.mediaType)!,
               data: image.data,
             },
           })),

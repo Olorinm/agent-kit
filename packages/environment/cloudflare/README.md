@@ -171,7 +171,7 @@ Agent filesystems. No separate KMS subscription is required for this design.
 The outside-of-guest egress Worker denies arbitrary destinations. It admits only the
 reviewed model endpoints, native Codex read-only workspace routing discovery, read-only npm and Python package fetches, signed Debian package
 repositories and GitHub endpoints selected by the operator. The container cannot widen the policy. A refused request is logged as
-`{"event":"egress_refused","method","host","path"}`, without its query. The ephemeral Cloudflare TLS
+`{"event":"egress_refused","error","method","host","path"}`, without its query. The ephemeral Cloudflare TLS
 inspection CA is added to the system and Node trust stores before Host starts.
 Read `src/egress.mjs` when changing native runtime dependencies; do not disable TLS
 verification to fix a failed request.
@@ -271,7 +271,7 @@ Include the corresponding model service (`anthropic`, `google`, or `deepseek`) i
 GitHub HTTPS clone/fetch/push, REST/GraphQL (including pull requests) and release uploads run with the selected token's scopes.
 Each response redirect goes back through the egress policy. With the binding the guest can also read, with `GET` and `HEAD` and
 without the token: release assets and source archives on `github.com`, `raw.githubusercontent.com`, `codeload.github.com`, and the
-signed locations GitHub redirects release assets and Actions logs to. So `gh release download`, `gh run view --log` and a plain
+signed locations GitHub redirects release assets and Actions logs and artifacts to. So `gh release download`, `gh run view --log` and a plain
 download of a public file work; a raw file of a private repository is read through the API. GitHub Enterprise, SSH and Git LFS
 require additional routes.
 The Cloudflare starter installs `gh` for this binding. `GH_TOKEN` and the native CLI fallback `hosts.yml` hold a placeholder.
@@ -280,7 +280,8 @@ The model bindings supply placeholders for `ANTHROPIC_API_KEY` and `DEEPSEEK_API
 - An Anthropic key stored with `baseUrl` (`https://host` with an optional path prefix) is for that endpoint. The
   guest of an environment that selects it starts with `ANTHROPIC_BASE_URL` set to it, its Messages and Models calls
   there are admitted and get the key, and `api.anthropic.com` is closed to it. The endpoint is fixed when the
-  container starts: storing another one under the same ID applies from the environment's next start.
+  container starts: storing another one under the same ID applies from the environment's next start. It cannot be
+  on a host the gateway has rules of its own for, such as another model provider's.
 
 - With `modelCredentials.google`, a request to `generativelanguage.googleapis.com` loses every credential the
   guest sent (the `X-Goog-Api-Key` and `Authorization` headers, the `key`, `access_token` and `oauth_token` query
