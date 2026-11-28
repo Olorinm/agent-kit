@@ -1,6 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { UUID, equalSecret, signAccess, verifyAccess, createSpec, lifetime, strings, codexAuthUsers } from "./security.mjs";
-import { allowEgress, githubDestination, accountRefusal, modelServices, modelAccounts, modelCredentials, DEFAULT_MODEL_SERVICES } from "./egress.mjs";
+import { allowEgress, githubDestination, anthropicEndpoint, accountRefusal, modelServices, modelAccounts, modelCredentials, DEFAULT_MODEL_SERVICES } from "./egress.mjs";
 import { CREDENTIAL_ID, GOOGLE_API_HOST, parseModelCredential, credentialView, needsRefresh, refreshOpenAiToken, injectOpenAiAuth, injectGoogleAuth, injectServiceAuth, placeholderAuth, installGuestAuth } from "./credentials.mjs";
 import { installAge, archiveAgent } from "./backup";
 
@@ -43,6 +43,8 @@ interface StoredModelCredential {
   accountId?: string;
   clientId?: string;
   apiKey?: string;
+  /** The operator's own endpoint an Anthropic key is for; absent for the official API. */
+  baseUrl?: string;
   expiresAt?: number;
   updatedAt: string;
 }
@@ -53,6 +55,7 @@ interface ResolvedModelCredential {
   accessToken?: string;
   apiKey?: string;
   accountId?: string;
+  baseUrl?: string;
   renewable: boolean;
 }
 /** Public metadata of a stored credential, as `credentialView` builds it. */
@@ -63,6 +66,7 @@ interface ModelCredentialView {
   accountId?: string;
   expiresAt?: string;
   planType?: string;
+  baseUrl?: string;
   renewable: boolean;
   updatedAt: string;
 }
@@ -197,13 +201,16 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 /** This policy executes outside the guest. Guest root cannot change it. */
-export class AgentEgress extends WorkerEntrypoint<Env, { modelServices?: readonly string[]; modelAccounts?: Record<string, string[]>; modelCredentials?: Record<string, string> }> {
+export class AgentEgress extends WorkerEntrypoint<Env, { modelServices?: readonly string[]; modelAccounts?: Record<string, string[]>; modelCredentials?: Record<string, string>; modelEndpoints?: Record<string, string> }> {
   async fetch(request: Request) {
-    const credentials = this.ctx.props.modelCredentials;
-    if (!allowEgress(request.url, request.method, this.ctx.props.modelServices ?? DEFAULT_MODEL_SERVICES, credentials))
+    const credentials = this.ctx.props.modelCredentials, endpoints = this.ctx.props.modelEndpoints;
+    const target = new URL(request.url), host = target.hostname;
+    if (!allowEgress(request.url, request.method, this.ctx.props.modelServices ?? DEFAULT_MODEL_SERVICES, credentials, endpoints)) {
+      // What a guest was refused, for the operator: the destination without its query, which may carry a secret.
+      console.log(JSON.stringify({ event: "egress_refused", method: request.method, host, path: target.pathname.slice(0, 200) }));
       return json({error:"destination_not_allowed"},403);
+    }
     // Every request, a WebSocket upgrade included, is checked before anything is sent upstream.
-    const host = new URL(request.url).hostname;
     if (credentials && Object.hasOwn(credentials, "openai") && (host === "chatgpt.com" || host === "api.openai.com")) {
       const store = this.env.CATALOG.getByName("credentials");
       let resolved;
@@ -226,8 +233,9 @@ export class AgentEgress extends WorkerEntrypoint<Env, { modelServices?: readonl
       }
       return response;
     }
-    const service = host === GOOGLE_API_HOST ? "google" : host === "api.anthropic.com" ? "anthropic" : host === "api.deepseek.com" ? "deepseek" :
-      githubDestination(new URL(request.url), request.method) ? "github" : undefined;
+    const service = host === GOOGLE_API_HOST ? "google" : host === "api.deepseek.com" ? "deepseek" :
+      host === "api.anthropic.com" || endpoints?.anthropic && anthropicEndpoint(target, request.method, endpoints.anthropic) ? "anthropic" :
+      githubDestination(target, request.method) ? "github" : undefined;
     if (service && credentials && Object.hasOwn(credentials, service)) {
       const resolved = await this.env.CATALOG.getByName("credentials").resolveServiceCredential(credentials[service], service);
       if (!resolved) return json({ error: "model_credential_missing" }, 403);
@@ -311,7 +319,8 @@ export class Catalog extends DurableObject<Env> {
     if (!found) return null;
     const metadata = { service: found.service, mode: found.mode, renewable: false };
     if (found.service !== service) return metadata;
-    return service === "github" ? { ...metadata, accessToken: found.accessToken } : { ...metadata, apiKey: found.apiKey };
+    return service === "github" ? { ...metadata, accessToken: found.accessToken }
+      : { ...metadata, apiKey: found.apiKey, ...(found.baseUrl ? { baseUrl: found.baseUrl } : {}) };
   }
 }
 
@@ -364,6 +373,10 @@ export class AgentSandbox extends DurableObject<Env> {
     const usage = await this.runtimeUsage();
     if (usage.usedMs >= Number(this.env.DAILY_RUNTIME_MINUTES) * 60000) throw new ApiError("daily_runtime_limit",429);
     const readyFile = "/run/mau-network-ready-" + crypto.randomUUID();
+    // The operator's own endpoint of a held Anthropic key, fixed for this start: the guest is pointed at it and the
+    // egress policy admits it. A key stored for another endpoint later is refused there until the next start.
+    const anthropic = r.modelCredentials?.anthropic;
+    const endpoint = anthropic ? (await this.env.CATALOG.getByName("credentials").getCredential(anthropic))?.baseUrl : undefined;
     // No image fallback on an expired or missing snapshot.
     this.container.start({
       ...(restore ? { containerSnapshot: { id: r.snapshot!.id } } : { image: "cloudflare/debian-trixie" }),
@@ -373,11 +386,12 @@ export class AgentSandbox extends DurableObject<Env> {
       instance: { vcpu: 2, memoryMib: 6144, diskMb: 10000 },
       env: {...r.env,
         ...(r.modelCredentials?.anthropic ? { ANTHROPIC_API_KEY: "gateway-managed" } : {}),
+        ...(endpoint ? { ANTHROPIC_BASE_URL: endpoint } : {}),
         ...(r.modelCredentials?.github ? { GH_TOKEN: "gateway-managed" } : {}),
         ...(r.modelCredentials?.deepseek ? { DEEPSEEK_API_KEY: "gateway-managed" } : {}),
         NODE_EXTRA_CA_CERTS:"/etc/cloudflare/certs/cloudflare-containers-ca.crt"},
     });
-    const egress = this.ctx.exports.AgentEgress({props:{modelServices:r.modelServices??DEFAULT_MODEL_SERVICES,...(r.modelAccounts?{modelAccounts:r.modelAccounts}:{}),...(r.modelCredentials?{modelCredentials:r.modelCredentials}:{})}});
+    const egress = this.ctx.exports.AgentEgress({props:{modelServices:r.modelServices??DEFAULT_MODEL_SERVICES,...(r.modelAccounts?{modelAccounts:r.modelAccounts}:{}),...(r.modelCredentials?{modelCredentials:r.modelCredentials}:{}),...(endpoint?{modelEndpoints:{anthropic:endpoint}}:{})}});
     await this.container.interceptAllOutboundHttp(egress);
     await this.container.interceptOutboundHttps("*",egress);
     await this.container.setInactivityTimeout(6 * 3600000);

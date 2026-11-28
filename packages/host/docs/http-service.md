@@ -301,7 +301,7 @@ Custom runtimes must explicitly enable attachment delivery through `inputs.attac
 | Runtime | Image input | Other attachments |
 | --- | --- | --- |
 | Codex | Native image input items | Native audio input items; other files keep workspace paths |
-| Claude | Native SDK image blocks (PNG/JPEG/GIF/WebP) | Native PDF document blocks; other files keep workspace paths |
+| Claude | Native SDK image blocks (PNG/JPEG/GIF/WebP); an image of another type keeps its workspace path | Native PDF document blocks; other files keep workspace paths |
 | Pi 1.2 | Native image content | Workspace file paths |
 | OpenCode / Kimi ACP | Image blocks, subject to negotiated capability | Negotiated audio and embedded text resources; OpenCode also accepts embedded blobs, while Kimi 2.2 explicitly rejects them. Original files remain in the workspace |
 | Antigravity ACP | Image blocks, subject to negotiated capability | Negotiated embedded resources; no audio prompt capability in 1.5.15 |

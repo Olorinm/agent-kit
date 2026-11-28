@@ -83,6 +83,18 @@ test("Claude keeps stable instructions separate from current context across nati
     true,
   );
 });
+test("Claude shows the model the images the API takes and leaves an image of another type out of the turn", async (t) => {
+  const png = { mediaType: "image/png", data: "iVBORw0KGgo=" };
+  const svg = { mediaType: "image/svg+xml", data: "PHN2Zy8+" };
+  const mixed = await run(agent(t), { images: [svg, png] });
+  assert.equal(terminal(mixed).status, "completed");
+  const shown = JSON.parse(mixed.find((event) => event.type === "model.response").text);
+  assert.deepEqual(shown.map((block) => block.type), ["text", "image"]);
+  assert.deepEqual(shown[1].source, { type: "base64", media_type: "image/png", data: png.data });
+  const none = await run(agent(t), { sessionId: "svg-only", images: [svg] });
+  assert.equal(terminal(none).status, "completed");
+  assert.equal(none.find((event) => event.type === "model.response").text, "Current contents\n\nhello");
+});
 test("Claude in-process MCP tool reaches the product exactly once", async (t) => {
   let calls = 0;
   const events = await run(agent(t), {

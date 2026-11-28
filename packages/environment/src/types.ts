@@ -9,7 +9,9 @@ export interface EnvironmentInfo extends EnvironmentRef {
 export type ModelCredentialInput =
   | { service: "openai"; mode: "chatgpt"; accessToken: string; refreshToken?: string; accountId?: string; clientId?: string }
   | { service: "openai"; mode: "api_key"; apiKey: string }
-  | { service: "google" | "deepseek" | "anthropic"; mode: "api_key"; apiKey: string }
+  | { service: "google" | "deepseek"; mode: "api_key"; apiKey: string }
+  /** `baseUrl`: the operator's own Anthropic-compatible endpoint (`https://host` with an optional path prefix) the key is for, in place of the official API. */
+  | { service: "anthropic"; mode: "api_key"; apiKey: string; baseUrl?: string }
   | { service: "github"; mode: "token"; accessToken: string };
 export interface ModelCredentialInfo {
   id: string;
@@ -17,6 +19,8 @@ export interface ModelCredentialInfo {
   mode: ModelCredentialInput["mode"];
   accountId?: string;
   expiresAt?: string;
+  /** The operator's own endpoint an Anthropic key is for. */
+  baseUrl?: string;
   renewable: boolean;
   updatedAt: string;
 }
