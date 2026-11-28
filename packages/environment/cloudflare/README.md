@@ -170,7 +170,7 @@ Agent filesystems. No separate KMS subscription is required for this design.
 
 The outside-of-guest egress Worker denies arbitrary destinations. It admits only the
 reviewed model endpoints, native Codex read-only workspace routing discovery, read-only npm and Python package fetches, signed Debian package
-repositories and GitHub endpoints selected by the operator. The container cannot widen the policy. A refused request is logged as
+repositories and GitHub endpoints selected by the operator. The container cannot widen the policy. The registry is read with `GET` and `HEAD`, a scoped package's metadata (`/@scope%2fname`) included. A refused request is logged as
 `{"event":"egress_refused","error","method","host","path"}`, without its query. The ephemeral Cloudflare TLS
 inspection CA is added to the system and Node trust stores before Host starts.
 Read `src/egress.mjs` when changing native runtime dependencies; do not disable TLS
