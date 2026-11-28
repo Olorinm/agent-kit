@@ -55,6 +55,14 @@ export interface ClaudeRunRequest {
     context: InteractionContext,
   ): Promise<JsonValue | undefined>;
 }
+/** The media type the Messages API takes this image under as an image block, when it takes it at all. */
+export function claudeImage(mediaType: string) {
+  const type = mediaType.split(";")[0]!.trim().toLowerCase();
+  return ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(type)
+    ? (type as "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+    : undefined;
+}
+
 export interface ClaudeAgentOptions {
   command?: string;
   env?: NodeJS.ProcessEnv;
@@ -464,29 +472,25 @@ export class ClaudeAgent {
         request.mode === "compact"
           ? `/compact${request.input ? " " + request.input : ""}`
           : [request.context, request.input].filter(Boolean).join("\n\n");
-      if (
-        request.images?.some(
-          (image) =>
-            !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(
-              image.mediaType,
-            ),
-        )
-      )
-        throw new Error("claude_image_type_unsupported");
+      // An image of a type the API does not take is not shown to the model. A caller that attaches files tells it
+      // where they are in the workspace, so it can still be opened there.
+      const images = request.images?.filter((image) =>
+        claudeImage(image.mediaType),
+      );
       inputQueue = new AsyncEventQueue<SDKUserMessage>();
       const initial = userMessage(prompt, sessionId);
       if (request.content && request.mode !== "compact")
         initial.message.content = Array.isArray(request.content)
           ? [{ type: "text", text: prompt }, ...request.content]
           : prompt + "\n" + request.content;
-      else if (request.images?.length)
+      else if (images?.length)
         initial.message.content = [
           { type: "text", text: prompt },
-          ...request.images.map((image) => ({
+          ...images.map((image) => ({
             type: "image" as const,
             source: {
               type: "base64" as const,
-              media_type: image.mediaType as "image/png",
+              media_type: claudeImage(image.mediaType)!,
               data: image.data,
             },
           })),

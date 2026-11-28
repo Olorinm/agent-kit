@@ -1,3 +1,5 @@
+/** The Anthropic Messages API as a guest may use it, on the official host and on an operator's own endpoint. */
+const anthropicPath=(path,method)=>method==='POST'&&['/v1/messages','/v1/messages/count_tokens'].includes(path)||method==='GET'&&/^\/v1\/models(?:\/[^/]+)?$/.test(path);
 /** Reviewed model endpoints. The trusted product selects services per environment; adding one is a source change. */
 const rules=new Map([
  ['openai',(u,method)=>{
@@ -12,8 +14,7 @@ const rules=new Map([
  }],
  ['anthropic',(u,method)=>{
   // Inference, token counting and model discovery only. Files, batches, admin and OAuth remain denied.
-  if(u.hostname!=='api.anthropic.com')return false;
-  return method==='POST'&&['/v1/messages','/v1/messages/count_tokens'].includes(u.pathname)||method==='GET'&&/^\/v1\/models(?:\/[^/]+)?$/.test(u.pathname);
+  return u.hostname==='api.anthropic.com'&&anthropicPath(u.pathname,method);
  }],
  ['google',(u,method,held)=>{
   if(u.hostname!=='generativelanguage.googleapis.com')return false;
@@ -25,8 +26,8 @@ const rules=new Map([
   // Gemini API key (`modelProvider: "gemini"`). The gateway cannot tell whose key a request carries, so a guest that
   // is talked into it could use someone else's key; with files, caches or tuning admitted it could put the owner's
   // files into that person's project. Model listing and every other method stay closed for the same reason.
-  // In both cases its Google sign-in (the Cloud Code backend, OAuth) needs a desktop keyring and is not admitted, nor
-  // is any other Google host.
+  // In both cases its Google sign-in (the Cloud Code backend, OAuth) is another service, `google-account`, and no
+  // other Google host is admitted.
   return method==='POST'&&/^\/v1beta\/models\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}:streamGenerateContent$/.test(u.pathname);
  }],
  ['deepseek',(u,method,held)=>{
@@ -35,6 +36,16 @@ const rules=new Map([
   if (u.pathname === '/anthropic/v1/messages') return method === 'POST';
   if (u.pathname === '/anthropic/v1/files') return method === 'GET' || method === 'POST';
   return (method === 'GET' || method === 'DELETE') && /^\/anthropic\/v1\/files\/[A-Za-z0-9_-]+$/.test(u.pathname);
+ }],
+ ['google-account',(u,method)=>{
+  // Antigravity (`agy`) signed in with a Google account. The sign-in file is in the guest, so the gateway cannot tell
+  // whose token a request carries: only what a turn needs is admitted. Code Assist calls on the two backends the
+  // CLI uses, the renewal of its access token, and the lookup of the account it is signed in as. Telemetry, Drive,
+  // the consent pages and every other Google host stay closed.
+  if(['daily-cloudcode-pa.googleapis.com','cloudcode-pa.googleapis.com'].includes(u.hostname))return method==='POST'&&/^\/v1internal:[A-Za-z]{1,64}$/.test(u.pathname);
+  if(u.hostname==='oauth2.googleapis.com')return method==='POST'&&u.pathname==='/token'&&!u.search;
+  if(u.hostname==='www.googleapis.com')return method==='GET'&&u.pathname==='/oauth2/v2/userinfo';
+  return false;
  }],
 ]);
 export const MODEL_SERVICES=Object.freeze([...rules.keys()]);
@@ -71,6 +82,46 @@ export function modelCredentials(value) {
  if(value===undefined)return undefined;
  if(!value||typeof value!=='object'||Array.isArray(value)||Object.entries(value).some(([name,id])=>!CREDENTIAL_SERVICES.includes(name)||typeof id!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id)))throw new Error('invalid_model_credentials');
  return value;
+}
+/**
+ * Read-only GitHub content beside Git and the API: release assets, source archives, raw files and Actions logs and
+ * artifacts, with the signed locations GitHub redirects them to. Admitted with a GitHub credential, sent without it: a public
+ * file needs none and a signed location carries its own.
+ */
+export function githubDownload(u, method) {
+ if (u.protocol !== 'https:' || u.username || u.password || u.port || !['GET','HEAD'].includes(method) || /%2f|%5c|%2e|\\/i.test(u.pathname)) return false;
+ if (u.hostname === 'github.com') return !u.search && /^\/[\w.-]+\/[\w.-]+\/(releases\/download|releases\/latest\/download|archive|tarball|zipball)\/./.test(u.pathname);
+ if (u.hostname === 'raw.githubusercontent.com') return !u.search && /^\/[\w.-]+\/[\w.-]+\/./.test(u.pathname);
+ if (u.hostname === 'codeload.github.com') return /^\/[\w.-]+\/[\w.-]+\/(legacy\.)?(tar\.gz|zip)\/./.test(u.pathname);
+ if (['release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(u.hostname)) return /^\/github-production-release-asset[\w-]*\/./.test(u.pathname);
+ if (u.hostname === 'results-receiver.actions.githubusercontent.com') return /^\/rest\/runs\/[\w-]+\/logs$/.test(u.pathname);
+ // The storage accounts GitHub lists for Actions results, 0 to 19. Another name of the shape could be anyone's.
+ if (/^productionresultssa(?:\d|1\d)\.blob\.core\.windows\.net$/.test(u.hostname)) return u.pathname.startsWith('/actions-results/');
+ return false;
+}
+const RULED_DOMAINS = ['anthropic.com','openai.com','chatgpt.com','googleapis.com','google.com','deepseek.com','github.com','githubusercontent.com',
+ 'npmjs.org','pypi.org','pythonhosted.org','debian.org','windows.net'];
+/**
+ * An operator's own Anthropic-compatible endpoint, as it is stored with the credential sent to it: `https://host`
+ * with an optional path prefix, in one spelling. Undefined for anything else.
+ * @param {unknown} value @returns {string | undefined}
+ */
+export function endpointBase(value) {
+ if (typeof value !== 'string' || value.length > 512 || /[?#\s]/.test(value)) return undefined;
+ let u; try { u = new URL(value); } catch { return undefined; }
+ if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hash || u.href.replace(/\/+$/, '') !== value.replace(/\/+$/, '')) return undefined;
+ if (!/^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/.test(u.hostname)) return undefined;
+ // Not a host this policy has rules of its own for: there another rule could admit a request this key is then added to.
+ if (RULED_DOMAINS.some(domain => u.hostname === domain || u.hostname.endsWith('.' + domain))) return undefined;
+ const path = u.pathname.replace(/\/+$/, '');
+ return /^(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/.test(path) ? u.origin + path : undefined;
+}
+/** Whether a request is one of the Messages API calls on the operator's endpoint. @param {URL} u */
+export function anthropicEndpoint(u, method, base) {
+ const root = endpointBase(base);
+ if (!root || u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+ const { origin, pathname } = new URL(root), prefix = pathname === '/' ? '' : pathname;
+ return u.origin === origin && u.pathname.startsWith(prefix + '/') && anthropicPath(u.pathname.slice(prefix.length), method);
 }
 /** Decodes an unverified JWT payload segment as UTF-8 JSON, or undefined when malformed. */
 export function jwtPayload(token) {
@@ -113,12 +164,18 @@ export function accountRefusal(url, headers, accounts) {
 /**
  * The guest cannot widen this list. Redirects must pass through the policy again.
  * @param {string} url @param {string} method @param {readonly string[]} [services] @param {Record<string,string>} [credentials]
+ * @param {Record<string,string>} [endpoints] Per service, the operator's own endpoint its held credential is for.
  */
-export function allowEgress(url, method, services = DEFAULT_MODEL_SERVICES, credentials = undefined) {
+export function allowEgress(url, method, services = DEFAULT_MODEL_SERVICES, credentials = undefined, endpoints = undefined) {
  const u=new URL(url);
  if(['deb.debian.org','security.debian.org'].includes(u.hostname)&&['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.port&&!u.search&&['GET','HEAD'].includes(method)&&/^\/(debian|debian-security)\//.test(u.pathname)&&!/%2f|%5c|%2e|\\/i.test(u.pathname))return true;
  if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||/%2f|%5c|%2e|\\/i.test(u.pathname))return false;
- if(credentials && Object.hasOwn(credentials, 'github') && githubDestination(u, method)) return true;
+ if(credentials && Object.hasOwn(credentials, 'github') && (githubDestination(u, method) || githubDownload(u, method))) return true;
+ // A held Anthropic credential for the operator's own endpoint is sent there and nowhere else.
+ if(endpoints && Object.hasOwn(endpoints, 'anthropic')) {
+  if(u.hostname==='api.anthropic.com')return false;
+  if(credentials && Object.hasOwn(credentials, 'anthropic') && services.includes('anthropic') && anthropicEndpoint(u, method, endpoints.anthropic))return true;
+ }
  // When the gateway holds and refreshes OpenAI credentials itself, the guest has no reason to call auth.openai.com.
  if(credentials&&Object.hasOwn(credentials,'openai')&&u.hostname==='auth.openai.com')return false;
  if(services.some(name=>rules.get(name)?.(u,method,Boolean(credentials&&Object.hasOwn(credentials,name)))))return true;
@@ -127,5 +184,8 @@ export function allowEgress(url, method, services = DEFAULT_MODEL_SERVICES, cred
   return ['/antigravity-public/antigravity-cli/1.5.15-5514532022517760/linux-x64/cli_linux_x64.tar.gz',
    '/antigravity-public/antigravity-cli/1.5.15-5514532022517760/linux-arm/cli_linux_arm64.tar.gz'].includes(u.pathname);
  if(u.hostname==='registry.npmjs.org')return ['GET','HEAD'].includes(method)&&!u.search;
+ // Python packages, read-only: the index and the files it points to.
+ if(u.hostname==='pypi.org')return ['GET','HEAD'].includes(method)&&!u.search&&/^\/(simple|pypi)\/./.test(u.pathname);
+ if(u.hostname==='files.pythonhosted.org')return ['GET','HEAD'].includes(method)&&!u.search&&u.pathname.startsWith('/packages/');
  return false;
 }

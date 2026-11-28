@@ -1,4 +1,4 @@
-import { githubDestination, jwtPayload } from "./egress.mjs";
+import { githubDestination, jwtPayload, endpointBase, anthropicEndpoint } from "./egress.mjs";
 
 export const CREDENTIAL_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 export const DEFAULT_CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -80,17 +80,21 @@ export function parseGoogleCredential(body) {
   return { service: "google", mode: "api_key", apiKey: body.apiKey };
 }
 
-/** Validates an uploaded model credential of any service the gateway can hold. The service is part of what is stored. */
+/**
+ * Validates an uploaded model credential of any service the gateway can hold. The service is part of what is stored.
+ * An Anthropic key may name the operator's own endpoint (`baseUrl`): it is then sent there and never to the official host.
+ */
 export function parseModelCredential(body) {
   if (body?.service === "github" || body?.service === "deepseek" || body?.service === "anthropic") {
     const github = body.service === "github";
     const mode = github ? "token" : "api_key";
     const field = github ? "accessToken" : "apiKey";
-    if (body.mode !== mode || Object.keys(body).some(key => !["service", "mode", field].includes(key)) ||
-        typeof body[field] !== "string" || !/^[\x21-\x7e]{1,4096}$/.test(body[field]))
+    const baseUrl = body.service === "anthropic" && body.baseUrl !== undefined ? endpointBase(body.baseUrl) : undefined;
+    if (body.mode !== mode || Object.keys(body).some(key => !["service", "mode", field, ...(body.service === "anthropic" ? ["baseUrl"] : [])].includes(key)) ||
+        typeof body[field] !== "string" || !/^[\x21-\x7e]{1,4096}$/.test(body[field]) || (body.baseUrl !== undefined && !baseUrl))
       throw new Error("invalid_model_credential");
     return github ? /** @type {const} */ ({ service: "github", mode: "token", accessToken: body.accessToken })
-      : /** @type {const} */ ({ service: /** @type {"deepseek" | "anthropic"} */ (body.service), mode: "api_key", apiKey: body.apiKey });
+      : /** @type {const} */ ({ service: /** @type {"deepseek" | "anthropic"} */ (body.service), mode: "api_key", apiKey: body.apiKey, ...(baseUrl ? { baseUrl } : {}) });
   }
   if (body && typeof body === "object" && !Array.isArray(body) && body.service === "google") return parseGoogleCredential(body);
   return parseOpenAiCredential(body);
@@ -113,7 +117,7 @@ export function injectServiceAuth(request, service, cred) {
       ? "Basic " + btoa("x-access-token:" + cred.accessToken) : "Bearer " + cred.accessToken;
     headers.set("Authorization", auth);
   } else if ((service === "deepseek" && target.origin === "https://api.deepseek.com") ||
-             (service === "anthropic" && target.origin === "https://api.anthropic.com")) {
+             (service === "anthropic" && (cred.baseUrl ? anthropicEndpoint(target, request.method, cred.baseUrl) : target.origin === "https://api.anthropic.com"))) {
     if (cred.mode !== "api_key" || !cred.apiKey) return { error: "model_credential_invalid" };
     headers.set("x-api-key", cred.apiKey);
   } else return { error: "destination_not_allowed" };
@@ -129,6 +133,7 @@ export function credentialView(id, stored) {
     ...(stored.accountId ? { accountId: stored.accountId } : {}),
     ...(stored.expiresAt !== undefined ? { expiresAt: new Date(stored.expiresAt).toISOString() } : {}),
     ...(stored.planType ? { planType: stored.planType } : {}),
+    ...(stored.baseUrl ? { baseUrl: stored.baseUrl } : {}),
     renewable: Boolean(stored.refreshToken),
     updatedAt: stored.updatedAt,
   };
