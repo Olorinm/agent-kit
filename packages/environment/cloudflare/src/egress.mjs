@@ -169,6 +169,10 @@ export function accountRefusal(url, headers, accounts) {
 export function allowEgress(url, method, services = DEFAULT_MODEL_SERVICES, credentials = undefined, endpoints = undefined) {
  const u=new URL(url);
  if(['deb.debian.org','security.debian.org'].includes(u.hostname)&&['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.port&&!u.search&&['GET','HEAD'].includes(method)&&/^\/(debian|debian-security)\//.test(u.pathname)&&!/%2f|%5c|%2e|\\/i.test(u.pathname))return true;
+ // npm asks for a scoped package's metadata with the slash of its name encoded (`/@scope%2fname`): the one encoded
+ // path this policy admits, read-only like the rest of the registry.
+ if(u.protocol==='https:'&&u.hostname==='registry.npmjs.org'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&!u.search&&['GET','HEAD'].includes(method)
+  &&/^\/@[a-z0-9~-][a-z0-9._~-]*%2f[a-z0-9~-][a-z0-9._~-]*$/i.test(u.pathname))return true;
  if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||/%2f|%5c|%2e|\\/i.test(u.pathname))return false;
  if(credentials && Object.hasOwn(credentials, 'github') && (githubDestination(u, method) || githubDownload(u, method))) return true;
  // A held Anthropic credential for the operator's own endpoint is sent there and nowhere else.
