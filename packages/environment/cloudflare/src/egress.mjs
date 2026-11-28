@@ -84,20 +84,23 @@ export function modelCredentials(value) {
  return value;
 }
 /**
- * Read-only GitHub content beside Git and the API: release assets, source archives, raw files and Actions logs, with
- * the signed locations GitHub redirects them to. Admitted with a GitHub credential, sent without it: a public
+ * Read-only GitHub content beside Git and the API: release assets, source archives, raw files and Actions logs and
+ * artifacts, with the signed locations GitHub redirects them to. Admitted with a GitHub credential, sent without it: a public
  * file needs none and a signed location carries its own.
  */
 export function githubDownload(u, method) {
  if (u.protocol !== 'https:' || u.username || u.password || u.port || !['GET','HEAD'].includes(method) || /%2f|%5c|%2e|\\/i.test(u.pathname)) return false;
- if (u.hostname === 'github.com') return !u.search && /^\/[\w.-]+\/[\w.-]+\/(releases\/download|archive)\/./.test(u.pathname);
+ if (u.hostname === 'github.com') return !u.search && /^\/[\w.-]+\/[\w.-]+\/(releases\/download|releases\/latest\/download|archive|tarball|zipball)\/./.test(u.pathname);
  if (u.hostname === 'raw.githubusercontent.com') return !u.search && /^\/[\w.-]+\/[\w.-]+\/./.test(u.pathname);
  if (u.hostname === 'codeload.github.com') return /^\/[\w.-]+\/[\w.-]+\/(legacy\.)?(tar\.gz|zip)\/./.test(u.pathname);
- if (['release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(u.hostname)) return u.pathname.startsWith('/github-production-release-asset/');
+ if (['release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(u.hostname)) return /^\/github-production-release-asset[\w-]*\/./.test(u.pathname);
  if (u.hostname === 'results-receiver.actions.githubusercontent.com') return /^\/rest\/runs\/[\w-]+\/logs$/.test(u.pathname);
- if (/^productionresultssa\d{1,3}\.blob\.core\.windows\.net$/.test(u.hostname)) return u.pathname.startsWith('/actions-results/');
+ // The storage accounts GitHub lists for Actions results, 0 to 19. Another name of the shape could be anyone's.
+ if (/^productionresultssa(?:\d|1\d)\.blob\.core\.windows\.net$/.test(u.hostname)) return u.pathname.startsWith('/actions-results/');
  return false;
 }
+const RULED_DOMAINS = ['anthropic.com','openai.com','chatgpt.com','googleapis.com','google.com','deepseek.com','github.com','githubusercontent.com',
+ 'npmjs.org','pypi.org','pythonhosted.org','debian.org','windows.net'];
 /**
  * An operator's own Anthropic-compatible endpoint, as it is stored with the credential sent to it: `https://host`
  * with an optional path prefix, in one spelling. Undefined for anything else.
@@ -107,7 +110,9 @@ export function endpointBase(value) {
  if (typeof value !== 'string' || value.length > 512 || /[?#\s]/.test(value)) return undefined;
  let u; try { u = new URL(value); } catch { return undefined; }
  if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hash || u.href.replace(/\/+$/, '') !== value.replace(/\/+$/, '')) return undefined;
- if (!/^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(u.hostname) || u.hostname === 'api.anthropic.com') return undefined;
+ if (!/^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/.test(u.hostname)) return undefined;
+ // Not a host this policy has rules of its own for: there another rule could admit a request this key is then added to.
+ if (RULED_DOMAINS.some(domain => u.hostname === domain || u.hostname.endsWith('.' + domain))) return undefined;
  const path = u.pathname.replace(/\/+$/, '');
  return /^(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/.test(path) ? u.origin + path : undefined;
 }

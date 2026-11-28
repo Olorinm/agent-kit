@@ -9,9 +9,9 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 - Environment gateway: an Anthropic key can be stored with `baseUrl`, the operator's own Anthropic-compatible endpoint. An environment that selects it starts with `ANTHROPIC_BASE_URL` set to the endpoint, its Messages and Models calls there get the key, and `api.anthropic.com` is closed to it.
 - Environment gateway: add the model service `google-account` for Antigravity signed in with a Google account: Code Assist calls on its two backends, the renewal of its token and the lookup of its account.
-- Environment gateway: with a GitHub credential the guest can read release assets, source archives, raw files and Actions logs, including the signed locations GitHub redirects them to. `gh release download` and `gh run view --log` work.
+- Environment gateway: with a GitHub credential the guest can read release assets, source archives, raw files and Actions logs and artifacts, including the signed locations GitHub redirects them to. `gh release download` and `gh run view --log` work.
 - Environment gateway: admit read-only Python package fetches from `pypi.org` and `files.pythonhosted.org`.
-- Environment gateway: log each refused destination as `egress_refused` with its method, host and path.
+- Environment gateway: log each refused request as `egress_refused` with the reason, method, host and path.
 - Host: an image of a type Claude does not take as an image block no longer fails the turn. It stays a file in the workspace, as other attachments do.
 
 ## [0.11.0-alpha.17] - 2026-11-25

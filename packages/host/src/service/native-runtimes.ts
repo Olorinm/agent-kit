@@ -276,7 +276,7 @@ export function createNativeRuntime(
                         type: "image" as const,
                         source: {
                           type: "base64" as const,
-                          media_type: item.mediaType as "image/png",
+                          media_type: claudeImage(item.mediaType)!,
                           data: item.data,
                         },
                       },

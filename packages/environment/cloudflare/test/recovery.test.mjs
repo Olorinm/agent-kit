@@ -554,3 +554,89 @@ test("a running guest must pause to change its credential binding; a restore scr
   assert.equal(bad.records.get("record").status, "paused");
   assert.ok(!bad.commands.some(cmd => cmd.some(arg => arg.includes("touch /run/mau-network-ready-"))));
 });
+
+test("an Anthropic key for the operator's endpoint: the guest starts pointed at it, the key goes there only, and a refusal is logged without the query", async t => {
+  const entries = new Map();
+  const catalog = new Catalog({ storage: { get: key => entries.get(key), put: (key, value) => entries.set(key, value) }, blockConcurrencyWhile: body => body() }, {});
+  const store = body => gateway.fetch(new Request("https://gateway.test/v1/model-credentials/relay", { method: "PUT", headers: { "X-Environment-Control": "control" }, body: JSON.stringify(body) }),
+    { CONTROL_TOKEN: "control", CATALOG: { getByName: () => catalog } });
+  const stored = await store({ service: "anthropic", mode: "api_key", apiKey: "relay-fixture", baseUrl: "https://relay.example.test/api" });
+  assert.equal(stored.status, 200);
+  assert.deepEqual((({ id, service, baseUrl }) => ({ id, service, baseUrl }))(await stored.json()), { id: "relay", service: "anthropic", baseUrl: "https://relay.example.test/api" });
+
+  // Start: the endpoint is read from the credential, set for the guest and handed to the egress entrypoint.
+  const f = fixture(); f.records.delete("record");
+  f.sandbox.env.CATALOG = { getByName: name => name === "credentials" ? catalog : { contains: async () => true } };
+  const created = await f.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", modelServices: ["anthropic"], modelCredentials: { anthropic: "relay" } }) }));
+  assert.equal(created.status, 200);
+  assert.equal(f.starts[0].env.ANTHROPIC_BASE_URL, "https://relay.example.test/api");
+  assert.equal(f.starts[0].env.ANTHROPIC_API_KEY, "gateway-managed");
+  assert.deepEqual(f.egress, [{ props: { modelServices: ["anthropic"], modelCredentials: { anthropic: "relay" }, modelEndpoints: { anthropic: "https://relay.example.test/api" } } }]);
+  // A key for the official API sets neither.
+  const official = fixture(); official.records.delete("record");
+  entries.set("cred:official", { service: "anthropic", mode: "api_key", apiKey: "official-fixture", updatedAt: "now" });
+  official.sandbox.env.CATALOG = f.sandbox.env.CATALOG;
+  await official.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", modelServices: ["anthropic"], modelCredentials: { anthropic: "official" } }) }));
+  assert.equal("ANTHROPIC_BASE_URL" in official.starts[0].env, false);
+  assert.deepEqual(official.egress, [{ props: { modelServices: ["anthropic"], modelCredentials: { anthropic: "official" } } }]);
+
+  const requests = [], logs = [];
+  t.mock.method(globalThis, "fetch", async (request, options) => { requests.push({ request, options }); return new Response("ok"); });
+  t.mock.method(console, "log", line => logs.push(JSON.parse(line)));
+  const env = { CATALOG: { getByName: () => catalog } };
+  const call = (url, props = f.egress[0].props, method = "POST") => Object.assign(new AgentEgress(), { ctx: { props }, env }).fetch(new Request(url, {
+    method, headers: { "X-Api-Key": "gateway-managed", Authorization: "Bearer gateway-managed" }, ...(method === "POST" ? { body: "{}" } : {}) }));
+  assert.equal((await call("https://relay.example.test/api/v1/messages?beta=true")).status, 200);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].request.url, "https://relay.example.test/api/v1/messages?beta=true");
+  assert.equal(requests[0].request.headers.get("x-api-key"), "relay-fixture");
+  assert.equal(requests[0].request.headers.get("authorization"), null);
+  assert.equal(requests[0].options.redirect, "manual");
+  assert.equal(logs.length, 0);
+  // The official host, another prefix and another host: refused by the policy, logged without the query.
+  for (const url of ["https://api.anthropic.com/v1/messages?beta=true", "https://relay.example.test/v1/messages?secret=1", "https://evil.test/api/v1/messages"]) {
+    const response = await call(url);
+    assert.equal(response.status, 403, url); assert.deepEqual(await response.json(), { error: "destination_not_allowed" });
+  }
+  assert.deepEqual(logs, [
+    { event: "egress_refused", error: "destination_not_allowed", method: "POST", host: "api.anthropic.com", path: "/v1/messages" },
+    { event: "egress_refused", error: "destination_not_allowed", method: "POST", host: "relay.example.test", path: "/v1/messages" },
+    { event: "egress_refused", error: "destination_not_allowed", method: "POST", host: "evil.test", path: "/api/v1/messages" }]);
+  // The key stored again for another endpoint, or for the official API, while the environment runs: the old
+  // endpoint is still admitted by what the container started with, and the key is not sent there.
+  for (const body of [{ service: "anthropic", mode: "api_key", apiKey: "moved-fixture", baseUrl: "https://other.example.test" }, { service: "anthropic", mode: "api_key", apiKey: "official-now" }]) {
+    assert.equal((await store(body)).status, 200);
+    const response = await call("https://relay.example.test/api/v1/messages");
+    assert.equal(response.status, 403); assert.deepEqual(await response.json(), { error: "destination_not_allowed" });
+    assert.deepEqual(logs.at(-1), { event: "egress_refused", error: "destination_not_allowed", method: "POST", host: "relay.example.test", path: "/api/v1/messages" });
+  }
+  // An environment that started on the official API does not send a key that now belongs to an endpoint.
+  assert.equal((await store({ service: "anthropic", mode: "api_key", apiKey: "relay-fixture", baseUrl: "https://relay.example.test/api" })).status, 200);
+  const response = await call("https://api.anthropic.com/v1/messages", { modelServices: ["anthropic"], modelCredentials: { anthropic: "relay" } });
+  assert.equal(response.status, 403); assert.deepEqual(await response.json(), { error: "destination_not_allowed" });
+  assert.equal(requests.length, 1);
+  assert.equal(JSON.stringify(logs).includes("fixture"), false);
+});
+
+test("a download from GitHub beside Git and the API leaves without the token and without the guest's placeholder", async t => {
+  const entries = new Map([["cred:github", { service: "github", mode: "token", accessToken: "github-fixture", updatedAt: "now" }]]);
+  const catalog = new Catalog({ storage: { get: key => entries.get(key) }, blockConcurrencyWhile: body => body() }, {});
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (request, options) => { requests.push({ request, options }); return new Response("ok"); });
+  t.mock.method(console, "log", () => {});
+  const call = (url, modelCredentials = { github: "github" }) => Object.assign(new AgentEgress(), { ctx: { props: { modelServices: [], modelCredentials } }, env: { CATALOG: { getByName: () => catalog } } })
+    .fetch(new Request(url, { headers: { Authorization: "Bearer gateway-managed", Cookie: "session=1", Accept: "application/octet-stream" } }));
+  for (const url of ["https://github.com/team/project/releases/download/v1/a.tgz", "https://raw.githubusercontent.com/team/project/main/a.json", "https://codeload.github.com/team/project/tar.gz/refs/heads/main",
+    "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=signed", "https://productionresultssa18.blob.core.windows.net/actions-results/a/logs.txt?sig=signed"]) {
+    assert.equal((await call(url)).status, 200, url);
+    const { request, options } = requests.at(-1);
+    assert.equal(request.url, url); assert.equal(options.redirect, "manual");
+    assert.equal(request.headers.get("authorization"), null); assert.equal(request.headers.get("cookie"), null);
+    assert.equal(request.headers.get("accept"), "application/octet-stream");
+    assert.equal((await call(url, {})).status, 403, url);
+  }
+  assert.equal(requests.length, 5);
+  // The API still gets the token.
+  await call("https://api.github.com/repos/team/project/releases/assets/1");
+  assert.equal(requests.at(-1).request.headers.get("authorization"), "Bearer github-fixture");
+});
