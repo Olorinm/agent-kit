@@ -235,3 +235,13 @@ test('Python packages can be read from the index and its file host, and nothing 
   'https://files.pythonhosted.org/other/a','https://files.pythonhosted.org/packages/a?data=secret','http://pypi.org/simple/requests/','https://pypi.org:8443/simple/requests/','https://pypi.org.evil.test/simple/requests/','https://pythonhosted.org/packages/a'])
   assert.equal(allowEgress(url,'GET'),false,url);
 });
+
+test('npm can read the metadata of a scoped package, whose name it sends with the slash encoded',()=>{
+ for(const url of ['https://registry.npmjs.org/@anthropic-ai%2fclaude-agent-sdk','https://registry.npmjs.org/@types%2Fnode','https://registry.npmjs.org/@scope/name/-/name-1.0.0.tgz','https://registry.npmjs.org/@a-b.c%2fd_e~1'])
+  for(const services of [undefined,[],['anthropic']])for(const method of ['GET','HEAD'])assert.equal(allowEgress(url,method,services),true,url);
+ for(const [url,method] of [['https://registry.npmjs.org/@scope%2fname','PUT'],['https://registry.npmjs.org/@scope%2fname','POST'],['https://registry.npmjs.org/@scope%2fname?write=true','GET'],['https://registry.npmjs.org/@scope%2fname%2f..%2fx','GET'],
+  ['https://registry.npmjs.org/@scope%2f..','GET'],['https://registry.npmjs.org/@scope%2f','GET'],['https://registry.npmjs.org/@%2fname','GET'],['https://registry.npmjs.org/name%2fother','GET'],['https://registry.npmjs.org/-/user/@scope%2fname','GET'],
+  ['https://registry.npmjs.org/@scope%2fname/-/x%2fy.tgz','GET'],['https://registry.npmjs.org/@scope%5cname','GET'],['http://registry.npmjs.org/@scope%2fname','GET'],['https://registry.npmjs.org:8443/@scope%2fname','GET'],
+  ['https://user:secret@registry.npmjs.org/@scope%2fname','GET'],['https://registry.npmjs.org.evil.test/@scope%2fname','GET'],['https://evil.test/@scope%2fname','GET'],['https://api.anthropic.com/@scope%2fname','GET']])
+  assert.equal(allowEgress(url,method,['openai','anthropic']),false,url);
+});
