@@ -5,6 +5,7 @@ import {
   credentialView,
   injectGoogleAuth,
   injectOpenAiAuth,
+  injectServiceAuth,
   needsRefresh,
   parseGoogleCredential,
   parseModelCredential,
@@ -186,4 +187,32 @@ test("a credential is injected only for its own service: a wrong ID is refused, 
   assert.deepEqual(injectOpenAiAuth("https://api.openai.com/v1/responses", new Headers(), { mode: "api_key", apiKey: "sk-unlabelled" }, undefined), mismatch);
   assert.equal(injectGoogleAuth("https://generativelanguage.googleapis.com/v1beta/models", new Headers(), { service: "google", mode: "chatgpt", accessToken: "t" }).error, "model_credential_invalid");
   assert.equal(injectGoogleAuth("https://generativelanguage.googleapis.com/v1beta/models", new Headers(), { service: "google", mode: "api_key" }).error, "model_credential_invalid");
+});
+
+test("an Anthropic key for the operator's own endpoint is stored with it, shown without the key, and sent there only", () => {
+  const parsed = parseModelCredential({ service: "anthropic", mode: "api_key", apiKey: "relay-secret", baseUrl: "https://relay.example.test/api/" });
+  assert.deepEqual(parsed, { service: "anthropic", mode: "api_key", apiKey: "relay-secret", baseUrl: "https://relay.example.test/api" });
+  const view = credentialView("relay", { ...parsed, updatedAt: "2026-01-01T00:00:00.000Z" });
+  assert.equal(view.baseUrl, "https://relay.example.test/api");
+  assert.doesNotMatch(JSON.stringify(view), /relay-secret/);
+  assert.deepEqual(parseModelCredential({ service: "anthropic", mode: "api_key", apiKey: "sk-ant" }), { service: "anthropic", mode: "api_key", apiKey: "sk-ant" });
+  for (const baseUrl of ["", "http://relay.example.test", "https://relay.example.test?x=1", "https://api.anthropic.com", "https://api.deepseek.com/anthropic", "https://registry.npmjs.org", "https://127.0.0.1", 1, null])
+    assert.throws(() => parseModelCredential({ service: "anthropic", mode: "api_key", apiKey: "k", baseUrl }), { message: "invalid_model_credential" }, String(baseUrl));
+  for (const service of ["deepseek", "github"])
+    assert.throws(() => parseModelCredential({ service, mode: service === "github" ? "token" : "api_key", [service === "github" ? "accessToken" : "apiKey"]: "k", baseUrl: "https://relay.example.test" }), { message: "invalid_model_credential" });
+
+  const send = (url, cred, method = "POST") => injectServiceAuth(new Request(url, { method, headers: { "x-api-key": "gateway-managed", Authorization: "Bearer gateway-managed", "anthropic-version": "2023-06-01" } }), "anthropic", cred);
+  const sent = send("https://relay.example.test/api/v1/messages?beta=true", parsed);
+  assert.equal(sent.url, "https://relay.example.test/api/v1/messages?beta=true");
+  assert.equal(sent.headers.get("x-api-key"), "relay-secret");
+  assert.equal(sent.headers.get("authorization"), null);
+  assert.equal(sent.headers.get("anthropic-version"), "2023-06-01");
+  assert.equal(send("https://relay.example.test/api/v1/models", parsed, "GET").headers.get("x-api-key"), "relay-secret");
+  // Never to the official host, another host, another prefix or another path of the endpoint.
+  for (const url of ["https://api.anthropic.com/v1/messages", "https://evil.test/api/v1/messages", "https://relay.example.test/v1/messages", "https://relay.example.test/api/v1/files", "https://relay.example.test.evil.test/api/v1/messages"])
+    assert.deepEqual(send(url, parsed), { error: "destination_not_allowed" }, url);
+  // A key for the official API is what it was: the official host only.
+  const official = { service: "anthropic", mode: "api_key", apiKey: "sk-ant" };
+  assert.equal(send("https://api.anthropic.com/v1/messages", official).headers.get("x-api-key"), "sk-ant");
+  assert.deepEqual(send("https://relay.example.test/api/v1/messages", official), { error: "destination_not_allowed" });
 });

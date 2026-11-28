@@ -15,7 +15,7 @@ import { CodexAgent, type CodexAgentOptions } from "../codex/session.js";
 import { CodexNativeBridge, type CodexNativeAccess } from "../codex/native-bridge.js";
 import { AcpAgent, type AcpAgentOptions } from "../acp/session.js";
 import { AcpHostToolBridgeServer } from "../acp/tool-bridge.js";
-import { ClaudeAgent, type ClaudeAgentOptions } from "../claude/session.js";
+import { ClaudeAgent, claudeImage, type ClaudeAgentOptions } from "../claude/session.js";
 import { installedSkillExtension } from "../pi/skills.js";
 import { PiAgent, type PiAgentOptions } from "../pi/session.js";
 import { HermesAgent, type HermesAgentOptions } from "../hermes/session.js";
@@ -260,7 +260,7 @@ export function createNativeRuntime(
                 .filter(
                   (item) =>
                     item.mediaType === "application/pdf" ||
-                    item.mediaType.startsWith("image/"),
+                    claudeImage(item.mediaType),
                 )
                 .map((item) =>
                   item.mediaType === "application/pdf"
@@ -276,7 +276,7 @@ export function createNativeRuntime(
                         type: "image" as const,
                         source: {
                           type: "base64" as const,
-                          media_type: item.mediaType as "image/png",
+                          media_type: claudeImage(item.mediaType)!,
                           data: item.data,
                         },
                       },

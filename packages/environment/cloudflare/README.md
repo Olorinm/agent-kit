@@ -169,8 +169,9 @@ age public key; keep its private recovery identity off the servers, Workers, R2 
 Agent filesystems. No separate KMS subscription is required for this design.
 
 The outside-of-guest egress Worker denies arbitrary destinations. It admits only the
-reviewed model endpoints, native Codex read-only workspace routing discovery, read-only npm package fetches, signed Debian package
-repositories and GitHub endpoints selected by the operator. The container cannot widen the policy. The ephemeral Cloudflare TLS
+reviewed model endpoints, native Codex read-only workspace routing discovery, read-only npm and Python package fetches, signed Debian package
+repositories and GitHub endpoints selected by the operator. The container cannot widen the policy. A refused request is logged as
+`{"event":"egress_refused","error","method","host","path"}`, without its query. The ephemeral Cloudflare TLS
 inspection CA is added to the system and Node trust stores before Host starts.
 Read `src/egress.mjs` when changing native runtime dependencies; do not disable TLS
 verification to fix a failed request.
@@ -185,6 +186,11 @@ for it:
 | `anthropic` | `api.anthropic.com`: `POST /v1/messages`, `POST /v1/messages/count_tokens`, `GET /v1/models` and `GET /v1/models/:id` |
 | `google` | Antigravity (`agy`) with a Gemini API key, on `generativelanguage.googleapis.com`. Key held by the gateway (`modelCredentials.google`): every path and method of that host. Key in the guest: `POST /v1beta/models/<model>:streamGenerateContent` only |
 | `deepseek` | DSH on `api.deepseek.com` with a held API key. Model listing, Messages, and Files collection and item operations |
+| `google-account` | Antigravity (`agy`) signed in with a Google account, the sign-in file being in the guest. `POST /v1internal:<method>` on `daily-cloudcode-pa.googleapis.com` and `cloudcode-pa.googleapis.com`, `POST /token` on `oauth2.googleapis.com`, `GET /oauth2/v2/userinfo` on `www.googleapis.com` |
+
+`google-account` is the counterpart of a Codex sign-in file in the guest: the gateway cannot tell whose token a
+request carries, and a guest that is talked into it could use someone else's. Telemetry, Drive, the consent pages and
+every other Google host stay closed. Select `google` with a held key where that matters.
 
 What the `google` service admits depends on who holds the key:
 
@@ -197,8 +203,8 @@ What the `google` service admits depends on who holds the key:
   that is talked into it could use someone else's key to put the owner's files into that person's project. Model
   listing and the other Gemini API methods stay closed for the same reason.
 
-In both cases its Google sign-in (the Cloud Code backend and OAuth), Vertex AI, its telemetry and every other
-Google host are not admitted: each is a change to the rule.
+In both cases its Google sign-in (the Cloud Code backend and OAuth) is the `google-account` service. Vertex AI, its
+telemetry and every other Google host are not admitted: each is a change to the rule.
 
 The product selects services with an optional `modelServices` array in the create
 body and in the resume body (`{"timeoutSeconds":600,"modelServices":["openai","anthropic"]}`).
@@ -254,6 +260,7 @@ guest sends before the request leaves.
 | `{"service":"openai","mode":"api_key","apiKey"}` | `Authorization: Bearer <key>` on `api.openai.com` |
 | `{"service":"google","mode":"api_key","apiKey"}` | `X-Goog-Api-Key: <key>` on `generativelanguage.googleapis.com` |
 | `{"service":"anthropic","mode":"api_key","apiKey"}` | `x-api-key` on the reviewed Messages and Models paths at `api.anthropic.com` |
+| `{"service":"anthropic","mode":"api_key","apiKey","baseUrl"}` | `x-api-key` on the same paths under `baseUrl`, the operator's own Anthropic-compatible endpoint, and never at `api.anthropic.com` |
 | `{"service":"deepseek","mode":"api_key","apiKey"}` | `x-api-key` on the reviewed DSH paths at `api.deepseek.com` |
 | `{"service":"github","mode":"token","accessToken"}` | HTTP Basic for Git smart HTTP on `github.com`, Bearer for `api.github.com` and release asset uploads on `uploads.github.com` |
 
@@ -262,9 +269,19 @@ Select credentials with `modelCredentials` in the create or resume body
 when its container starts; a resume without the field keeps it and `{}` removes it. `/security` reports the IDs.
 Include the corresponding model service (`anthropic`, `google`, or `deepseek`) in `modelServices`. A `github` credential enables its own egress rule.
 GitHub HTTPS clone/fetch/push, REST/GraphQL (including pull requests) and release uploads run with the selected token's scopes.
-Each response redirect goes back through the egress policy. GitHub Enterprise, SSH, Git LFS and off-host asset downloads require additional routes.
+Each response redirect goes back through the egress policy. With the binding the guest can also read, with `GET` and `HEAD` and
+without the token: release assets and source archives on `github.com`, `raw.githubusercontent.com`, `codeload.github.com`, and the
+signed locations GitHub redirects release assets and Actions logs and artifacts to. So `gh release download`, `gh run view --log` and a plain
+download of a public file work; a raw file of a private repository is read through the API. GitHub Enterprise, SSH and Git LFS
+require additional routes.
 The Cloudflare starter installs `gh` for this binding. `GH_TOKEN` and the native CLI fallback `hosts.yml` hold a placeholder.
 The model bindings supply placeholders for `ANTHROPIC_API_KEY` and `DEEPSEEK_API_KEY`.
+
+- An Anthropic key stored with `baseUrl` (`https://host` with an optional path prefix) is for that endpoint. The
+  guest of an environment that selects it starts with `ANTHROPIC_BASE_URL` set to it, its Messages and Models calls
+  there are admitted and get the key, and `api.anthropic.com` is closed to it. The endpoint is fixed when the
+  container starts: storing another one under the same ID applies from the environment's next start. It cannot be
+  on a host the gateway has rules of its own for, such as another model provider's.
 
 - With `modelCredentials.google`, a request to `generativelanguage.googleapis.com` loses every credential the
   guest sent (the `X-Goog-Api-Key` and `Authorization` headers, the `key`, `access_token` and `oauth_token` query
@@ -281,7 +298,7 @@ The model bindings supply placeholders for `ANTHROPIC_API_KEY` and `DEEPSEEK_API
 
 Only the holder of the operator credential can select services, accounts or credentials. Nothing inside the
 guest can change the list, and no request can add a destination: the rule sets are
-reviewed source. Admitting another provider or a private model gateway host means
+reviewed source. Admitting another provider means
 adding a service to `src/egress.mjs` with tests and redeploying the gateway.
 
 A configurable daily runtime allowance blocks another start after the allowance is
