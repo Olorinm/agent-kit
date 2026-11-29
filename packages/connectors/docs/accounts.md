@@ -81,10 +81,6 @@ See [Google's OAuth guide](https://developers.google.com/identity/protocols/oaut
 [web-server authorization](https://developers.google.com/identity/protocols/oauth2/web-server).
 These are standard API application requirements, separate from MCP preview eligibility.
 
-Existing `kind: "google"` configuration IDs, `product`, `clientFile`, and optional `scopes` continue to work.
-The old preview-MCP credential envelope is deliberately not reused; reconnect any previously authorized Google
-connection. Tool names/arguments now follow the local typed API adapters; refresh the Agent's tool list.
-
 For Feishu, let the product hand over the app its chat bot uses (`POST /v1/connections/:id/application`, see
 [Feishu](feishu.md#one-app-for-chat-and-tools)), or create `state/feishu/credentials.json`:
 

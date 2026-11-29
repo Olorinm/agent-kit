@@ -332,6 +332,10 @@ export class CodexAgent {
       activeRegistered = true;
       signal.throwIfAborted();
       client = await this.connect();
+      cleanups.push(client.onDiagnostic(category => {
+        if (this.active.size === 1) emit({ type: "native.notification", runId, threadId: context.threadId ?? "", turnId: "",
+          notification: { method: "host/diagnostic", params: { category } } });
+      }));
       this.leases.set(client, (this.leases.get(client) ?? 0) + 1);
       signal.throwIfAborted();
       const specs = (request.tools ?? []).map(

@@ -9,7 +9,6 @@ export async function createEditor({
   kernel = "codex",
   command,
   adapterOptions = {},
-  transport,
   model,
   env,
   approve,
@@ -28,7 +27,6 @@ export async function createEditor({
   }
   const agent = createAgent({
     kernel: kernel === "acp" ? "opencode" : kernel,
-    ...(kernel === "hermes" && transport ? { transport } : {}),
     options: {
       ...(kernel === "pi"
         ? { cwd, sessionRoot: join(cwd, ".agent-host", "pi-native") }

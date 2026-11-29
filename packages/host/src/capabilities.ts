@@ -111,6 +111,7 @@ export function getKernelCapabilities(
   mode: IntegrationMode = "embedded",
 ): AgentCapabilities {
   if (!kernels.includes(kernel)) throw new Error(`unknown_kernel:${kernel}`);
+  if (kernel === "hermes") return getHermesGatewayCapabilities(mode);
   const result = unknownCapabilities(kernel, mode);
   const f = result.features;
   for (const name of capabilityNames) f[name] = missing();
@@ -164,7 +165,7 @@ export function getKernelCapabilities(
     ] as const)
       f[name] = supported();
     f["input.images"] = supported(
-      "Native Claude image blocks for PNG, JPEG, GIF and WebP.",
+      "Native Claude image blocks for PNG, JPEG, GIF and WebP. HEIC, HEIF, TIFF and BMP are converted to PNG.",
     );
     f["controls.compact"] = supported(
       "Native /compact on the bound session; requires a compact_boundary receipt.",
@@ -236,22 +237,6 @@ export function getKernelCapabilities(
       f["interactions.approval"] = supported(
         "Native ACP permission options and response IDs are preserved. The native mode (config.mode) and --dangerously-skip-permissions decide what Antigravity asks.",
       );
-  } else if (kernel === "hermes") {
-    f["input.images"] = conditional(
-      "configuration_required",
-      "Native image.attach_bytes; Hermes selects native vision or its image-analysis tool according to model/provider configuration.",
-    );
-    f["tools.product"] = conditional(
-      "configuration_required",
-      "Registered as the MCP entry `agent-host` in Hermes's home; embedded callers set exclusiveProfile for a home they own.",
-    );
-    f["interactions.approval"] = supported();
-    f["interactions.questions"] = supported();
-    f["controls.steer"] = supported();
-    f["controls.compact"] = conditional(
-      "configuration_required",
-      "Requires a bound native session and a confirmed native compressed receipt; durable sessions resume after restart.",
-    );
   } else {
     f["input.images"] = supported(
       "Native OpenClaw Gateway attachments carry inline image bytes.",
@@ -311,11 +296,6 @@ export function getKernelCapabilities(
     );
   if (kernel === "claude")
     f["input.documents"] = supported("Native PDF document content blocks.");
-  if (kernel === "hermes")
-    f["input.documents"] = conditional(
-      "configuration_required",
-      "Native pdf.attach renders pages with Hermes dependencies; file.attach preserves other files and its native file references.",
-    );
   if (acpKernels.includes(kernel)) {
     f["input.audio"] = conditional(
       "native_negotiation_required",
@@ -370,5 +350,56 @@ export function getKernelCapabilities(
       f["controls.compact"].details +=
         " The service selects the matching native compaction path.";
   }
+  return result;
+}
+
+export function getHermesGatewayCapabilities(
+  mode: IntegrationMode = "embedded",
+): AgentCapabilities {
+  const result = getKernelCapabilities("opencode", mode);
+  result.kernel = "hermes";
+  const f = result.features;
+  for (const name of [
+    "sessions.resume",
+    "sessions.list",
+    "sessions.history",
+    "sessions.fork",
+  ] as const)
+    f[name] = {
+      status: "conditional",
+      reason: "native_negotiation_required",
+      details:
+        "Hermes canonical Gateway via official ACP; requires the corresponding native resume/load/list/fork capability. Closing the viewer does not stop the shared Gateway.",
+    };
+  for (const name of ["sessions.delete", "controls.steer"] as const)
+    f[name] = {
+      status: "unsupported",
+      reason: "native_not_supported",
+      details: "Hermes ACP does not expose this native operation.",
+    };
+  f["controls.compact"] = {
+    status: "unsupported",
+    reason: "native_not_supported",
+    details:
+      "Native /compress executes through ACP, but its end_turn response omits the compression receipt. The Host cannot confirm a completed compaction.",
+  };
+  f["tools.product"] = {
+    status: "conditional",
+    reason: "native_negotiation_required",
+    details:
+      "Official ACP editor MCP attachment; Hermes requires canonical acp-editor-policy-v1 and acp-session-mcp-v1 on resume. Restart continuation requires a stable MCP specification, supplied by the HTTP service's private connection-file bridge or an embedded toolBridgeProvider. Execution stays in the daemon.",
+  };
+  for (const name of ["input.audio", "input.documents"] as const)
+    f[name] = {
+      status: "unsupported",
+      reason: "native_not_supported",
+      details:
+        "Hermes ACP advertises image input, but no audio or embedded-resource prompt capability. Files remain available in the workspace.",
+    };
+  f["extensions.nativeOptions"] = {
+    status: "supported",
+    details:
+      "Native ACP model selection, permissions, image input and raw events. Hermes rejects ACP config/mode mutation; fastMode, provider and reasoningEffort require the TUI RPC integration or Gateway-owned profile configuration.",
+  };
   return result;
 }

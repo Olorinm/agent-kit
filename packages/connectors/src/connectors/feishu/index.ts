@@ -140,10 +140,10 @@ export function feishuConnector(options: FeishuOptions = {}): Connector {
   };
   const report = async (feishu: FeishuAccount): Promise<Json> => {
     const status = await feishu.status(true), pending = feishu.pending();
-    const { status: cliStatus, state, ...rest } = status;
+    const { state, userName, scope, reason } = status;
     // A pending re-authorization keeps the reason it was needed.
     const current = state !== "connected" && pending ? "authorization_pending" : state;
-    return { ...rest, status: current, cliStatus, ownerPrivate: true, ...(rest.userName ? { accountName: rest.userName } : {}),
+    return { status: current, scopes: scope, ...(reason ? { reason } : {}), ...(userName ? { accountName: userName } : {}),
       ...(current === "authorization_pending" ? { authorizationUrl: pending!.verificationUrl, expiresAt: pending!.expiresAt } : {}) };
   };
   return { kind: "feishu", usage: "owner_private", tools: [read, write], operations: () => feishuCatalog, account: {
@@ -151,7 +151,7 @@ export function feishuConnector(options: FeishuOptions = {}): Connector {
       return withSecrets(async (): Promise<Json> => {
       let feishu: FeishuAccount;
       try { feishu = account(connection); }
-      catch { return { status: "feishu_configuration_required", reason: "application_not_provided", ownerPrivate: true,
+      catch { return { status: "feishu_configuration_required", reason: "application_not_provided",
         required: ["directory/credentials.json", "appSecretFile", "ownerOpenId"] }; }
       await feishu.pollAuthorization();
       return report(feishu);

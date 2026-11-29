@@ -1,3 +1,5 @@
+import { convertibleImage, convertImage } from "./convert-image.js";
+import { diagnosticObserver } from "../diagnostic.js";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
@@ -332,10 +334,13 @@ export class ClaudeAgent {
             },
           })
         : undefined;
+      const diagnostic = diagnosticObserver(category => emit({ type: "native.notification", runId, threadId: sessionId, turnId: "",
+        notification: { method: "host/diagnostic", params: { category } } }));
       const nativePermission = native.canUseTool;
       const nativeElicitation = native.onElicitation;
       const options: Options = {
         ...native,
+        stderr: chunk => { diagnostic(chunk); native.stderr?.(chunk); },
         cwd: request.cwd,
         env: { ...process.env, ...this.options.env, ...native.env },
         pathToClaudeCodeExecutable:
@@ -343,7 +348,17 @@ export class ClaudeAgent {
         abortController: controller,
         includePartialMessages: true,
         includeHookEvents: true,
-        supportedDialogKinds: native.supportedDialogKinds ?? [],
+        supportedDialogKinds: native.supportedDialogKinds ?? (request.onInteraction || request.onRequest ? ["refusal_fallback_prompt"] : []),
+        onUserDialog: native.onUserDialog ?? (async (dialog, options) => {
+          if (dialog.dialogKind !== "refusal_fallback_prompt" || typeof dialog.payload.fallbackModel !== "string")
+            return { behavior: "cancelled" };
+          const signal = AbortSignal.any([context.signal, options.signal]);
+          const answer = object(await abortable(routeInteraction(request, {
+            method: "claude/refusal_fallback_prompt", params: object(json(dialog.payload)),
+          }, { ...context, signal }), signal));
+          return answer.behavior === "completed" && (answer.result === "retry_fallback" || answer.result === "edit_prompt")
+            ? { behavior: "completed", result: answer.result } : { behavior: "cancelled" };
+        }),
         settingSources: native.settingSources ?? ["user", "project", "local"],
         model: request.model ?? native.model,
         systemPrompt: {
@@ -469,7 +484,10 @@ export class ClaudeAgent {
         request.mode === "compact"
           ? `/compact${request.input ? " " + request.input : ""}`
           : request.input;
-      const images = request.mode === "compact" ? undefined : request.images;
+      const images = request.mode === "compact" ? undefined : await Promise.all((request.images ?? []).map(async image =>
+        convertibleImage(image.mediaType)
+          ? { mediaType: "image/png", data: await convertImage(image.data, image.mediaType, context.signal) }
+          : image));
       if (images?.some(image => !claudeImage(image.mediaType)))
         throw new Error("unsupported_image_media_type");
       inputQueue = new AsyncEventQueue<SDKUserMessage>();

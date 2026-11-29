@@ -68,6 +68,7 @@ export class CallBroker {
       if (!(error instanceof CallDeadline)) throw error;
       const interaction = describeInteraction(request);
       if (interaction.kind === "native") throw error;
+      if (request.method === "claude/refusal_fallback_prompt") return { behavior: "cancelled" };
       if (interaction.kind === "approval") {
         const deny = interaction.choices?.find(c => c.allows === false && c.scope !== "always" && c.id !== "cancel");
         if (deny) return answerInteraction(interaction, { choice: deny.id });
