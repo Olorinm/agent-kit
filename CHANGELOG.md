@@ -7,7 +7,7 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [Unreleased]
 
-- Environment gateway: allow the reviewed Gemini and Google account endpoints together by default and whenever an environment selects either Antigravity service. Existing selections that explicitly exclude Google still apply.
+- Environment gateway: all environments can reach the reviewed OpenAI, Anthropic, Gemini, Google account and DeepSeek model endpoints, including those with an empty or narrower legacy service list. Model traffic still uses the credentials selected for that provider or supplied by the client.
 
 ## [0.11.0-alpha.19] - 2026-11-29
 
