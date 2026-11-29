@@ -11,7 +11,7 @@ const setup = async (nativeItems?: "supported" | "unsupported") => {
 
 /** What a model reads for this input, in either form. */
 const DELIVERED = "{\"from\":\"system\",\"message\":\"Summarize the report.\"}";
-const TOOL_OUTPUT = { namespace: "mau", name: "work_sessions", retain: false, output: DELIVERED };
+const TOOL_OUTPUT = { namespace: "mau", name: "partners", retain: false, output: DELIVERED };
 
 describe("delivery of input that no human wrote", () => {
   it("is a native tool output on a runtime that accepts one", async () => {

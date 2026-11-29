@@ -5,6 +5,12 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.26] - 2026-11-29
+
+- Route Claude fallback dialogs to the product and convert HEIC, HEIF, TIFF and BMP input locally.
+- Wait for the OpenCode product-tool catalogue before the first prompt. Forward Kimi compaction instructions and report native login requests, refusals and bounded kernel diagnostic categories.
+- Use the canonical Hermes ACP gateway, omit unavailable OpenClaw models and expose the current Feishu account status fields.
+
 ## [0.11.0-alpha.25] - 2026-11-29
 
 - Verify Antigravity CLI 1.5.20 for Linux ARM64 against Google's platform manifest. On a restored cloud environment, install the verified Host archive by its content digest so npm resolves the new release.

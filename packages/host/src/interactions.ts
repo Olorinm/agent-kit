@@ -105,6 +105,15 @@ export function describeInteraction(native: NativeRequest): Interaction {
       ]),
       permissions: object(p.permissions),
     };
+  if (method === "claude/refusal_fallback_prompt") {
+    const fallback = string(p.fallbackModel);
+    return approval(native, [string(p.servedNotice && object(p.servedNotice).text), string(p.guidanceText),
+      `Retry with ${fallback}?`].filter(Boolean).join("\n"), [
+      choice("retry_fallback", `Retry with ${fallback}`, true, "once"),
+      choice("edit_prompt", "Edit the prompt", false),
+      choice("cancelled", "Cancel", false),
+    ]);
+  }
   if (method === "permission" || method === "pi/toolApproval")
     return approval(native, string(p.title, string(p.name, "Allow tool?")), [
       choice("allow", "Allow once", true, "once"),
@@ -238,6 +247,8 @@ export function answerInteraction(
           ? { _meta: { persist: selected.scope } }
           : {}),
       };
+    if (method === "claude/refusal_fallback_prompt")
+      return selected && selected.id !== "cancelled" ? { behavior: "completed", result: selected.id } : { behavior: "cancelled" };
     if (method === "item/permissions/requestApproval")
       return {
         permissions: selected?.allows ? object(p.permissions) : {},

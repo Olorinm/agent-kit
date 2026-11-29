@@ -35,7 +35,7 @@ const behavior = process.env.ACP_CONTROL_RECEIPT ?? "confirmed";
       update(params.sessionId, "Compaction cancelled");
     else if (method === "session/prompt") {
       const input = params.prompt.map((item) => item.text ?? "").join("\n");
-      if (input === "/compact") {
+      if (input === "/compact" || input.startsWith("/compact ")) {
         if (behavior === "missing") reply({ stopReason: "end_turn" });
         else {
           update(params.sessionId, "Context compaction started");

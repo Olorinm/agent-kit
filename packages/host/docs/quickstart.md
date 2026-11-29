@@ -7,7 +7,7 @@ Use Node.js 24 or later and an installed, authenticated native Kernel. Agent Hos
 ```sh
 mkdir my-agent && cd my-agent
 npm init -y
-npm install https://github.com/Olorinm/agent-kit/releases/download/v0.11.0-alpha.25/olorinm-agent-host-0.11.0-alpha.25.tgz
+npm install https://github.com/Olorinm/agent-kit/releases/download/v0.11.0-alpha.26/olorinm-agent-host-0.11.0-alpha.26.tgz
 ```
 
 Agent Host is released together with the other Agent Kit packages on [GitHub Releases](https://github.com/Olorinm/agent-kit/releases). The package is not on the npm registry yet. Native binaries other than Claude's SDK engine are separate prerequisites. The release has the same contents tested by the independent archive consumer.
@@ -48,10 +48,10 @@ A handshake can discover capabilities without proving model access. Pi has no se
 | Kimi | `init --kernel kimi` | Existing `kimi` executable and native login. |
 | Antigravity | `init --kernel agy` | Existing `agy` executable (Antigravity CLI) signed in with `agy acp --login` or its own `/login`. |
 | DeepSeek Harness | `init --kernel dsh` | Install `@deepseek-ai/dsh@0.2.2-rc.5` and set `DEEPSEEK_API_KEY`. |
-| Hermes | `init --kernel hermes --command /path/to/python --args '["-m","tui_gateway.entry"]'` | Python environment containing the pinned Hermes TUI Gateway. Configure its native bootstrap/launch arguments for that installation and a dedicated persistent `HERMES_HOME`. |
+| Hermes | `init --kernel hermes` | Install Hermes with the ACP and MCP extras and sign in to the active profile. |
 | OpenClaw | `init --kernel openclaw` | Existing local Gateway at the configured URL. Set `gatewayTokenEnv` to your token environment variable; product tools also need the [bundled plugin](api.md#openclaw-product-tools). |
 
-For Hermes canonical Gateway, use this owner profile instead of the TUI template:
+Example Hermes gateway profile:
 
 ```json
 {
@@ -60,7 +60,7 @@ For Hermes canonical Gateway, use this owner profile instead of the TUI template
 }
 ```
 
-Keep the native profile and Host state directory across restart. Install Hermes with its `acp` and `mcp` extras. The canonical viewer supports native sessions and tools but does not expose confirmed compact/delete/steer controls; its settings differ from TUI. See [Hermes canonical Gateway](api.md#hermes-canonical-gateway).
+Keep the native profile and Host state directory across restart. Install Hermes with its `acp` and `mcp` extras. The canonical viewer supports native sessions and tools but does not expose confirmed compact/delete/steer controls. See [Hermes canonical Gateway](api.md#hermes-canonical-gateway).
 
 These are profile templates, not installers. `--command` and `--args` accommodate native installation paths. Owner-controlled `env`, Claude `native` settings and ACP `config` are available in `host.json`; trusted JavaScript hooks use the [programmatic runtime](common-api.md#settings-and-native-extensions). Keep credentials in native configuration or environment variables, not a committed profile.
 

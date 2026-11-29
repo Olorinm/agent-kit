@@ -317,7 +317,7 @@ test("a product-provided app: owner-private metadata, device authorization, expi
   f.cli.auth.consent = true;
   const done = await f.account("complete");
   assert.equal(done.status, "connected");
-  assert.equal(done.userName, "Alice");
+  assert.equal(done.accountName, "Alice");
   assert.equal((await f.call("cli_read", ["mail", "+triage"])).status, "completed");
 
   // The refresh token lapses (the CLI refreshes access tokens itself until then).

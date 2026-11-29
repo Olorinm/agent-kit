@@ -24,7 +24,6 @@ import { CodexAgent } from "../dist/codex/index.js";
 import { ClaudeAgent } from "../dist/claude/index.js";
 import { PiAgent } from "../dist/pi/index.js";
 import { AcpAgent } from "../dist/acp/index.js";
-import { HermesAgent } from "../dist/hermes/index.js";
 import { OpenClawAgent } from "../dist/openclaw/index.js";
 import { InMemorySessionStore } from "@anthropic-ai/claude-agent-sdk";
 import { createClaudeQueryFixture } from "./fixtures/claude-query.mjs";
@@ -436,18 +435,12 @@ test("session manager never drops a binding on unsupported/failed deletion and b
   assert.ok(await bindings.get("s"));
 });
 
-test("Codex/ACP/Hermes/OpenClaw native session RPCs preserve history and fork identities", async (t) => {
+test("Codex/ACP/OpenClaw native session RPCs preserve history and fork identities", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "agent-host-management-"));
   const gateway = await startOpenClawFixture();
   const agents = [
     new CodexAgent(command("codex-server")),
     new AcpAgent({ ...command("acp-server"), cwd, compaction: "kimi" }),
-    new HermesAgent({
-      ...command("hermes-gateway"),
-      cwd,
-      env: { HERMES_HOME: join(cwd, "hermes") },
-      exclusiveProfile: true,
-    }),
     new OpenClawAgent(gateway),
   ];
   t.after(async () => {
@@ -807,36 +800,6 @@ test("OpenClaw routes only session/run-scoped native command approvals and cance
   assert.equal(signal.aborted, true);
 });
 
-test("Hermes forwards image and PDF bytes through native attachment operations", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "agent-host-hermes-media-")),
-    home = join(cwd, "home");
-  const agent = new HermesAgent({
-    ...command("hermes-gateway"),
-    env: { HERMES_HOME: home },
-    exclusiveProfile: true,
-  });
-  t.after(() => agent.close());
-  const attachments = [
-    { name: "test.png", mediaType: "image/png", data: "aGVsbG8=" },
-    { name: "test.pdf", mediaType: "application/pdf", data: "JVBERg==" },
-  ];
-  const events = await Array.fromAsync(
-    agent.run({ ...base, cwd, attachments }),
-  );
-  assert.equal(outcome(events).status, "completed");
-  const calls = (await readFile(join(home, "methods.jsonl"), "utf8"))
-    .trim()
-    .split("\n")
-    .map(JSON.parse);
-  assert.equal(
-    calls.find((c) => c.method === "image.attach_bytes").params.content_base64,
-    attachments[0].data,
-  );
-  assert.equal(
-    calls.find((c) => c.method === "pdf.attach").params.content_base64,
-    attachments[1].data,
-  );
-});
 
 test("Claude native PDF blocks are preserved alongside images", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "agent-host-pdf-"));
@@ -1216,31 +1179,4 @@ test("Pi SDK extension policy and caller thinking selection reach the native ses
   assert.equal(outcome(output).status, "completed");
   assert.equal(calls, 0);
   assert.ok(models && policies && before && events);
-});
-
-test("Hermes persists the new native storage ID after compaction rotation", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "agent-host-hermes-rotation-"));
-  const bindings = new MemoryBindingStore();
-  const options = {
-    ...command("hermes-gateway"),
-    bindings,
-    cwd,
-    env: { HERMES_HOME: cwd, HERMES_TEST_ROTATE: "1" },
-    exclusiveProfile: true,
-  };
-  let agent = new HermesAgent(options);
-  t.after(() => agent.close());
-  await Array.fromAsync(agent.run({ ...base, cwd }));
-  const previous = (await bindings.get("s")).threadId;
-  const compact = await agent.compact("s");
-  assert.equal(compact.ok, true);
-  assert.equal((await bindings.get("s")).threadId, previous + "-compressed");
-  await agent.close();
-  agent = new HermesAgent(options);
-  const output = await Array.fromAsync(agent.run({ ...base, cwd }));
-  assert.equal(outcome(output).status, "completed");
-  assert.equal(
-    output.find((e) => e.type === "session.bound").threadId,
-    previous + "-compressed",
-  );
 });

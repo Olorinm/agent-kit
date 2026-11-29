@@ -1,3 +1,4 @@
+import { diagnosticObserver } from "../diagnostic.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import spawn from "cross-spawn";
 import {
@@ -157,6 +158,11 @@ export class StdioJsonRpcClient {
     return this.child.pid;
   }
 
+  onDiagnostic(handler: (category: string) => void): () => void {
+    const observe = diagnosticObserver(handler);
+    this.child.stderr.on("data", observe);
+    return () => { this.child.stderr.off("data", observe); };
+  }
   stderr(): string {
     return this.stderrBuffer;
   }

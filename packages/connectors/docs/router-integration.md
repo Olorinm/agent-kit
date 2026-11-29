@@ -41,8 +41,7 @@ private conversation.
 
 After successful connection, ask the native Host client to refresh `tools/list` or reconnect the MCP session.
 Tool lists are prepared per owner; GitHub/Notion upstream schemas are filtered by the local capability catalog,
-while Google uses local schemas over formal API SDK methods. Existing `kind: "google"` settings select the API
-adapter; reconnect old preview-MCP grants and refresh the tool list after upgrading.
+while Google uses local schemas over formal API SDK methods.
 The current transport is stateless and does not push `tools/list_changed` notifications.
 
 Connect/disconnect deny old pending approvals. Changed upstream schemas or account generations require a fresh

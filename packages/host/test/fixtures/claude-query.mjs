@@ -61,6 +61,11 @@ export function createClaudeQueryFixture(observed = []) {
               },
             ),
           );
+        else if (text.includes("fixture fallback")) {
+          if (!options.supportedDialogKinds.includes("refusal_fallback_prompt")) throw new Error("dialog not declared");
+          text = JSON.stringify(await options.onUserDialog({ dialogKind: "refusal_fallback_prompt",
+            payload: { originalModel: "original", fallbackModel: "alternate" } }, { signal: options.abortController.signal }));
+        }
         else if (text.includes("fixture question"))
           text = JSON.stringify(
             await options.onElicitation(

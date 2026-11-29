@@ -27,6 +27,6 @@ export function jsonObject(text: string): boolean {
 /** The delivered object as a standalone native tool output, for a runtime that accepts one: a tool result, never a human message. */
 export function toolDelivery(admission: HostAdmission, input: string, sender?: WorkSender, json?: boolean,
   skills?: Array<{ name: string; path: string }>): Record<string, unknown> {
-  return { namespace: "mau", name: admission.kind === "schedule" ? "proactive_work" : "work_sessions", retain: false,
+  return { namespace: "mau", name: admission.kind === "schedule" ? "proactive_work" : "partners", retain: false,
     output: delivered(admission, input, sender, json, skills) };
 }

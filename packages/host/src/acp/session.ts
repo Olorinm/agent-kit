@@ -577,11 +577,16 @@ export class AcpAgent {
         throw new Error("compaction_unsupported");
       if (
         request.mode === "compact" &&
-        (typeof request.input !== "string" || request.input.trim())
+        (typeof request.input !== "string" || (this.options.compaction !== "kimi" && request.input.trim()))
       )
         throw new Error("compaction_reason_unsupported");
       client = await this.connect();
       this.leases.set(client, (this.leases.get(client) ?? 0) + 1);
+      cleanup.push(client.onDiagnostic(category => {
+        if (this.active.size !== 1) return;
+        queue.push({ type: "native.notification", runId, threadId: context.threadId ?? "", turnId: "",
+          notification: { method: "host/diagnostic", params: { category } } });
+      }));
       signal.throwIfAborted();
       const fingerprint =
         createHash("sha256")
@@ -604,6 +609,7 @@ export class AcpAgent {
       if (binding && binding.fingerprint !== fingerprint)
         throw new Error("session_configuration_changed");
       const mcpServers = [...(request.mcpServers ?? [])];
+      let listed: Promise<void> | undefined;
       if (request.tools?.length) {
         const bridge = productToolBridge(request.tools, context, queue);
         const toolBinding = await this.bridge.prepare({
@@ -616,6 +622,7 @@ export class AcpAgent {
         mcpServers.push(toolBinding.mcpServer);
         cleanup.push(() => toolBinding.deactivate(bridge));
         toolBinding.activate(bridge);
+        if (this.isOpenCodeV2(client)) listed = toolBinding.toolsListed;
       }
       const opened = this.openedSessions.get(client)!;
       const instructionsHash = createHash("sha256").update(request.instructions ?? "").digest("hex");
@@ -684,10 +691,20 @@ export class AcpAgent {
         threadId = created.sessionId;
         this.rememberModels(client, threadId, created);
       }
+      const awaitCatalogue = !opened.has(threadId);
       context.threadId = threadId;
       opened.add(threadId);
       const currentBinding = { ...binding, threadId, fingerprint };
       await bindingStore.set(request.sessionId, currentBinding);
+      if (listed && awaitCatalogue) {
+        const ready = AbortSignal.any([signal, AbortSignal.timeout(this.options.controlRequestTimeoutMs ?? 15_000)]);
+        try { await abortable(listed, ready); }
+        catch (error) {
+          opened.delete(threadId);
+          signal.throwIfAborted();
+          throw new Error("opencode_mcp_catalog_unavailable", { cause: error });
+        }
+      }
       await this.setModel(client, threadId, request.model, signal);
       const config = { ...request.config };
       if (request.effort) {
@@ -796,6 +813,7 @@ export class AcpAgent {
         const result =
           this.options.compaction === "kimi"
             ? await compactKimi({
+                reason: typeof request.input === "string" ? request.input.trim() : undefined,
                 client,
                 sessionId: threadId,
                 signal: compactSignal,
@@ -945,8 +963,9 @@ export class AcpAgent {
       }
       const stopReason = object(response).stopReason;
       if (stopReason === "cancelled") outcome = { status: "cancelled" };
+      else if (stopReason === "refusal") outcome = { status: "failed", error: "model_refusal" };
       else if (
-        ["end_turn", "max_tokens", "max_turn_requests", "refusal"].includes(
+        ["end_turn", "max_tokens", "max_turn_requests"].includes(
           String(stopReason),
         )
       )
@@ -962,7 +981,9 @@ export class AcpAgent {
       const cancelled = signal.aborted && (!sent || (remoteReply && error.code === -32800));
       if (client && !remoteReply && (sent || error instanceof JsonRpcRequestFailure && error.kind !== "remote"))
         this.retire(client);
-      outcome =
+      const auth = error instanceof JsonRpcRequestFailure && error.kind === "remote" && error.code === -32000
+        && (this.options.compaction === "kimi" || this.options.compaction === "opencode");
+      outcome = auth ? { status: "failed", error: "native_login_required:" + this.options.compaction } :
         cancelled
           ? { status: "cancelled" }
           : {

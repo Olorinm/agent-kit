@@ -111,7 +111,7 @@ try {
   // Check the installed declarations, not repository-relative imports.
   await writeFile(
     join(consumer, "consumer.ts"),
-    `import { AcpAgent, AcpHostToolBridgeServer } from '@olorinm/agent-host/acp';\nimport { ClaudeAgent, ClaudeQueryHost } from '@olorinm/agent-host/claude';\nimport { PiAgent } from '@olorinm/agent-host/pi';\nimport { HermesAgent, HermesGatewayAgent } from '@olorinm/agent-host/hermes';\nimport { OpenClawAgent } from '@olorinm/agent-host/openclaw';\nconst adapters = [AcpAgent, ClaudeAgent, ClaudeQueryHost, PiAgent, HermesAgent, OpenClawAgent];\nimport { CodexAgent } from '@olorinm/agent-host/codex';\nimport { FileBindingStore } from '@olorinm/agent-host';\nimport { createAgent } from '@olorinm/agent-host/adapters';\nimport { getKernelCapabilities } from '@olorinm/agent-host/capabilities';\nconst agent: CodexAgent = createAgent({ kernel: 'codex', options: { bindings: new FileBindingStore('state') } });\nconst pi: PiAgent = createAgent({ kernel: 'pi' });\nconst kimi: AcpAgent = createAgent({ kernel: 'kimi' });\nconst bridge = new AcpHostToolBridgeServer('agent-host', 'AGENT_HOST_TOOL', { connectionDirectory: 'state/tools' });\nconst canonical: HermesGatewayAgent = createAgent({ kernel: 'hermes', transport: 'acp', options: { toolBridgeProvider: bridge } });\nconst tui: HermesAgent = createAgent({ kernel: 'hermes', transport: 'stdio', options: { command: 'python' } });\n// @ts-expect-error Canonical ACP must not inherit TUI-only construction options.\ncreateAgent({ kernel: 'hermes', transport: 'acp', options: { exclusiveProfile: true } });\nvoid [canonical, tui];\ngetKernelCapabilities('kimi', 'http').features['controls.compact'].status;\n// @ts-expect-error OpenClaw requires a configured Gateway.\ncreateAgent({ kernel: 'openclaw' });\n// @ts-expect-error Preserve native option validation.\ncreateAgent({ kernel: 'codex', options: { madeUp: true } });\nfor await (const e of agent.run({ sessionId: 's', cwd: '.', input: 'hi', instructions: '' })) console.log(e.type);\nawait agent.close();\n`,
+    `import { AcpAgent, AcpHostToolBridgeServer } from '@olorinm/agent-host/acp';\nimport { ClaudeAgent, ClaudeQueryHost } from '@olorinm/agent-host/claude';\nimport { PiAgent } from '@olorinm/agent-host/pi';\nimport { HermesGatewayAgent } from '@olorinm/agent-host/hermes';\nimport { OpenClawAgent } from '@olorinm/agent-host/openclaw';\nconst adapters = [AcpAgent, ClaudeAgent, ClaudeQueryHost, PiAgent, HermesGatewayAgent, OpenClawAgent];\nimport { CodexAgent } from '@olorinm/agent-host/codex';\nimport { FileBindingStore } from '@olorinm/agent-host';\nimport { createAgent } from '@olorinm/agent-host/adapters';\nimport { getKernelCapabilities } from '@olorinm/agent-host/capabilities';\nconst agent: CodexAgent = createAgent({ kernel: 'codex', options: { bindings: new FileBindingStore('state') } });\nconst pi: PiAgent = createAgent({ kernel: 'pi' });\nconst kimi: AcpAgent = createAgent({ kernel: 'kimi' });\nconst bridge = new AcpHostToolBridgeServer('agent-host', 'AGENT_HOST_TOOL', { connectionDirectory: 'state/tools' });\nconst canonical: HermesGatewayAgent = createAgent({ kernel: 'hermes', transport: 'acp', options: { toolBridgeProvider: bridge } });\n// @ts-expect-error Canonical ACP must not inherit TUI-only construction options.\ncreateAgent({ kernel: 'hermes', transport: 'acp', options: { exclusiveProfile: true } });\nvoid canonical;\ngetKernelCapabilities('kimi', 'http').features['controls.compact'].status;\n// @ts-expect-error OpenClaw requires a configured Gateway.\ncreateAgent({ kernel: 'openclaw' });\n// @ts-expect-error Preserve native option validation.\ncreateAgent({ kernel: 'codex', options: { madeUp: true } });\nfor await (const e of agent.run({ sessionId: 's', cwd: '.', input: 'hi', instructions: '' })) console.log(e.type);\nawait agent.close();\n`,
   );
   await writeFile(
     join(consumer, "http-consumer.ts"),
@@ -254,52 +254,7 @@ for (const kernel of ["opencode", "kimi", "agy", "dsh"]) {
   }
 }
 
-// Hermes uses the same product, through its native Gateway/MCP contract fixture.
-{
-  const directory = join(consumer, "hermes-workspace");
-  const options = {
-    directory,
-    kernel: "hermes",
-    transport: "stdio",
-    adapterOptions: { exclusiveProfile: true },
-    command: process.execPath,
-    args: [resolve("test/fixtures/hermes-gateway.mjs")],
-    env: { ...process.env, HERMES_HOME: join(directory, "native-home") },
-  };
-  let editor = await createEditor({ ...options, approve: async () => true });
-  try {
-    const approved = await Array.fromAsync(editor.run("CALL_TOOL"));
-    assert.equal(
-      approved.at(-1).outcome.status,
-      "completed",
-      JSON.stringify(approved.at(-1)),
-    );
-    assert.equal(await editor.read(), "Shared Hermes editor");
-    const threadId = approved.find((e) => e.type === "session.bound").threadId;
-    await editor.close();
-    editor = await createEditor({ ...options, approve: async () => false });
-    const rejected = await Array.fromAsync(editor.run("CALL_TOOL"));
-    assert.equal(
-      rejected.at(-1).outcome.status,
-      "completed",
-      JSON.stringify(rejected.at(-1)),
-    );
-    assert.equal(
-      rejected.find((e) => e.type === "session.bound").threadId,
-      threadId,
-    );
-    assert.equal(
-      rejected.find((e) => e.type === "tool.finished").result.success,
-      false,
-    );
-    assert.equal(await editor.read(), "Shared Hermes editor");
-    console.log(
-      "PASS installed Hermes editor: product MCP approve/reject and stored native ID restart (Gateway fixture)",
-    );
-  } finally {
-    await editor.close();
-  }
-}
+
 
 // The current Pi loop and persistence are native; only provider output is deterministic.
 for (const kernel of ["pi", "openclaw"]) {
