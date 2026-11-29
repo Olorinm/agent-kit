@@ -81,8 +81,12 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     threads.delete(p.threadId);
     return reply(m.id, {});
   }
-  if (m.method === "account/read")
+  if (m.method === "account/read") {
+    if (process.env.FIXTURE_ACCOUNT_UNAVAILABLE === "error")
+      return send({ id: m.id, error: { code: -32603, message: "workspace routing discovery failed" } });
+    if (process.env.FIXTURE_ACCOUNT_UNAVAILABLE === "pending") return;
     return reply(m.id, { account: { type: "apiKey" } });
+  }
   if (m.method === "model/list")
     return reply(m.id, m.params.cursor === "next"
       ? { data: [{ id: "cursor-model", model: "native/second" }, { id: "fixture" }, { id: "hidden", hidden: true }], nextCursor: null }

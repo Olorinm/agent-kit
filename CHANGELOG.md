@@ -5,6 +5,10 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.23] - 2026-11-29
+
+- Keep Codex's native model picker available when a separate account lookup fails or stalls. Read all model pages from the app-server and include authentication metadata when it answers.
+
 ## [0.11.0-alpha.22] - 2026-11-29
 
 - Release the Cloudflare environment's busy marker when a guest HTTP response finishes or its caller disconnects. A refused lifecycle operation reports the kind, count and age of active requests without storing their URLs or contents.
