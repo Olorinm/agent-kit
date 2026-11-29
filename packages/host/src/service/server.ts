@@ -331,7 +331,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
       if (!runtime.validateSettings)
         throw new HostError(409, "runtime_settings_unsupported");
       try {
-        runtime.validateSettings(input.settings);
+        await runtime.validateSettings(input.settings);
       } catch (error) {
         throw new HostError(
           400,

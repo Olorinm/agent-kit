@@ -87,6 +87,8 @@ export async function startOpenClawFixture({
             },
           });
         }
+        if (frame.method === "models.list")
+          return respond(true, { models: [{ provider: "custom", id: "model", name: "My Model" }] });
         if (frame.method === "sessions.list")
           return respond(true, {
             sessions: [...sessions].map(([key]) => ({ key })),

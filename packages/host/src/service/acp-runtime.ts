@@ -10,6 +10,7 @@ export function createAcpServiceRuntime(
   config: {
     cwd: string;
     model?: string;
+    nativeModels?: boolean;
     effort?: string;
     runOptions?: Pick<
       AcpRunRequest,
@@ -109,7 +110,11 @@ export function createAcpServiceRuntime(
       };
     return {
       capabilities,
-      native: { ...native, initialization: agent.getInitialization(client) },
+      native: {
+        ...native,
+        initialization: agent.getInitialization(client),
+        ...(config.nativeModels ? { models: (await agent.modelOptions(client, config.cwd)).map(({ id, name }) => ({ id, displayName: name })) } : {}),
+      },
     };
   };
   return {

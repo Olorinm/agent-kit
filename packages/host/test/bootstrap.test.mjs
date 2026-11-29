@@ -86,6 +86,7 @@ test("cloud entrypoint waits for a verified bundle and restarts with the same au
     ready,
     JSON.stringify({
       version: 1,
+      nativeModelRuntimes: ["test"],
       configSha256: hash(bytes),
       tokenSha256: hash("fixture-host-bootstrap-token"),
     }),
@@ -100,6 +101,11 @@ test("cloud entrypoint waits for a verified bundle and restarts with the same au
     ).status,
     200,
   );
+  const menu = await fetch(url + "/v1/runtimes/discover", {
+    method: "POST", headers: { authorization: "Bearer fixture-host-bootstrap-token", "content-type": "application/json" },
+    body: JSON.stringify({ runtimeId: "test" }),
+  });
+  assert.deepEqual((await menu.json()).modelCatalog, ["fixture", "native/second"]);
   assert.ok(!first.output().includes("fixture-host-bootstrap-token"));
   child.kill();
   await exited;
