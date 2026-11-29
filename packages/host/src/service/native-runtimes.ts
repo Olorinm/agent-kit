@@ -1,8 +1,6 @@
 import type { CodexAppServerClient } from "../codex/client.js";
-import { defineExtension } from "@earendil-works/pi-durable";
-import { createBashTool } from "@earendil-works/pi-durable/tools";
 import type { SessionManager } from "../sessions.js";
-import { validateSettings, type AllowedSettings } from "../settings.js";
+import { selectableSettings, validateSettings, type AllowedSettings } from "../settings.js";
 import type { CodexRunRequest } from "../codex/session.js";
 import type { ClaudeRunRequest } from "../claude/session.js";
 import type { PiRunRequest } from "../pi/session.js";
@@ -11,13 +9,13 @@ import type { HermesRunRequest } from "../hermes/session.js";
 import type { OpenClawRunRequest } from "../openclaw/session.js";
 import { createHash } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { CodexAgent, type CodexAgentOptions } from "../codex/session.js";
 import { CodexNativeBridge, type CodexNativeAccess } from "../codex/native-bridge.js";
 import { AcpAgent, type AcpAgentOptions } from "../acp/session.js";
 import { AcpHostToolBridgeServer } from "../acp/tool-bridge.js";
 import { ClaudeAgent, claudeImage, type ClaudeAgentOptions } from "../claude/session.js";
-import { installedSkillExtension } from "../pi/skills.js";
 import { PiAgent, type PiAgentOptions } from "../pi/session.js";
 import { HermesAgent, type HermesAgentOptions } from "../hermes/session.js";
 import {
@@ -28,7 +26,7 @@ import { FileBindingStore } from "../file-bindings.js";
 import type { JsonObject, JsonValue } from "../types.js";
 import type { RuntimeTurn, ServiceRuntime } from "./runtime.js";
 import type { ServiceEvent } from "./protocol.js";
-import { getKernelCapabilities } from "../capabilities.js";
+import { getKernelCapabilities, type Kernel } from "../capabilities.js";
 import { createAcpServiceRuntime } from "./acp-runtime.js";
 import {
   HermesGatewayAgent,
@@ -40,7 +38,8 @@ interface BaseConfig {
   id: string;
   cwd: string;
   model?: string;
-  nativeModels?: boolean;
+  /** A person's own narrowing of what the harness offers. Nothing is offered because it is listed here. */
+  limits?: { model?: string[]; effort?: string[] };
   configurationRevision?: string;
   allowedSettings?: AllowedSettings;
 }
@@ -71,22 +70,19 @@ export type NativeRuntimeConfig = BaseConfig &
     | {
         kernel: "pi";
         options?: PiAgentOptions;
-        shell?: boolean;
         skillsDirectory?: string;
         toolApproval?: boolean;
         runOptions?: Pick<
           PiRunRequest,
           | "thinkingLevel"
           | "extensions"
-          | "onBeforeTool"
-          | "onModelRequest"
           | "onNativeEvent"
           | "beforeTurn"
         >;
       }
     | {
         kernel: "hermes";
-        transport?: "stdio";
+        transport: "stdio";
         options: HermesAgentOptions;
         provider?: string;
         reasoningEffort?: string;
@@ -95,11 +91,13 @@ export type NativeRuntimeConfig = BaseConfig &
       }
     | {
         kernel: "hermes";
-        transport: "acp";
+        transport?: "acp";
         options?: HermesGatewayAgentOptions;
+        reasoningEffort?: string;
+        fastMode?: HermesRunRequest["fastMode"];
         runOptions?: Pick<
           AcpRunRequest,
-          "additionalDirectories" | "beforeTurn" | "mcpServers"
+          "config" | "additionalDirectories" | "beforeTurn" | "mcpServers"
         >;
       }
     | {
@@ -110,17 +108,48 @@ export type NativeRuntimeConfig = BaseConfig &
       }
   );
 
-function nativeModelIds(native: JsonValue | undefined) {
+/** The setting that takes one of a model's reasoning levels, under the name its harness gives it. */
+const effortSettings: Record<Kernel, string> = {
+  codex: "effort", claude: "effort", pi: "thinkingLevel", opencode: "effort", kimi: "effort",
+  agy: "effort", dsh: "effort", hermes: "reasoningEffort", openclaw: "thinking",
+};
+/**
+ * The words Hermes takes as a reasoning level (`hermes_constants.VALID_REASONING_EFFORTS` and `none`, Hermes
+ * 2026-11-19). Its gateway reports no list: every model takes every word, and Hermes sends the nearest level the
+ * model's provider has.
+ */
+const hermesEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+
+interface NativeModel { id: string; displayName?: string; efforts?: string[]; defaultEffort?: string }
+const words = (value: JsonValue | undefined) => Array.isArray(value)
+  ? value.filter((item): item is string => typeof item === "string" && item.length > 0 && item.length <= 64) : undefined;
+/**
+ * The harness's own menu: each model, and the reasoning levels the harness states for it. `efforts` is left out
+ * when the harness states nothing for the model; an empty list is its statement that the model has none.
+ */
+function nativeModels(native: JsonValue | undefined) {
   const catalog = native && typeof native === "object" && !Array.isArray(native) ? native.models : undefined;
   const rows = Array.isArray(catalog) ? catalog : catalog && typeof catalog === "object" ? catalog.data : undefined;
   if (!Array.isArray(rows)) throw new Error("native_model_catalog_invalid");
-  const ids = new Set<string>();
+  const models = new Map<string, NativeModel>();
   for (const row of rows) {
     if (!row || typeof row !== "object" || Array.isArray(row) || row.hidden === true) continue;
     const id = row.model ?? row.value ?? row.id;
-    if (typeof id === "string" && id.length > 0 && id.length <= 200) ids.add(id);
+    if (typeof id !== "string" || id.length === 0 || id.length > 200 || models.has(id)) continue;
+    // Codex lists `{ reasoningEffort }` rows, the Claude SDK a list of levels beside `supportsEffort`.
+    const efforts = words(row.efforts)
+      ?? (Array.isArray(row.supportedReasoningEfforts)
+        ? words(row.supportedReasoningEfforts.map(item => item && typeof item === "object" && !Array.isArray(item) ? item.reasoningEffort ?? null : null))
+        : words(row.supportedEffortLevels) ?? (row.supportsEffort === false ? [] : undefined));
+    const defaultEffort = row.defaultEffort ?? row.defaultReasoningEffort;
+    models.set(id, {
+      id,
+      ...(typeof row.displayName === "string" && row.displayName ? { displayName: row.displayName } : {}),
+      ...(efforts ? { efforts } : {}),
+      ...(typeof defaultEffort === "string" && efforts?.includes(defaultEffort) ? { defaultEffort } : {}),
+    });
   }
-  return ids;
+  return models;
 }
 
 async function codexModelList(client: CodexAppServerClient): Promise<JsonObject> {
@@ -143,6 +172,19 @@ export function createNativeRuntime(
   config: NativeRuntimeConfig,
   stateDirectory: string,
 ): ServiceRuntime {
+  // Each Hermes transport exposes one setting that the other does not implement.
+  const unsupportedSetting = config.kernel === "hermes"
+    ? (config.transport === "stdio" ? "config" : "provider")
+    : undefined;
+  function validateTransportSettings(settings: object | undefined) {
+    if (unsupportedSetting && settings && Object.hasOwn(settings, unsupportedSetting))
+      throw new Error(`setting_not_supported_by_transport:${unsupportedSetting}`);
+  }
+  for (const key of Object.keys(config.allowedSettings ?? {}))
+    if (!selectableSettings[config.kernel].includes(key)) throw new Error(`setting_not_allowed:${key}`);
+  validateTransportSettings(config.allowedSettings);
+  let sessionHandler: import("../agent.js").SessionNotificationHandler | undefined;
+  const forwardSessionNotification: import("../agent.js").SessionNotificationHandler = (...args) => sessionHandler?.(...args);
   const cwd = resolve(config.cwd);
   const root = join(
     resolve(stateDirectory),
@@ -155,13 +197,13 @@ export function createNativeRuntime(
   delete fingerprintConfig.nativeAccess;
   // The owner's list of selectable values is not thread configuration either; a selection is checked on each run.
   delete fingerprintConfig.allowedSettings;
-  delete fingerprintConfig.nativeModels;
+  delete fingerprintConfig.limits;
   if (
     (config.kernel === "opencode" ||
       config.kernel === "kimi" ||
       config.kernel === "agy" ||
       config.kernel === "dsh" ||
-      (config.kernel === "hermes" && config.transport === "acp")) &&
+      (config.kernel === "hermes" && config.transport !== "stdio")) &&
     config.options
   )
     // A caller-owned bridge contains mutable handles, not persisted configuration.
@@ -170,6 +212,8 @@ export function createNativeRuntime(
       ...config.options,
       toolBridgeProvider: undefined,
     };
+  if (config.kernel === "pi" && config.options)
+    fingerprintConfig.options = { ...config.options, modelRuntime: undefined };
   const configurationKey = createHash("sha256")
     .update(
       JSON.stringify(fingerprintConfig, (_key, value: unknown) =>
@@ -182,6 +226,7 @@ export function createNativeRuntime(
   let run: ServiceRuntime["run"];
   let close: ServiceRuntime["close"];
   let steer: ServiceRuntime["steer"];
+  let commands: ServiceRuntime["commands"];
   let compact:
     | ((request: RuntimeTurn) => Promise<{
         ok: boolean;
@@ -234,19 +279,12 @@ export function createNativeRuntime(
               ]
             : request.input,
           cwd,
+          initialModel: config.model,
           thread: {
-            sandbox: "read-only",
-            approvalPolicy: "on-request",
             ...config.runOptions?.thread,
             ...config.thread,
-            ...((request.settings?.model ?? config.model)
-              ? { model: request.settings?.model ?? config.model }
-              : {}),
           },
           turn: {
-            // Codex keeps a turn's model for the thread's following turns, so a turn that selects
-            // none names the configured model again instead of inheriting the last selection.
-            ...(config.model ? { model: config.model } : {}),
             ...config.runOptions?.turn,
             ...config.turn,
             ...request.settings,
@@ -256,11 +294,11 @@ export function createNativeRuntime(
       discover = async () => {
         const client = await agent.connect();
         // The app-server can list models even if its separate workspace account lookup is unavailable.
-        const account = client.request("account/read", { refreshToken: false }, config.nativeModels ? { timeoutMs: 2_000 } : {})
+        const account = client.request("account/read", { refreshToken: false }, { timeoutMs: 2_000 })
           .then(value => Boolean((value as JsonObject)?.account));
         const [models, authenticated] = await Promise.all([
           codexModelList(client),
-          config.nativeModels ? account.catch(() => undefined) : account,
+          account.catch(() => undefined),
         ]);
         return {
           capabilities: getKernelCapabilities("codex", "http"),
@@ -316,9 +354,7 @@ export function createNativeRuntime(
                       },
                 )
             : undefined,
-          images: request.attachments?.filter((item) =>
-            item.mediaType.startsWith("image/"),
-          ),
+          images: request.attachments?.filter(item => claudeImage(item.mediaType)),
           cwd,
           model:
             typeof request.settings?.model === "string"
@@ -345,6 +381,8 @@ export function createNativeRuntime(
       const agent = new AcpAgent({
         elicitation: { form: {} },
         ...config.options,
+        onSessionNotification: forwardSessionNotification,
+        args: config.options?.args ?? (config.kernel === "agy" ? ["acp", "--process-per-session"] : undefined),
         command,
         compaction,
         cwd,
@@ -352,12 +390,13 @@ export function createNativeRuntime(
       });
       ({ run, sessions, close, discover } = createAcpServiceRuntime(agent, {
         cwd,
-        nativeModels: config.nativeModels,
         model: config.model,
         effort: config.effort,
         runOptions: config.runOptions,
         capabilities: () => getKernelCapabilities(config.kernel, "http"),
       }));
+      commands = id => agent.sessionCommands(id);
+      if (config.kernel === "opencode" || config.kernel === "agy") steer = (id, input) => agent.steer(id, input);
       nativeCompaction = compaction !== undefined;
       break;
     }
@@ -365,28 +404,20 @@ export function createNativeRuntime(
       const agent = new PiAgent({
         ...config.options,
         cwd,
-        sessionRoot: config.options?.sessionRoot ?? join(root, "native"),
-        shellRuntimeId: config.id,
         bindings,
       });
-      if (config.nativeModels)
-        discover = async () => ({
+      discover = async () => ({
           capabilities: getKernelCapabilities("pi", "http"),
           native: { models: await agent.availableModels() },
         });
-      const extensions = [...(config.runOptions?.extensions ?? [])];
-      if (config.shell)
-        extensions.push(defineExtension({name: "agent-host-shell", tools: [createBashTool()]}));
-      if (config.skillsDirectory)
-        extensions.push(installedSkillExtension(resolve(cwd, config.skillsDirectory), !!config.shell));
       run = (request) =>
         agent.run({
           ...config.runOptions,
           ...request,
-          extensions: extensions.length ? extensions : undefined,
+          skillsDirectory: config.skillsDirectory,
           thinkingLevel: (request.settings?.thinkingLevel ??
             config.runOptions?.thinkingLevel) as PiRunRequest["thinkingLevel"],
-          onRequest: config.toolApproval ? request.onRequest : undefined,
+          toolApproval: config.toolApproval === true,
           images: request.attachments
             ?.filter((item) => item.mediaType.startsWith("image/"))
             .map((item) => ({
@@ -412,7 +443,7 @@ export function createNativeRuntime(
       break;
     }
     case "hermes": {
-      if (config.transport === "acp") {
+      if (config.transport !== "stdio") {
         command = config.options?.command ?? "hermes";
         env = config.options?.env;
         const ownedBridge = config.options?.toolBridgeProvider
@@ -426,15 +457,19 @@ export function createNativeRuntime(
           command,
           cwd,
           bindings,
+          onSessionNotification: forwardSessionNotification,
           toolBridgeProvider: config.options?.toolBridgeProvider ?? ownedBridge,
         });
         ({ run, sessions, close, discover } = createAcpServiceRuntime(agent, {
           cwd,
-          nativeModels: config.nativeModels,
           model: config.model,
+          effort: config.reasoningEffort,
+          effortSetting: "reasoningEffort",
+          fastMode: config.fastMode,
           runOptions: config.runOptions,
           capabilities: () => getHermesGatewayCapabilities("http"),
         }));
+        commands = id => agent.sessionCommands(id);
         close = async () => {
           try {
             await agent.close();
@@ -448,7 +483,8 @@ export function createNativeRuntime(
       env = {
         ...process.env,
         ...config.options.env,
-        HERMES_HOME: config.options.env?.HERMES_HOME ?? join(root, "native"),
+        // Hermes's own home, as in a terminal: its configuration, sign-ins, memory and skills are the ones already there.
+        HERMES_HOME: config.options.env?.HERMES_HOME ?? process.env.HERMES_HOME ?? join(homedir(), ".hermes"),
       };
       const agent = new HermesAgent({
         ...config.options,
@@ -460,7 +496,7 @@ export function createNativeRuntime(
       });
       run = (request) => {
         const selected = request.settings?.model;
-        const slash = config.nativeModels && typeof selected === "string" ? selected.indexOf("/") : -1;
+        const slash = typeof selected === "string" ? selected.indexOf("/") : -1;
         return agent.run({
           ...config.runOptions,
           ...request,
@@ -484,14 +520,19 @@ export function createNativeRuntime(
       discover = async () => {
         const client = agent.connect();
         const capabilities = await client.request("gateway.capabilities", {}, { timeoutMs: 30_000 }) as JsonObject;
-        if (!config.nativeModels) return { capabilities: getKernelCapabilities("hermes", "http"), native: capabilities };
         const inventory = await client.request("model.options", {}, { timeoutMs: 30_000 }) as JsonObject;
         if (!Array.isArray(inventory.providers)) throw new Error("native_model_catalog_invalid");
         const models = inventory.providers.flatMap(value => {
           if (!value || typeof value !== "object" || Array.isArray(value)) return [];
           const slug = value.slug;
           if (typeof slug !== "string" || !Array.isArray(value.models)) return [];
-          return value.models.filter((id): id is string => typeof id === "string").map(id => ({ id: `${slug}/${id}` }));
+          const stated = value.capabilities && typeof value.capabilities === "object" && !Array.isArray(value.capabilities) ? value.capabilities : {};
+          return value.models.filter((id): id is string => typeof id === "string").map(id => {
+            const row = stated[id];
+            // Hermes shows its reasoning dial unless its catalog says the model does not reason.
+            const reasons = !(row && typeof row === "object" && !Array.isArray(row) && row.reasoning === false);
+            return { id: `${slug}/${id}`, efforts: reasons ? hermesEfforts : [] };
+          });
         });
         return { capabilities: getKernelCapabilities("hermes", "http"), native: { ...capabilities, models } };
       };
@@ -507,7 +548,7 @@ export function createNativeRuntime(
       break;
     }
     case "openclaw": {
-      const agent = new OpenClawAgent({ ...config.options, bindings });
+      const agent = new OpenClawAgent({ ...config.options, bindings, onSessionNotification: forwardSessionNotification });
       steer = (sessionId, input) => agent.steer(sessionId, input);
       run = (request) =>
         agent.run({
@@ -524,13 +565,19 @@ export function createNativeRuntime(
         });
       discover = async () => {
         await agent.client.ensureConnected();
-        const inventory = config.nativeModels
-          ? await agent.client.request("models.list", {}) as JsonObject
-          : { models: [] };
+        const inventory = await agent.client.request("models.list", {}) as JsonObject;
         if (!Array.isArray(inventory.models)) throw new Error("native_model_catalog_invalid");
         const models = inventory.models.flatMap(row => {
           if (!row || typeof row !== "object" || Array.isArray(row) || typeof row.id !== "string" || typeof row.provider !== "string") return [];
-          return [{ id: `${row.provider}/${row.id}`, displayName: typeof row.name === "string" ? `${row.name} (${row.provider})` : `${row.provider}/${row.id}` }];
+          const levels = Array.isArray(row.thinkingLevels)
+            ? row.thinkingLevels.flatMap(level => level && typeof level === "object" && !Array.isArray(level) && typeof level.id === "string" ? [level.id] : [])
+            : undefined;
+          return [{
+            id: `${row.provider}/${row.id}`,
+            displayName: typeof row.name === "string" ? `${row.name} (${row.provider})` : `${row.provider}/${row.id}`,
+            ...(levels ? { efforts: levels } : {}),
+            ...(typeof row.thinkingDefault === "string" ? { defaultEffort: row.thinkingDefault } : {}),
+          }];
         });
         const capabilities = getKernelCapabilities("openclaw", "http");
         if (agent.client.methods)
@@ -587,40 +634,63 @@ export function createNativeRuntime(
     }
   }
   const nativeDiscovery = discover!;
-  let cached: { at: number; ids: Set<string> } | undefined;
+  const effortSetting = effortSettings[config.kernel];
+  let cached: { at: number; models: Map<string, NativeModel> } | undefined;
   let pending: ReturnType<typeof nativeDiscovery> | undefined;
   const discoverModels: typeof nativeDiscovery = () => {
     pending ??= nativeDiscovery().then(report => {
-      const ids = nativeModelIds(report.native);
-      cached = { at: Date.now(), ids };
-      const modelCatalog = [...ids];
-      return { ...report, modelCatalog, allowedSettings: { ...config.allowedSettings, model: { values: modelCatalog } } };
+      const models = new Map([...nativeModels(report.native)].flatMap(([id, model]): Array<[string, NativeModel]> => {
+        if (config.limits?.model && !config.limits.model.includes(id)) return [];
+        const efforts = config.limits?.effort ? model.efforts?.filter(level => config.limits!.effort!.includes(level)) : model.efforts;
+        const { defaultEffort, ...rest } = model;
+        return [[id, { ...rest, ...(efforts ? { efforts } : {}), ...(defaultEffort && efforts?.includes(defaultEffort) ? { defaultEffort } : {}) }]];
+      }));
+      cached = { at: Date.now(), models };
+      const modelCatalog = [...models.keys()];
+      const levels = [...new Set([...models.values()].flatMap(model => model.efforts ?? []))];
+      return {
+        ...report,
+        modelCatalog,
+        modelOptions: [...models.values()],
+        ...(effortSetting ? { effortSetting } : {}),
+        allowedSettings: {
+          ...config.allowedSettings,
+          model: { values: modelCatalog },
+          ...(effortSetting && levels.length ? { [effortSetting]: { values: levels } } : {}),
+        },
+      };
     }).finally(() => { pending = undefined; });
     return pending;
   };
   const validateRuntimeSettings = (
     selected: import("../settings.js").SettingsSelection = {},
   ) => {
-    const { model, ...other } = selected;
-    validateSettings(config.kernel, config.allowedSettings, config.nativeModels ? other : selected);
-    if (config.kernel === "hermes" && config.transport === "acp")
-      for (const key of Object.keys(selected))
-        if (key !== "model")
-          throw new Error(`setting_not_supported_by_transport:${key}`);
-    if (!config.nativeModels || model === undefined) return;
+    // The harness's own menu decides its model and reasoning level; the owner's lists decide the other settings.
+    const { model, ...rest } = selected;
+    const effort = effortSetting ? rest[effortSetting] : undefined;
+    if (effort !== undefined) delete rest[effortSetting!];
+    validateTransportSettings(selected);
+    validateSettings(config.kernel, config.allowedSettings, rest);
+    if (effort !== undefined && (typeof effort !== "string" || !effort || effort.length > 64
+      || config.limits?.effort?.includes(effort) === false))
+      throw new Error(`setting_not_allowed:${effortSetting}`);
+    if (model === undefined && effort === undefined) return;
     const check = () => {
-      if (typeof model !== "string" || !cached?.ids.has(model)) throw new Error("setting_not_allowed:model");
+      if (model !== undefined && (typeof model !== "string" || !cached?.models.has(model))) throw new Error("setting_not_allowed:model");
+      // A level is refused here only where the harness stated the model's levels; otherwise the harness answers.
+      const selectedModel = model ?? (config.kernel === "codex" ? undefined : config.model);
+      const stated = typeof selectedModel === "string" ? cached?.models.get(selectedModel)?.efforts : undefined;
+      if (effort !== undefined && stated && !stated.includes(effort as string)) throw new Error(`setting_not_allowed:${effortSetting}`);
     };
     if (!cached || Date.now() - cached.at >= 60_000) return discoverModels().then(check);
     check();
   };
-  if (config.kernel === "hermes" && config.transport === "acp")
-    for (const key of Object.keys(config.allowedSettings ?? {}))
-      if (key !== "model")
-        throw new Error(`setting_not_supported_by_transport:${key}`);
   return {
     id: config.id,
     kernel: config.kernel,
+    ...(["opencode", "kimi", "agy", "dsh", "openclaw"].includes(config.kernel) || config.kernel === "hermes" && config.transport !== "stdio"
+      ? { setSessionNotificationHandler: (handler: import("../agent.js").SessionNotificationHandler) => { sessionHandler = handler; } } : {}),
+    mutableInstructions: config.kernel !== "hermes" || config.transport !== "stdio",
     cwd,
     model: config.model,
     configurationKey,
@@ -630,16 +700,16 @@ export function createNativeRuntime(
     inputItems: config.kernel === "codex",
     allowedSettings: config.allowedSettings,
     validateSettings: (selected) => validateRuntimeSettings(selected),
-    discover: config.nativeModels ? discoverModels : discover,
+    discover: discoverModels,
     capabilities:
-      config.kernel === "hermes" && config.transport === "acp"
+      config.kernel === "hermes" && config.transport !== "stdio"
         ? getHermesGatewayCapabilities("http")
         : getKernelCapabilities(config.kernel, "http"),
-    maxConcurrentRuns: config.kernel === "hermes" ? 1 : 16,
+    maxConcurrentRuns: config.kernel === "hermes" && config.transport === "stdio" ? 1 : 16,
     inputs: {
       attachments: true,
       images:
-        config.kernel === "hermes" && config.transport === "acp"
+        config.kernel === "hermes" && config.transport !== "stdio"
           ? "negotiated"
           : ["codex", "claude", "pi", "openclaw", "hermes"].includes(
                 config.kernel,
@@ -651,6 +721,7 @@ export function createNativeRuntime(
     },
     supportsCompaction: nativeCompaction || Boolean(compact),
     steer,
+    commands,
     close,
     async *run(request): AsyncIterable<ServiceEvent> {
       await validateRuntimeSettings(request.settings);
@@ -711,8 +782,6 @@ export function createNativeRuntime(
       }
       if (command && !commandExists(command, env, cwd))
         return { available: false, reason: "command_not_found" };
-      if (config.kernel === "pi" && !config.model && !config.options?.model)
-        return { available: false, reason: "pi_model_selection_required" };
       return { available: true };
     },
   };

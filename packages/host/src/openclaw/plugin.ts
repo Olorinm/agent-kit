@@ -226,7 +226,7 @@ export default {
           ];
         },
       },
-      { optional: false, name: "agent_host_call" },
+      { optional: true, name: "agent_host_call" },
     );
   },
 };

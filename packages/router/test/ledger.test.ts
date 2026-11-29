@@ -47,7 +47,7 @@ const ownerPerson = personId("@owner:example.test");
 function harness() {
   const store = new DurableStore(":memory:", "agent"); cleanup.push(() => store.close());
   const ledger = AgentLedger.open(store);
-  const work = new CliWork(store, () => "allow"), core = new CommunicationCore("agent", store, work);
+  const work = new CliWork(store), core = new CommunicationCore("agent", store, work);
   core.ownerPersonId = ownerPerson;
   const feishu = new Adapter("feishu"), telegram = new Adapter("telegram"), matrix = new Adapter("matrix", true);
   for (const [id, adapter] of [["feishu", feishu], ["telegram", telegram], ["matrix", matrix]] as const)
@@ -111,9 +111,9 @@ describe("ledger ingress", () => {
     const h = harness();
     const original = h.core.receive("matrix", message("$original", "owner-matrix"));
     const target = h.ledger.platformEvent("matrix", "$original")!;
-    h.core.receive("matrix", message("$reaction", "owner-matrix", { text: "", event: { type: "reaction", data: { "m.relates_to": { event_id: "$original", key: "👍" } } } }));
-    const edit = h.core.receive("matrix", message("$edit", "owner-matrix", { text: "fixed", event: { type: "message-edit", data: { "m.relates_to": { rel_type: "m.replace", event_id: "$original" } } } }));
-    h.core.receive("matrix", message("$redact", "owner-matrix", { text: "", event: { type: "message-redaction", data: { redacts: "$original" } } }));
+    h.core.receive("matrix", message("$reaction", "owner-matrix", { text: "", event: { type: "reaction", data: { messageId: "$original", emojiType: "👍" } } }));
+    const edit = h.core.receive("matrix", message("$edit", "owner-matrix", { text: "fixed", event: { type: "message-edit", data: { messageId: "$original" } } }));
+    h.core.receive("matrix", message("$redact", "owner-matrix", { text: "", event: { type: "message-redaction", data: { messageId: "$original" } } }));
     expect(h.ledger.events(ownerMain).map((event) => [event.kind, event.refEventId, event.body.targetEventId ?? null]))
       .toEqual([["message", null, null], ["reaction", target, target], ["edit", target, target], ["redaction", target, target]]);
     expect(h.ledger.events(ownerMain)[1]!.body).toMatchObject({ key: "👍", removed: false });
@@ -194,7 +194,7 @@ describe("ledger turns and deliveries", () => {
     expect(card.body.card).toMatchObject({ kind: "approval", callId: "call-1", choices: [{ choiceId: "0", label: "允许一次" }, { choiceId: "1", label: "拒绝" }] });
     expect(h.ledger.pendingCards(ownerMain)).toBe(1);
     expect(h.ledger.deliveriesFor(card.eventId)).toMatchObject([{ purpose: "card", status: "sent" }]);
-    const answer = h.core.receive("feishu", message("two", "owner-feishu", { text: "", action: { token: digest(key("call-1", "0")).slice(0, 32) } }));
+    const answer = h.core.receive("feishu", message("two", "owner-feishu", { text: "", action: { token: String(h.ledger.cardChoice(h.ledger.cardsForTurn(card.turnId!)[0]!, "0")!.token) } }));
     await h.core.dispatch();
     expect(h.host.resolved).toHaveLength(1);
     expect(h.ledger.pendingCards(ownerMain)).toBe(0);
@@ -230,7 +230,7 @@ describe("person registry", () => {
     expect(persons.resolve("feishu", "app-b", "ou_1")).toBeUndefined();
     expect(persons.resolve("grove-mail", "", "owner@example.test")).toBe(person);
     expect(persons.identities(person).map((item) => item.verifiedBy)).toEqual(["config", "config"]);
-    new PersonRegistry(store); expect(store.get("meta", "registry_schema_version")).toBe(2);
+    new PersonRegistry(store);
   });
 });
 

@@ -31,19 +31,20 @@ function registry() {
   const hubs = new OwnerHubs(":memory:", { owns: () => true, agentName: (id) => id, ledger: () => undefined, personName: (id) => persons.person(id)?.displayName });
   cleanup.push(() => hubs.close());
   persons.ensurePerson(owner, "alice");
-  persons.link(person, "matrix", "example.test", owner, "config");
+  persons.link(person, "account", "example.test", owner, "config");
   return { persons, hubs, identity: new Identities(persons, hubs) };
 }
 async function harness(options: { identity?: boolean; mailPairing?: boolean } = {}) {
   const r = registry();
   const store = new DurableStore(":memory:", "agent"); cleanup.push(() => store.close());
   const ledger = AgentLedger.open(store);
-  const work = new CliWork(store, () => "allow"), core = new CommunicationCore("agent", store, work);
+  const work = new CliWork(store), core = new CommunicationCore("agent", store, work);
   core.ownerPersonId = person;
   const namespaces = new Map<string, { provider: IdentityProvider; namespace: string }>([
     ["feishu", { provider: "feishu", namespace: "cli_one" }], ["feishu-two", { provider: "feishu", namespace: "cli_two" }],
-    ["matrix", { provider: "matrix", namespace: "example.test" }], ["mail", { provider: "grove-mail", namespace: "" }],
+    ["matrix", { provider: "account", namespace: "example.test" }], ["mail", { provider: "grove-mail", namespace: "" }],
     ["feishu-peers", { provider: "feishu", namespace: "cli_peers" }]]);
+  r.persons.link(person, "feishu", "cli_one", "ou_owner", "config");
   if (options.identity !== false) core.identity = identityHooks(r.identity, owner, namespaces, new Set(options.mailPairing ? ["mail"] : []));
   const adapters = { feishu: new Adapter("feishu"), "feishu-two": new Adapter("feishu"), matrix: new Adapter("matrix"), mail: new Adapter("grove-mail"), "feishu-peers": new Adapter("feishu") };
   core.register({ id: "feishu", ownerAddresses: ["ou_owner"] }, adapters.feishu);
@@ -97,14 +98,14 @@ describe("pairing codes", () => {
     // A code of another owner never links to this owner.
     persons.ensurePerson("@bob:example.test", "bob");
     const foreign = identity.createCode("@bob:example.test", now);
-    expect(identity.attempt(owner, [{ provider: "matrix", namespace: "example.test", subject: "@eve:example.test" }], normalizeCode(foreign.code), now)).toMatchObject({ status: "invalid" });
+    expect(identity.attempt(owner, [{ provider: "account", namespace: "example.test", subject: "@eve:example.test" }], normalizeCode(foreign.code), now)).toMatchObject({ status: "invalid" });
 
-    const attacker = [{ provider: "matrix" as const, namespace: "example.test", subject: "@mallory:example.test" }];
+    const attacker = [{ provider: "account" as const, namespace: "example.test", subject: "@mallory:example.test" }];
     const valid = identity.createCode(owner, now + PAIRING.ttlMs);
     for (let attempt = 1; attempt <= 4; attempt++) expect(identity.attempt(owner, attacker, "00000000", now + PAIRING.ttlMs + attempt).status).toBe("invalid");
     expect(identity.attempt(owner, attacker, "00000001", now + PAIRING.ttlMs + 5)).toMatchObject({ status: "locked", reply: REPLIES.locked });
     expect(identity.attempt(owner, attacker, normalizeCode(valid.code), now + PAIRING.ttlMs + 6)).toMatchObject({ status: "locked" });
-    expect(persons.resolve("matrix", "example.test", "@mallory:example.test")).toBeUndefined();
+    expect(persons.resolve("account", "example.test", "@mallory:example.test")).toBeUndefined();
     // The lockout ends after one hour; the code is still pending (it expires later still).
     const later = now + PAIRING.ttlMs + 5 + PAIRING.lockoutMs;
     const fresh = identity.createCode(owner, later);
@@ -226,7 +227,7 @@ describe("pairing at channel ingress", () => {
     const paired = h.identity.list(person).find((item) => item.subject === "ou_new")!;
     h.identity.revoke(person, paired.identityId);
     expect(h.core.receive("feishu", dm("ou_new", "还是我"))).toMatchObject({ state: "ignored" });
-    const matrix = h.identity.list(person).find((item) => item.provider === "matrix")!;
+    const matrix = h.identity.list(person).find((item) => item.provider === "account")!;
     expect(matrix).toMatchObject({ verifiedBy: "config", removable: false, fixed: "identity_from_config" });
     expect(() => h.identity.revoke(person, matrix.identityId)).toThrow("identity_from_config");
     expect(() => h.identity.revoke(bob, paired.identityId)).toThrow("identity_not_found");
@@ -258,7 +259,7 @@ describe("pairing at channel ingress", () => {
   });
 });
 
-describe("config compatibility", () => {
+describe("owner identity resolution", () => {
   it("without the identity feature, configured ownerAddresses decide and /link from an unknown sender is ignored without reply", async () => {
     const h = await harness({ identity: false });
     h.identity.createCode(owner);
@@ -272,13 +273,14 @@ describe("config compatibility", () => {
     // Matrix owner resolution by person is off: an empty ownerAddresses list admits nobody.
     expect(h.core.receive("matrix", dm(owner, "矩阵"))).toMatchObject({ state: "ignored" });
   });
-  it("with the feature, configured ownerAddresses still decide even when the registry has no identity for them", async () => {
+  it("a configured address cannot bypass the identity registry on a missing link or failed lookup", async () => {
     const h = await harness();
-    expect(h.persons.resolve("feishu", "cli_one", "ou_owner")).toBeUndefined();
     expect(h.core.receive("feishu", dm("ou_owner", "主人"))).toMatchObject({ state: "received", conversationId: ownerMain });
-    // A registry failure falls back to the configured addresses and never fails the receipt.
+    h.persons.resolve = () => undefined;
+    h.core.identity = identityHooks(new Identities(h.persons, h.hubs), owner, new Map([["feishu", { provider: "feishu", namespace: "cli_one" }]]), new Set());
+    expect(h.core.receive("feishu", dm("ou_owner", "缺少绑定"))).toMatchObject({ state: "ignored" });
     h.persons.resolve = () => { throw new Error("registry_unavailable"); };
-    expect(h.core.receive("feishu", dm("ou_owner", "仍然是主人"))).toMatchObject({ state: "received" });
-    expect(h.core.receive("matrix", dm("@stranger:example.test", "hi"))).toMatchObject({ state: "ignored" });
+    h.core.identity = identityHooks(new Identities(h.persons, h.hubs), owner, new Map([["feishu", { provider: "feishu", namespace: "cli_one" }]]), new Set());
+    expect(h.core.receive("feishu", dm("ou_owner", "暂时不可用"))).toMatchObject({ state: "ignored" });
   });
 });

@@ -131,8 +131,7 @@ export class ConnectionConfiguration {
       if (agent.id === agentId) continue;
       for (const connection of this.configuration(agent)?.connections ?? []) {
         if (connection.kind !== "feishu") continue;
-        const existing = connection.credentialsFile
-          ? loadFeishuCredentials(connection.credentialsFile).credentials.appId : connection.appId;
+        const existing = loadFeishuCredentials(connection.credentialsFile).credentials.appId;
         if (existing === appId) throw new WorkError("feishu_app_already_connected", 409);
       }
       // Credentials may have landed before a previous binding failed.
@@ -203,8 +202,7 @@ export class ConnectionConfiguration {
         let hasRuns =
           runtime.store.entries("communication_runs").length > 0;
         const executionCollections = ["communication_host", "execution_sessions", "communication_runs",
-          "communication_run_events", "communication_questions", "communication_actions",
-          "communication_control_receipts", "communication_tools"];
+          "communication_run_events", "communication_tools"];
         let savedExecution: Array<{ collection: string; rows: Array<{ id: string; value: unknown }> }> | undefined;
         const restore = () => {
           if (savedExecution) runtime.store.transaction(() => {
@@ -309,7 +307,7 @@ export class ConnectionConfiguration {
   summary(agent: ManagedAgent) {
     const config = this.configuration(agent);
     return {
-      agent: this.service.publicAgent(agent),
+      agent,
       host: config?.host
         ? { runtimeId: config.host.runtimeId }
         : null,

@@ -87,7 +87,7 @@ export function describeInteraction(native: NativeRequest): Interaction {
     return approval(
       native,
       string(object(p.toolCall).title, "Allow tool?"),
-      rows(p.options).map((o) =>
+      rows(p.options).filter(o => typeof o.optionId === "string" && ["allow_once", "allow_always", "reject_once", "reject_always"].includes(String(o.kind))).map((o) =>
         choice(
           string(o.optionId),
           string(o.name, string(o.optionId)),
@@ -161,7 +161,7 @@ export function describeInteraction(native: NativeRequest): Interaction {
     );
   }
   if (
-    ["item/tool/requestUserInput", "AskUserQuestion", "clarify"].includes(
+    ["item/tool/requestUserInput", "AskUserQuestion", "clarify", "pi/extension_ui_request"].includes(
       method,
     )
   ) {

@@ -36,19 +36,19 @@ export interface CodexRunRequest {
   sessionId: string;
   runId?: string;
   cwd: string;
-  /** Stable instructions. Changing them requires a new product session. */
+  /** Developer instructions applied at the start or resume of this turn. */
   instructions: string;
   /** Mutable product state belongs to the current turn, including on native resume. */
   context?: string;
   input: string | CodexTurnInputItem[];
   tools?: ProductTool[];
   /** Native options are preserved instead of simulating unsupported controls. */
+  initialModel?: string;
   thread?: JsonObject;
   turn?: JsonObject;
   signal?: AbortSignal;
   mode?: "turn" | "compact";
   /** Used by an adapter to preserve an existing native binding format. */
-  bindingFingerprint?: string;
   onRequest?(
     request: Parameters<ServerRequestHandler>[0],
     context: InteractionContext,
@@ -157,9 +157,9 @@ export class CodexAgent {
     ));
   }
   private sessionManager?: SessionManager;
-  private fingerprint(request: Pick<CodexRunRequest, "cwd" | "instructions" | "tools" | "thread" | "bindingFingerprint">) {
-    return request.bindingFingerprint ?? fingerprintJson({
-      cwd: resolve(request.cwd), instructions: request.instructions,
+  private fingerprint(request: Pick<CodexRunRequest, "cwd" | "instructions" | "tools" | "thread">) {
+    return fingerprintJson({
+      cwd: resolve(request.cwd),
       tools: (request.tools ?? []).map(({ execute: _execute, ...spec }) => spec),
       provider: request.thread?.modelProvider, config: request.thread?.config,
       command: this.options.command, args: this.options.args, env: this.options.env, endpoint: this.options.endpoint,
@@ -349,6 +349,7 @@ export class CodexAgent {
       if (existing && existing.fingerprint !== fingerprint)
         throw new Error("session_scope_changed: choose a new sessionId");
       const params: JsonObject = {
+        ...(!existing && request.initialModel ? { model: request.initialModel } : {}),
         ...request.thread,
         cwd: resolve(request.cwd),
         ...(request.mode === "compact" && existing

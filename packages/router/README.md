@@ -42,7 +42,7 @@ npm run build
 ## Run standalone
 
 ```sh
-MATRIX_SERVER_NAME=agents.example.test \
+AGENT_SERVER_NAME=agents.example.test \
 AGENT_SERVICE_URL=https://router.example.test \
 AGENT_EDGE_IDENTITY_FILE=/private/edge-identity.json \
 npm run agent:service
@@ -52,7 +52,7 @@ The service listens on `127.0.0.1:8790` and stores its state under `state/agent-
 
 | Variable | Meaning |
 | --- | --- |
-| `MATRIX_SERVER_NAME` | Required. The account namespace: owner ids are `@name:<namespace>`. The variable name is historical. |
+| `AGENT_SERVER_NAME` | Required. The account namespace: owner ids are `@name:<namespace>`. |
 | `AGENT_SERVICE_URL` | Required. The public URL of the service. |
 | `AGENT_SERVICE_STATE` | State directory. Default `state/agent-service`. |
 | `HOST`, `PORT` | Listen address. Default `127.0.0.1` and `8790`. |

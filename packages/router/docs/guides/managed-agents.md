@@ -6,7 +6,7 @@ store passwords. This guide covers owner sign-in, the agent API, deletion, rate 
 ## Owner accounts
 
 An owner is identified by an account id `@name:<namespace>`. The namespace is the service's `serverName`, set with
-`MATRIX_SERVER_NAME` (the variable name is historical). Ids in another namespace and ids starting with `@_ar_` are not
+`AGENT_SERVER_NAME`. Ids in another namespace and ids starting with `@_ar_` are not
 accepted as owners.
 
 ### Edge identity
@@ -146,7 +146,7 @@ An agent object has these fields:
 | `owner` | The owner's account id |
 | `name` | The name given at creation |
 | `address` | `<owner name>/<agent name>@<namespace>`, for example `alice/helper@agents.example.test` |
-| `matrixId` | The agent's runtime identity, `@_ar_<id>:<namespace>`: the identity of its store. The field name is historical. |
+| `runtimeId` | The agent's runtime identity, `@_ar_<id>:<namespace>`: the identity of its store. |
 | `createdAt` | ISO timestamp |
 | `status` | `provisioning`, `active` or `deleting` |
 

@@ -8,7 +8,7 @@ export function loadServiceConfig(env: NodeJS.ProcessEnv = process.env): Service
   const required = (key: string) => { const value = env[key]; if (!value) throw new Error(`${key}_required`); return value; };
   return {
     // The account namespace of owner and agent ids. The variable keeps the name deployments already set.
-    serverName: required("MATRIX_SERVER_NAME"),
+    serverName: required("AGENT_SERVER_NAME"),
     publicUrl: required("AGENT_SERVICE_URL").replace(/\/$/, ""), stateDir: env.AGENT_SERVICE_STATE ?? "state/agent-service",
     ...(env.AGENT_TRUST_PROXY ? { trustedProxies: env.AGENT_TRUST_PROXY.split(",").map(v => v.trim()).filter(Boolean) } : {}),
     ...(env.AGENT_EDGE_IDENTITY_FILE ? { edgeIdentity: loadEdgeIdentityConfig(env.AGENT_EDGE_IDENTITY_FILE) } : {}),

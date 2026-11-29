@@ -22,7 +22,7 @@ export const selectableSettings: Record<Kernel, readonly string[]> = {
   kimi: ["model", "effort", "config"],
   agy: ["model", "effort", "config"],
   dsh: ["model", "effort", "config"],
-  hermes: ["model", "provider", "reasoningEffort", "fastMode"],
+  hermes: ["model", "provider", "reasoningEffort", "fastMode", "config"],
   openclaw: ["model", "thinking", "fastMode"],
 };
 export function validateSettings(

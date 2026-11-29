@@ -31,16 +31,15 @@ const profileUpdate = z.object({ name: agentProfileName.optional(),
 export const accountId = z.string().max(255).regex(/^@[a-z0-9._=\-/+]+:[a-zA-Z0-9.-]+(?::[0-9]+)?$/);
 export interface ManagedAgent {
   /**
-   * `matrixId` is the agent's runtime identity: the identity of its store, `@_ar_<id>:<serverName>`. The field keeps
-   * the name it has in stored records.
+   * The agent store's identity, `@_ar_<id>:<serverName>`.
    */
-  id: string; owner: string; name: string; address: string; matrixId: string;
+  id: string; owner: string; name: string; address: string; runtimeId: string;
   description?: string | null;
   createdAt: string; status: "provisioning" | "active" | "deleting";
 }
 interface Instance { id: string; agentId: string; name: string; tokenHash: string; createdAt: string; lastSeen: string | null; revoked: boolean; }
 export interface ServiceConfig {
-  /** The account namespace: owner ids are `@name:<serverName>` (`MATRIX_SERVER_NAME`). */
+  /** The account namespace: owner ids are `@name:<serverName>` (`AGENT_SERVER_NAME`). */
   serverName: string; publicUrl: string; stateDir: string;
   trustedProxies?: string[];
   /** ADR 0005 18.2: verify the Cloudflare Access JWT and map its email (or service token) to an owner. */
@@ -89,12 +88,10 @@ export interface ServiceDependencies {
   /** Replaces the configured blob store (tests, embedders with their own storage). */
   blobStore?: BlobStore;
 }
-/** Registry collections of the removed visitor channel ledger (`ChannelRouter`); deleted once by a migration. */
-export const LEGACY_CHANNEL_COLLECTIONS = ["channel_entries", "channel_visitors", "channel_events", "channel_contexts", "channel_reply_attachments"];
 /** Request bodies of the owner routes below; `api-reference.ts` publishes them as JSON Schema. */
 export const emptyRequest = z.object({}).strict();
 export const createAgentRequest = z.object({ name: agentName }).strict();
-export const nativeSessionRequest = z.object({ action: z.enum(["read", "history", "items", "rename", "archive", "unarchive", "delete"]),
+export const nativeSessionRequest = z.object({ action: z.enum(["read", "history", "items", "rename", "archive", "unarchive", "delete", "commands", "background-events"]),
   name: z.string().min(1).max(1000).optional(), limit: z.number().int().min(1).max(1000).optional(),
   cursor: z.string().max(10000).optional(), turnId: z.string().max(160).optional(),
   itemsView: z.enum(["notLoaded", "summary", "full"]).optional(), sortDirection: z.enum(["asc", "desc"]).optional(),
@@ -138,8 +135,6 @@ export class ManagedService {
     const url = new URL(config.publicUrl);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("invalid_service_url");
     this.store = new DurableStore(join(config.stateDir, "registry.sqlite"), config.serverName);
-    // The legacy visitor channel ledger (`ChannelRouter`, AgentMail entries) was removed; its records go with it.
-    this.store.migrate(1, `DELETE FROM documents WHERE collection IN (${LEGACY_CHANNEL_COLLECTIONS.map((name) => `'${name}'`).join(",")})`, "legacy_channels_removed");
     this.persons = new PersonRegistry(this.store);
     this.hubs = new OwnerHubs(config.stateDir, {
       owns: (owner, agentId) => this.store.get<ManagedAgent>("agents", agentId)?.owner === owner,
@@ -185,18 +180,17 @@ export class ManagedService {
   roomOptions(agent: ManagedAgent) {
     return { rooms: () => this.hubs.hub(agent.owner).rooms };
   }
-  /** The agent as the API returns it. A record written by an earlier release may carry a `matrix` state, which is not served. */
-  publicAgent(agent: ManagedAgent): ManagedAgent {
-    const { matrix: _removed, ...record } = agent as ManagedAgent & { matrix?: unknown };
-    return record;
+  private agentProfile({ id, owner, name, description, address, status, createdAt }: Omit<ManagedAgent, "runtimeId">): ManagedAgent {
+    return { id, owner, name, address, status, createdAt, ...(description !== undefined ? { description } : {}),
+      runtimeId: `@_ar_${id.replaceAll("-", "")}:${this.config.serverName}` };
   }
   agents(owner?: string): ManagedAgent[] {
-    return this.store.entries<ManagedAgent>("agents").map((r) => r.value).filter((a) => !owner || a.owner === owner);
+    return this.store.entries<ManagedAgent>("agents").filter(r => !owner || r.value.owner === owner).map(r => this.agentProfile(r.value));
   }
   agent(id: string): ManagedAgent {
     const agent = this.store.get<ManagedAgent>("agents", id);
     if (!agent) throw new WorkError("agent_not_found", 404);
-    return agent;
+    return this.agentProfile(agent);
   }
   owned(id: string, owner: string): ManagedAgent {
     const agent = this.agent(id);
@@ -243,8 +237,8 @@ export class ManagedService {
       if (this.agents(owner).length >= 50) throw new WorkError("agent_limit_reached", 429);
       const id = randomUUID();
       this.assertNameAvailable(owner, name);
-      agent = { id, owner, name, address: this.address(owner, name),
-        matrixId: `@_ar_${id.replaceAll("-", "")}:${this.config.serverName}`, createdAt: new Date().toISOString(), status: "provisioning" };
+      agent = this.agentProfile({ id, owner, name, address: this.address(owner, name),
+        createdAt: new Date().toISOString(), status: "provisioning" });
       this.store.set("agents", id, agent);
     }
     await this.runtime(agent.id);
@@ -286,7 +280,7 @@ export class ManagedService {
     try { await operation; } finally { if (this.configurations.get(id) === operation) this.configurations.delete(id); }
   }
   private async open(agent: ManagedAgent): Promise<AgentRuntime> {
-    const store = new DurableStore(join(this.config.stateDir, "agents", `${agent.id}.sqlite`), agent.matrixId);
+    const store = new DurableStore(join(this.config.stateDir, "agents", `${agent.id}.sqlite`), agent.runtimeId);
     // The agent ledger is the record of the agent's messages: an agent whose ledger cannot open does not start.
     let ledger: AgentLedger;
     try { ledger = AgentLedger.open(store); } catch (error) { store.close(); throw error; }
@@ -296,9 +290,9 @@ export class ManagedService {
     try {
       this.persons.ensurePerson(agent.owner, agent.owner.slice(1, agent.owner.indexOf(":")));
       // The owner's account id is an identity of the owner; the provider keeps the name it has in stored records.
-      this.persons.link(personId(agent.owner), "matrix", this.config.serverName, agent.owner, "config");
+      this.persons.link(personId(agent.owner), "account", this.config.serverName, agent.owner, "config");
     } catch { /* Identity seeding is repeated on the next start. */ }
-    const runtime = new AgentRuntime(agent.matrixId, store);
+    const runtime = new AgentRuntime(agent.runtimeId, store);
     try {
       runtime.extension = await this.dependencies.configure?.(agent, runtime);
       runtime.start();
@@ -433,13 +427,13 @@ export function createManagedApp(service: ManagedService, setup?: express.Router
     const { ownerId, personId: person, via, email } = res.locals.principal as OwnerPrincipal;
     res.set("Cache-Control", "no-store").json({ owner: ownerId, personId: person, via, ...(email ? { email } : {}) });
   });
-  app.get(`${root}/agents`, (_req, res) => res.json({ data: service.agents(res.locals.owner).map((agent) => service.publicAgent(agent)) }));
+  app.get(`${root}/agents`, (_req, res) => res.json({ data: service.agents(res.locals.owner) }));
   app.post(`${root}/agents`, async (req, res) => {
     const { name } = createAgentRequest.parse(req.body);
-    res.status(201).json(service.publicAgent(await service.create(res.locals.owner, name)));
+    res.status(201).json(await service.create(res.locals.owner, name));
   });
   app.use(`${root}/agents/:agentId`, (req, res, next) => { service.owned(String(req.params.agentId), res.locals.owner); next(); });
-  app.get(`${root}/agents/:agentId`, (req, res) => res.json(service.publicAgent(service.agent(req.params.agentId))));
+  app.get(`${root}/agents/:agentId`, (req, res) => res.json(service.agent(req.params.agentId)));
   app.delete(`${root}/agents/:agentId`, async (req, res) => { await service.delete(res.locals.owner, req.params.agentId); res.status(204).end(); });
   app.get(`${root}/host-links`, (_req, res) => res.set("Cache-Control", "no-store").json({ data: service.hostLinks.list(res.locals.owner) }));
   app.post(`${root}/host-links/pairing-codes`, (req, res) => {
@@ -516,10 +510,6 @@ export function createManagedApp(service: ManagedService, setup?: express.Router
     emptyRequest.parse(req.body);
     await (await observation(req.params.agentId)).cancel(req.params.taskId);
     res.json({ status: "accepted" });
-  });
-  app.post(`${root}/agents/:agentId/communication/calls/:callId/result`, async (req, res) => {
-    const body = callResultRequest.parse(req.body);
-    const status = await (await extension(req.params.agentId)).resolve(req.params.callId, body.result); res.json({ status: status ?? "accepted" });
   });
   app.post(`${root}/agents/:agentId/communication/runs/:claimId/reconcile`, async (req, res) => {
     const body = reconcileRunRequest.parse(req.body);

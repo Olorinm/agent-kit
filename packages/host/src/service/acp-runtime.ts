@@ -10,8 +10,9 @@ export function createAcpServiceRuntime(
   config: {
     cwd: string;
     model?: string;
-    nativeModels?: boolean;
     effort?: string;
+    effortSetting?: string;
+    fastMode?: string;
     runOptions?: Pick<
       AcpRunRequest,
       "config" | "additionalDirectories" | "beforeTurn" | "mcpServers"
@@ -42,6 +43,8 @@ export function createAcpServiceRuntime(
       else if (promptCapabilities?.embeddedContext === true)
         media.push({ type: "resource", resource: embeddedResource(item) });
     }
+    const effort = request.settings?.[config.effortSetting ?? "effort"];
+    const tier = request.settings?.fastMode ?? config.fastMode;
     yield* agent.run({
       ...config.runOptions,
       ...request,
@@ -53,13 +56,12 @@ export function createAcpServiceRuntime(
         typeof request.settings?.model === "string"
           ? request.settings.model
           : config.model,
-      effort:
-        typeof request.settings?.effort === "string"
-          ? request.settings.effort
-          : config.effort,
-      config:
-        (request.settings?.config as JsonObject | undefined) ??
-        config.runOptions?.config,
+      effort: typeof effort === "string" ? effort : config.effort,
+      config: {
+        ...config.runOptions?.config,
+        ...(request.settings?.config as JsonObject | undefined),
+        ...(typeof tier === "string" ? { service_tier: tier } : {}),
+      },
     });
   };
   const discover: NonNullable<ServiceRuntime["discover"]> = async () => {
@@ -101,6 +103,14 @@ export function createAcpServiceRuntime(
         reason: "configuration_required",
         details: "Session resumption is disabled by the service-owner profile.",
       };
+    if (capabilities.kernel === "opencode" || capabilities.kernel === "agy") {
+      const meta = native._meta as JsonObject | undefined;
+      const info = agent.getInitialization(client).agentInfo as JsonObject | undefined;
+      const supported = (meta?.steering as JsonObject | undefined)?.supported === true || info?.name === "Antigravity ACP Server";
+      capabilities.features["controls.steer"] = supported
+        ? { status: "supported", details: "Steering is scoped to an active native prompt." }
+        : { status: "unsupported", reason: "native_not_supported", details: "The connected harness offers no steering method." };
+    }
     if (!operations.compact)
       capabilities.features["controls.compact"] = {
         status: "unsupported",
@@ -113,7 +123,7 @@ export function createAcpServiceRuntime(
       native: {
         ...native,
         initialization: agent.getInitialization(client),
-        ...(config.nativeModels ? { models: (await agent.modelOptions(client, config.cwd)).map(({ id, name }) => ({ id, displayName: name })) } : {}),
+        models: (await agent.modelOptions(client, config.cwd)).map(({ id, name, ...levels }) => ({ id, displayName: name, ...levels })),
       },
     };
   };

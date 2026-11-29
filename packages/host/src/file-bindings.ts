@@ -80,6 +80,7 @@ export class FileBindingStore implements BindingStore {
     return {
       threadId: value.threadId,
       fingerprint: value.fingerprint,
+      ...("instructionsHash" in value && typeof value.instructionsHash === "string" ? { instructionsHash: value.instructionsHash } : {}),
       ...("configurationSessionId" in value
         ? { configurationSessionId: value.configurationSessionId as string }
         : {}),

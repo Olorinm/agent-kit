@@ -34,6 +34,7 @@ const schema = z.object({
   connections: z.array(z.object({
     id: z.string(), kind: z.string(), owner: z.string(), label: z.string().optional(),
     settings: z.record(z.string(), json).optional(),
+    usage: z.literal("owner_private").optional(),
     autoApprove: z.array(z.object({ tool: z.string(), match: z.record(z.string(), json) })).optional(),
   })),
 }).strict();

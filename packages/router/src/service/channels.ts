@@ -50,20 +50,8 @@ export function channelFiles(directory: string): ChannelFiles {
   return { directory, path: (path) => resolve(directory, path), read: (path) => readFileSync(resolve(directory, path), "utf8").trim(),
     secret: (path) => secret(directory, path) };
 }
-/**
- * Connection kinds Router no longer has. A stored configuration may still list such a connection (an agent that was
- * connected to Matrix has `{ id: "matrix", kind: "matrix" }`): it is dropped when the file is read, so it is neither
- * started nor listed, and the next saved configuration no longer contains it. Its stored messages stay readable.
- */
-export const REMOVED_CONNECTION_KINDS: ReadonlySet<string> = new Set(["matrix"]);
-function withoutRemovedKinds(value: unknown): unknown {
-  const agents = (value as { agents?: unknown } | null)?.agents;
-  if (!Array.isArray(agents)) return value;
-  return { ...value as object, agents: agents.map((agent: { connections?: unknown }) => !Array.isArray(agent?.connections) ? agent
-    : { ...agent, connections: agent.connections.filter((item: { kind?: unknown }) => !REMOVED_CONNECTION_KINDS.has(String(item?.kind))) }) };
-}
 export function loadChannelConfiguration(path: string): ChannelConfiguration {
-  const config = { ...channelConfigSchema.parse(withoutRemovedKinds(JSON.parse(readFileSync(path, "utf8")))), directory: dirname(resolve(path)) };
+  const config = { ...channelConfigSchema.parse(JSON.parse(readFileSync(path, "utf8"))), directory: dirname(resolve(path)) };
   const accounts = new Set<string>(), files = channelFiles(config.directory);
   for (const agent of config.agents) for (const item of agent.connections) {
     const identity = key(item.kind, channelModule(item.kind).account(item, { agentId: agent.agentId, files }));
@@ -81,7 +69,7 @@ function secret(directory: string, path: string): string {
 /**
  * Owner resolution by person and the `/link` control path for one agent's channels (ADR 0005 18.1, 18.4).
  * Pairing only matches the agent owner's codes, so it links the owner's own identities; strangers keep the
- * visitor flow. Registry or hub errors never fail a receipt: resolution falls back to configured addresses.
+ * visitor flow. An unresolved identity has no owner privileges.
  */
 export function identityHooks(identity: Identities, ownerId: string, namespaces: Map<string, { provider: IdentityProvider; namespace: string }>,
   mailPairing: Set<string>): NonNullable<CommunicationCore["identity"]> {
@@ -89,12 +77,18 @@ export function identityHooks(identity: Identities, ownerId: string, namespaces:
     const scope = namespaces.get(connectionId); return scope ? senderIdentities(scope.provider, scope.namespace, source) : undefined;
   };
   return {
-    person: (connectionId, source) => { try { const ids = scoped(connectionId, source); return ids ? identity.resolve(ids) : undefined; } catch { return undefined; } },
+    person: (connectionId, source) => {
+      const owner = personId(ownerId);
+      if (connectionId === WEB_CONNECTION) return source.sender === owner ? owner : undefined;
+      if (connectionId === ROOM_CONNECTION) return source.sender === ownerId ? owner : undefined;
+      try { const ids = scoped(connectionId, source); return ids ? identity.resolve(ids) : undefined; }
+      catch { return undefined; }
+    },
     seen: (connectionId, source) => { const ids = scoped(connectionId, source); if (ids) identity.seen(ids[0]!); },
     exposed: (_connectionId, source) => { identity.exposedCodes(ownerId, source.text); },
     pair: (connectionId, source) => {
       const scope = namespaces.get(connectionId); if (!scope) return undefined;
-      const mail = scope.provider === "grove-mail" || scope.provider === "agentmail";
+      const mail = scope.provider === "grove-mail";
       const code = mail ? mailPairingCommand(source) : pairingCommand(source.text);
       if (!code) return undefined;
       // In groups the command is dropped without a reply, so a code is never confirmed in front of others.

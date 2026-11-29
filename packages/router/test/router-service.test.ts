@@ -7,8 +7,6 @@ import { DatabaseSync } from "node:sqlite";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { createRouter, loadServiceConfig, type ServiceConfig } from "../src/server.js";
 import { Host, until } from "./ledger-fixture.js";
-import { restoreMatrixEraState } from "./fixtures/matrix-era-state.js";
-import { DurableStore } from "../src/communication/store.js";
 import { digest } from "../src/execution/protocol.js";
 
 /**
@@ -50,9 +48,9 @@ async function boot(stateDir: string, overrides: Partial<ServiceConfig> = {}) {
   const edgeFile = join(stateDir, "..", `edge-${counter++}.json`);
   writeFileSync(edgeFile, JSON.stringify({ edgeIdentity: { provider: "cloudflare-access", teamDomain: team, audiences: [aud], owners: { "owner@example.test": owner } } }));
   cleanup.push(() => rmSync(edgeFile, { force: true }));
-  // The operator environment of an existing deployment. `MATRIX_SERVER_NAME` is the account namespace; `AGENT_MATRIX`
+  // The operator environment of an existing deployment. `AGENT_SERVER_NAME` is the account namespace; `AGENT_MATRIX`
   // and the homeserver variables belonged to the removed Matrix switch and no longer mean anything.
-  const env = { MATRIX_SERVER_NAME: "example.test", AGENT_SERVICE_URL: `${origin}/_agent-router/v1`, AGENT_SERVICE_STATE: stateDir, AGENT_MATRIX: "off",
+  const env = { AGENT_SERVER_NAME: "example.test", AGENT_SERVICE_URL: `${origin}/_agent-router/v1`, AGENT_SERVICE_STATE: stateDir, AGENT_MATRIX: "off",
     MATRIX_HOMESERVER_URL: "https://matrix.example.test", MATRIX_AS_TOKEN_FILE: join(stateDir, "missing-as-token"),
     // The ledger switches of earlier releases are still set there; every ledger feature is always on, so they are ignored.
     AGENT_LEDGER_READ: "1", AGENT_LEDGER_SEND: "1", AGENT_LEDGER_CARDS: "1", AGENT_LEDGER_CONTROL: "1", AGENT_LEDGER_GROUPS: "1",
@@ -108,7 +106,7 @@ describe("the Router service", () => {
     expect((await t.api(`${root}/account`)).data).toEqual({ owner, personId: expect.stringMatching(/^prs_/), via: "edge", email: "owner@example.test" });
 
     const created = await t.api(`${root}/agents`, "POST", { name: "helper" });
-    expect(created).toMatchObject({ status: 201, data: { name: "helper", status: "active", matrixId: expect.stringMatching(/^@_ar_[0-9a-f]{32}:example\.test$/) } });
+    expect(created).toMatchObject({ status: 201, data: { name: "helper", status: "active", runtimeId: expect.stringMatching(/^@_ar_[0-9a-f]{32}:example\.test$/) } });
     expect(created.data).not.toHaveProperty("matrix");
     const helper = created.data, writer = (await t.api(`${root}/agents`, "POST", { name: "writer" })).data;
     await withHost(t, helper); await withHost(t, writer);
@@ -162,135 +160,5 @@ describe("the Router service", () => {
 
     // The service called nothing but the edge identity's key set.
     expect(urls.filter((url) => !url.startsWith(t.base) && !url.startsWith(t.certs))).toEqual([]);
-  }, 60_000);
-});
-
-/**
- * A store written while Router still had Matrix (`fixtures/matrix-era-state.ts`): the agent's owner-main session ends with
- * Matrix turns, its configuration lists a Matrix connection and its Host scope was written by that release.
- */
-describe("a store written by a release with Matrix", () => {
-  const state = () => { const dir = mkdtempSync(join(tmpdir(), "matrix-era-")); cleanup.push(() => rmSync(dir, { recursive: true, force: true })); return dir; };
-  const agentStore = (stateDir: string, prior: { agent: { id: string; matrixId: string } }) => new DurableStore(join(stateDir, "agents", `${prior.agent.id}.sqlite`), prior.agent.matrixId);
-
-  it("ignores the leftover Matrix connection: it is not started, listed or checked, and the agent keeps working and can be deleted", async () => {
-    const stateDir = state(), prior = restoreMatrixEraState(stateDir);
-    const channels = join(stateDir, "connections", "agents", prior.agent.id, "channels.json");
-    expect(JSON.parse(readFileSync(channels, "utf8")).agents[0].connections).toEqual([expect.objectContaining({ id: "matrix", kind: "matrix" })]);
-    const urls = recordFetch();
-    const t = await boot(stateDir);
-    const agent = (await t.api(`${root}/agents/${prior.agent.id}`)).data;
-    expect(agent).toEqual({ ...prior.agent, status: "active" });
-    const status = (await t.api(`${root}/agents/${prior.agent.id}/communication`)).data;
-    expect(status.error ?? null).toBeNull();
-    expect(status.connections.map((item: any) => item.id).sort()).toEqual(["room", "web"]);
-    expect(t.router.connections.summary(t.router.service.agent(prior.agent.id))).toMatchObject({ host: { runtimeId: "fixture" }, connections: [] });
-    const checked = await t.api(`${root}/agents/${prior.agent.id}/check`, "POST", {});
-    expect(checked.status, JSON.stringify(checked.data)).toBe(200);
-    expect(checked.data.checks.filter((check: any) => check.connectionId === "matrix" || check.kind === "matrix")).toEqual([]);
-    // Its stored record stays: the connection id still belongs to the removed kind.
-    const runtime = await t.router.service.runtime(prior.agent.id);
-    expect(runtime.store.get("communication_connections", "matrix")).toMatchObject({ kind: "matrix", agentId: prior.agent.id });
-    // The file is untouched until the configuration is saved again, which writes it without the connection.
-    expect(JSON.parse(readFileSync(channels, "utf8")).agents[0].connections).toHaveLength(1);
-    const chatId = `dm:${prior.agent.id}`;
-    await t.api(`${root}/web/chats/${enc(chatId)}/messages`, "POST", { idempotencyKey: ik(), text: "还在吗" });
-    await until(() => t.events(chatId), (items) => items.filter((event) => event.role === "assistant" && event.final).length === 2);
-    // The Matrix turn is still in the transcript.
-    expect((await t.events(chatId)).filter((event) => event.kind === "message").map((event) => [event.role, event.text, event.channel?.kind]))
-      .toEqual([["user", "Matrix 上的消息", "matrix"], ["assistant", "回答-1", "matrix"], ["user", "还在吗", "web"], ["assistant", "回答-1", "web"]]);
-    await t.router.connections.edit(owner, prior.agent.id, () => {});
-    expect(JSON.parse(readFileSync(channels, "utf8")).agents[0]).toMatchObject({ connections: [], host: { binding: "fixture", instructions: "prior instructions" } });
-    expect(runtime.store.get("communication_host", "scope")).toBe(prior.scope);
-    expect((await t.api(`${root}/agents/${prior.agent.id}`, "DELETE")).status).toBe(204);
-    expect(existsSync(join(stateDir, "agents", `${prior.agent.id}.sqlite`))).toBe(false);
-    expect(urls.filter((url) => !url.startsWith(t.base) && !url.startsWith(t.certs))).toEqual([]);
-  }, 60_000);
-
-  it("keeps the Host scope and the owner-main session, and a web DM after Matrix turns reaches the same Host session", async () => {
-    const stateDir = state(), prior = restoreMatrixEraState(stateDir);
-    const t = await boot(stateDir);
-    const runtime = await t.router.service.runtime(prior.agent.id);
-    // The 2026-11-05 outage: a different scope fails the start with host_binding_configuration_changed.
-    expect(runtime.store.get("communication_host", "scope")).toBe(prior.scope);
-    expect(runtime.store.get("execution_sessions", prior.session)).toEqual(prior.binding);
-    const chatId = `dm:${prior.agent.id}`;
-    await t.api(`${root}/web/chats/${enc(chatId)}/messages`, "POST", { idempotencyKey: ik(), text: "网页上的消息" });
-    await until(() => t.host.starts.map((item) => item.input), (inputs) => inputs.some((input) => input.includes("网页上的消息")));
-    await until(() => t.events(chatId), (items) => items.filter((event) => event.role === "assistant" && event.final).length === 2);
-    expect(t.host.starts.at(-1)!.sessionId).toBe(prior.binding.sessionId);
-    // Mau reads the session and validates schedule targets through the same owner lookup.
-    expect(runtime.extension!.sessions!.getSession(prior.session).ownerConversation).toBe(true);
-  }, 60_000);
-
-  it("pins the Host scope of the current channel tool and instructions", () => {
-    const prior = restoreMatrixEraState(state());
-    // `communication_host.scope` is checked at every start and is not migrated. The fixture is the current definition.
-    const current = JSON.parse(readFileSync(new URL("./fixtures/host-scope.json", import.meta.url), "utf8")) as { tools: unknown[]; toolInstructions: string };
-    expect(prior.scope).toBe(digest({ agentId: prior.agent.id, instanceId: prior.instanceId, runtimeId: "fixture", instructions: "prior instructions", host: "fixture-host",
-      tools: current.tools, toolInstructions: current.toolInstructions }));
-  });
-
-  it("refuses a store with the 0.7.0-alpha.11 Host scope until the operator clears it, then keeps the native session", async () => {
-    const stateDir = state(), prior = restoreMatrixEraState(stateDir);
-    // Up to 0.7.0-alpha.11 the tool instructions also described the removed Feishu personal tool.
-    const released = JSON.parse(readFileSync(new URL("./fixtures/host-scope-0.7.0-alpha.10.json", import.meta.url), "utf8")) as { tools: unknown[]; toolInstructions: string };
-    const legacy = digest({ agentId: prior.agent.id, instanceId: prior.instanceId, runtimeId: "fixture", instructions: "prior instructions", host: "fixture-host",
-      tools: released.tools, toolInstructions: released.toolInstructions });
-    expect(legacy).not.toBe(prior.scope);
-    const file = join(stateDir, "agents", `${prior.agent.id}.sqlite`);
-    const write = (sql: string, ...values: string[]) => { const db = new DatabaseSync(file); try { db.prepare(sql).run(...values); } finally { db.close(); } };
-    write("UPDATE documents SET value=? WHERE collection='communication_host' AND id='scope'", JSON.stringify(legacy));
-    // Router itself does not start: every agent's runtime is opened at start.
-    await expect(boot(stateDir)).rejects.toThrow("host_binding_configuration_changed");
-    // The operator step, with Router stopped and no running or unknown run: delete the stored scope.
-    write("DELETE FROM documents WHERE collection='communication_host' AND id='scope'");
-    const restarted = await boot(stateDir);
-    const runtime = await restarted.router.service.runtime(prior.agent.id);
-    expect(runtime.store.get("communication_host", "scope")).toBe(prior.scope);
-    expect(runtime.store.get("execution_sessions", prior.session)).toEqual(prior.binding);
-  }, 60_000);
-
-  it("does not let records of the removed Matrix connection stall dispatch, results or schedule notices", async () => {
-    const stateDir = state(), prior = restoreMatrixEraState(stateDir);
-    // A Matrix message that was never dispatched and a Matrix task's result that was never published.
-    const seed = agentStore(stateDir, prior);
-    const [{ value: done }] = seed.entries<Record<string, any>>("communication_inbox") as [{ value: Record<string, any> }];
-    seed.set("communication_inbox", "late", { ...done, id: "late", state: "received", taskId: undefined, source: { ...done.source, externalId: "$late", text: "切换瞬间的消息" } });
-    seed.db.exec(`INSERT INTO ledger_ingress(connection_id,external_id,input_id,hash,state,event_id,conversation_id,received_at)
-      SELECT connection_id,'$late','late','late-hash',state,event_id,conversation_id,received_at+1 FROM ledger_ingress;
-      INSERT INTO ledger_pending_inputs(input_id,session_key,event_id,state,created_at,updated_at)
-      SELECT 'late',session_key,event_id,'queued',created_at+1,updated_at+1 FROM ledger_pending_inputs`);
-    seed.set("cli_work_events", "unpublished", seed.get<{ task: unknown }>("cli_work", String(done.taskId))!.task);
-    // Records only the Matrix adapter read: a queued event and a request waiting for approval. Nothing reads them now.
-    seed.set("outbox", "matrix-envelope", { room: "!dm:example.test", type: "m.room.message", content: { body: "never sent" }, status: "queued", attempts: 0, nextAt: 0 });
-    seed.set("incoming", "matrix-request", { id: "matrix-request", room: "!dm:example.test", sender: "@peer:example.test", eventId: "$r", status: "pending",
-      request: { version: 1, requestId: "r1", recipient: prior.agent.matrixId, taskId: "t1", contextId: "c1", operation: "send", body: {} } });
-    seed.close();
-    const t = await boot(stateDir);
-    const runtime = await t.router.service.runtime(prior.agent.id);
-    // The upgrade folded the inbox and outbox documents of that release into the ledger and removed them.
-    const core = runtime.extension!.communication!;
-    expect(runtime.store.entries("communication_inbox")).toEqual([]); expect(runtime.store.entries("communication_outbox")).toEqual([]);
-    expect(core.inputById(String(done.id))).toMatchObject({ state: "done", taskId: done.taskId, conversationId: prior.session, source: { text: "Matrix 上的消息" } });
-    expect(core.ledger.recentDeliveries()).toMatchObject([{ status: "sent", purpose: "reply", text: "回答-1", turnId: done.taskId, platformMessageId: "$e" }]);
-    await until(() => core.inputById("late"), (item) => item?.state === "ignored");
-    expect(core.inputById("late")).toMatchObject({ reason: "connection_removed", source: { text: "切换瞬间的消息" } });
-    await until(() => runtime.store.entries("cli_work_events").filter(({ id }) => id === "unpublished").length, (n) => n === 0);
-    expect(t.host.starts).toEqual([]);
-    expect(runtime.store.get("outbox", "matrix-envelope")).toMatchObject({ status: "queued" });
-    expect(runtime.store.get("incoming", "matrix-request")).toMatchObject({ status: "pending" });
-
-    // A schedule notice for a session that only has Matrix turns: the transcript is its delivery.
-    const sessions = runtime.extension!.sessions!, chatId = `dm:${prior.agent.id}`;
-    expect(sessions.deliver({ eventId: "rule-1", targetSessionId: prior.session, text: "定时通知" })).toMatchObject({ state: "accepted" });
-    await until(() => t.events(chatId), (items) => items.some((event) => event.kind === "notice" && event.text === "定时通知"));
-    // Once the owner uses the web, the notice goes through the newest route that exists.
-    await t.api(`${root}/web/chats/${enc(chatId)}/messages`, "POST", { idempotencyKey: ik(), text: "网页上的消息" });
-    await until(() => t.events(chatId), (items) => items.filter((event) => event.role === "assistant" && event.final).length === 2);
-    expect(sessions.deliver({ eventId: "rule-2", targetSessionId: prior.session, text: "第二条通知" })).toMatchObject({ state: "accepted" });
-    // The web is that route: the notice is recorded on the chat and nothing is queued for a connection.
-    await until(() => t.events(chatId), (items) => items.some((event) => event.kind === "notice" && event.text === "第二条通知"));
-    expect(core.ledger.recentDeliveries().map((row) => row.text)).toEqual(["回答-1"]);
   }, 60_000);
 });

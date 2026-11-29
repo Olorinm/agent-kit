@@ -9,7 +9,7 @@ import {
   startAgentHostServer,
 } from "../dist/service/index.js";
 import { AgentHostClient } from "../dist/service/client.js";
-import { model, fixture as piStream } from "./fixtures/pi-stream.mjs";
+import { modelRuntime, model, fixture as piStream } from "./fixtures/pi-stream.mjs";
 import { startOpenClawFixture } from "./fixtures/openclaw-gateway.mjs";
 import { createClaudeQueryFixture } from "./fixtures/claude-query.mjs";
 
@@ -198,7 +198,11 @@ test("HTTP product tools remain scoped, duplicate results are idempotent, result
     () => api(`/runs/${next.id}`),
     (value) => value.status !== "running",
   );
-  await api("/runs", { ...input, instructions: "Changed" }, 409);
+  const changed = await api("/runs", { ...input, input: "hello", instructions: "Changed" }, 202);
+  assert.equal(changed.sessionId, input.sessionId);
+  const finished = await until(() => api(`/runs/${changed.id}`), value => value.status !== "running");
+  assert.equal(finished.status, "completed");
+  await api("/runs", { ...input, tools: [] }, 409);
 });
 test("HTTP cancellation closes pending calls and does not accept late tool results", async (t) => {
   const { api } = await fixture(t);
@@ -420,14 +424,17 @@ for (const kernel of [
       if (kernel === "pi")
         return {
           ...base,
-          options: { model, streamFn: piStream([], "edit_document") },
+          options: { model, modelRuntime, streamFn: piStream([], "edit_document") },
         };
       if (kernel === "hermes")
         return {
           ...base,
+          transport: "stdio",
           options: {
             command: process.execPath,
             args: [resolve("test/fixtures/hermes-gateway.mjs")],
+            // A home of the test's own: without one the service runs Hermes in the real `~/.hermes`.
+            env: { HERMES_HOME: join(root, "hermes-home") },
           },
         };
       return { ...base, options: { url: gateway.url, token: gateway.token } };
@@ -626,7 +633,7 @@ test("HTTP image input reaches Claude's native multimodal prompt", async (t) => 
 for (const kernel of ["codex", "opencode", "kimi", "pi", "openclaw"]) {
   test(`HTTP image input reaches ${kernel}'s native interface (fixture)`, async (t) => {
     const observed = [],
-      data = Buffer.from([137, 80, 78, 71, 0, 255]).toString("base64");
+      data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC";
     const gateway =
       kernel === "openclaw" ? await startOpenClawFixture() : undefined;
     t.after(() => gateway?.close());
@@ -640,7 +647,7 @@ for (const kernel of ["codex", "opencode", "kimi", "pi", "openclaw"]) {
             options:
               kernel === "pi"
                 ? {
-                    model: { ...model, input: ["text", "image"] },
+                    modelRuntime, model: { ...model, input: ["text", "image"] },
                     streamFn: piStream(observed),
                   }
                 : kernel === "openclaw"
@@ -686,7 +693,7 @@ for (const kernel of ["codex", "opencode", "kimi", "pi", "openclaw"]) {
         data,
       );
     } else if (kernel === "openclaw") {
-      const input = gateway.calls.find((call) => call.method === "chat.send")
+      const input = gateway.calls.find((call) => call.method === "agent")
         .params.attachments[0];
       assert.equal(input.content, data);
       assert.equal(input.mimeType, "image/png");
@@ -739,7 +746,7 @@ for (const kernel of ["claude", "pi", "opencode"]) {
                 ? { query: createClaudeQueryFixture() }
                 : kernel === "pi"
                   ? {
-                      model: { ...model, input: ["text", "image"] },
+                      modelRuntime, model: { ...model, input: ["text", "image"] },
                       streamFn: piStream(observed, "edit_document"),
                     }
                   : {
@@ -904,7 +911,7 @@ test("compaction rejects attachments before creating a task or saving media", as
 });
 
 test("changing the owner's selectable settings keeps existing sessions; selections are still checked on each run", async (t) => {
-  let allowedSettings;
+  let limits = { effort: ["low"] };
   const keys = [];
   const { client, restart } = await fixture(t, {
     configure: (root) => {
@@ -913,14 +920,14 @@ test("changing the owner's selectable settings keeps existing sessions; selectio
           id: "codex",
           kernel: "codex",
           cwd: root,
-          model: "first-model",
+          model: "fixture",
           options: {
             command: resolve("test/fixtures/codex-server.mjs"),
             args: [],
             cancellationGraceMs: 1_000,
             requestTimeoutMs: 5_000,
           },
-          ...(allowedSettings ? { allowedSettings } : {}),
+          limits,
         },
         root,
       );
@@ -940,33 +947,30 @@ test("changing the owner's selectable settings keeps existing sessions; selectio
   assert.equal(await turn("before"), "completed");
   await assert.rejects(turn("before", { effort: "high" }), /setting_not_allowed/);
 
-  allowedSettings = {
-    model: { values: ["first-model", "second-model"] },
-    effort: { values: ["low", "high"] },
-  };
+  limits = { model: ["fixture", "native/second"], effort: ["low", "high"] };
   await restart();
   assert.equal(await turn("before"), "completed");
   assert.equal(await turn("before", { effort: "high" }), "completed");
   assert.equal(
-    await turn("after", { model: "second-model", effort: "low" }),
+    await turn("after", { model: "native/second", effort: "low" }),
     "completed",
   );
   await assert.rejects(turn("before", { effort: "xhigh" }), /setting_not_allowed/);
   await assert.rejects(turn("before", { command: "other" }), /setting_not_allowed/);
 
-  allowedSettings = { effort: { values: ["low"] } };
+  limits = { model: ["fixture"], effort: ["low"] };
   await restart();
   assert.equal(await turn("before", { effort: "low" }), "completed");
-  await assert.rejects(turn("after", { model: "second-model" }), /setting_not_allowed/);
+  await assert.rejects(turn("after", { model: "native/second" }), /setting_not_allowed/);
 
-  allowedSettings = undefined;
+  limits = undefined;
   await restart();
   assert.equal(await turn("after"), "completed");
   assert.equal(new Set(keys).size, 1, "the selectable list is not part of the configuration key");
   assert.equal(keys.length, 4);
 });
 
-test("a Codex turn without a selected model returns to the runtime's configured model", async (t) => {
+test("a Codex thread keeps its selected model on subsequent turns", async (t) => {
   const { client } = await fixture(t, {
     configure: (root) => [
       createNativeRuntime(
@@ -974,7 +978,7 @@ test("a Codex turn without a selected model returns to the runtime's configured 
           id: "codex",
           kernel: "codex",
           cwd: root,
-          model: "first-model",
+          model: "fixture",
           turn: { effort: "high" },
           options: {
             command: resolve("test/fixtures/codex-server.mjs"),
@@ -983,7 +987,7 @@ test("a Codex turn without a selected model returns to the runtime's configured 
             requestTimeoutMs: 5_000,
           },
           allowedSettings: {
-            model: { values: ["first-model", "second-model"] },
+            model: { values: ["fixture", "native/second"] },
             effort: { values: ["low", "high"] },
           },
         },
@@ -1001,9 +1005,9 @@ test("a Codex turn without a selected model returns to the runtime's configured 
     });
     return JSON.parse((await task.wait({ pollMs: 5 })).answer);
   };
-  assert.deepEqual(await turn(), { model: "first-model", effort: "high" });
-  assert.deepEqual(await turn({ model: "second-model", effort: "low" }), { model: "second-model", effort: "low" });
-  assert.deepEqual(await turn(), { model: "first-model", effort: "high" });
+  assert.deepEqual(await turn(), { model: "fixture", effort: "high" });
+  assert.deepEqual(await turn({ model: "native/second", effort: "low" }), { model: "native/second", effort: "low" });
+  assert.deepEqual(await turn(), { model: "native/second", effort: "high" });
 });
 
 test("a local session can relay only its enabled tool to its own active runtime", async (t) => {
@@ -1042,4 +1046,60 @@ test("a local session can relay only its enabled tool to its own active runtime"
   for (const resolve of release.values()) resolve();
   await until(() => api(`/runs/${backend}`), data => data.status !== "running");
   assert.equal((await relay("dsh")).status, 403);
+});
+
+
+test("expired approvals refuse the current operation without granting persistent permission", async t => {
+  const { TaskStore } = await import("../dist/service/store.js");
+  const { CallBroker } = await import("../dist/service/calls.js");
+  const dir = await mkdtemp(join(tmpdir(), "host-deadline-"));
+  const store = new TaskStore(join(dir, "tasks.db"));
+  const signal = new AbortController().signal;
+  const broker = new CallBroker(store, "run", signal, 15);
+  const keepAlive = setInterval(() => {}, 500);
+  t.after(async () => { clearInterval(keepAlive); broker.close(); store.close(); await rm(dir, { recursive: true }); });
+  const context = { sessionId: "one", threadId: "thread", turnId: "turn", signal };
+  assert.deepEqual(await broker.interaction({ method: "session/request_permission", params: { options: [
+    { optionId: "unknown", kind: "future_option" }, { optionId: "forever", kind: "reject_always" },
+    { optionId: "yes", kind: "allow_once" }, { optionId: "once", kind: "reject_once" },
+  ] } }, context), { outcome: { outcome: "selected", optionId: "once" } });
+  assert.deepEqual(await broker.interaction({ method: "item/permissions/requestApproval", params: { permissions: { network: true } } }, context),
+    { permissions: {}, scope: "turn" });
+  assert.deepEqual(await broker.interaction({ method: "item/tool/requestUserInput", params: { questions: [] } }, context), { answers: {} });
+  assert.ok(store.calls("run").every(call => call.status === "timed_out"));
+  const [tool] = broker.tools([{ name: "lookup", description: "Find", inputSchema: { type: "object" }, timeoutMs: 1000 }]);
+  const running = tool.execute({}, context);
+  const call = store.calls("run").find(call => call.name === "lookup");
+  await new Promise(done => setTimeout(done, 30));
+  broker.resolve(call.id, { success: true, contentItems: [] });
+  assert.equal((await running).success, true);
+});
+
+test("session notifications survive restart and stay with an unambiguous bound session", async t => {
+  let publish;
+  const h = await fixture(t, { configure: () => [{
+    id: "acp", kernel: "opencode", cwd: ".", configurationKey: "profile", sessions: {},
+    setSessionNotificationHandler: handler => { publish = handler; },
+    async *run({ runId, sessionId }) {
+      yield { type: "session.bound", runId, threadId: sessionId === "alias" ? "first" : sessionId, resumed: false };
+      publish(sessionId, "session/update", { text: "ordinary running update" });
+      yield { type: "turn.finished", runId, outcome: { status: "completed" } };
+    },
+    close() {},
+  }] });
+  const run = async id => {
+    const res = await h.api("/runs", { sessionId: id, runtimeId: "acp", input: "test" }, 202);
+    await until(() => h.api("/runs/" + res.id), run => run.status !== "running");
+  };
+  const page = sessionId => h.api("/native-sessions", { runtimeId: "acp", sessionId, action: "background-events" });
+  await run("first"); await run("second");
+  publish("unbound", "session/update", { text: "unrelated" });
+  publish("first", "session/update", { text: "late" });
+  publish("second", "session/update", { text: "other" });
+  assert.deepEqual((await page("first")).events.map(row => row.event.params.text), ["late"]);
+  await h.restart();
+  assert.equal((await page("second")).events[0].event.params.text, "other");
+  await run("alias");
+  publish("first", "session/update", { text: "ambiguous" });
+  assert.deepEqual((await page("first")).events.map(row => row.event.params.text), ["late"]);
 });

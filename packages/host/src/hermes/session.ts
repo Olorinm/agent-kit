@@ -50,7 +50,6 @@ export interface HermesRunRequest {
   fastMode?: "fast" | "normal" | "auto" | "cold" | "ultrafast";
   signal?: AbortSignal;
   bindings?: BindingStore;
-  bindingFingerprint?: string;
   onRequest?(
     request: Parameters<JsonRpcRequestHandler>[0],
     context: InteractionContext,
@@ -252,7 +251,7 @@ export class HermesAgent {
         descriptors: request.toolBridge?.descriptors,
       };
       const fingerprint =
-        request.bindingFingerprint ?? hash(JSON.stringify(configuration));
+        hash(JSON.stringify(configuration));
       const store = request.bindings ?? this.bindings;
       const binding = await store.get(request.sessionId);
       if (

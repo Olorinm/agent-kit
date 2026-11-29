@@ -4,7 +4,7 @@ import { CliWork } from "../execution/work.js";
 
 /**
  * One agent's runtime: its durable store, the lease that keeps a second process off that store, and its work queue.
- * `identity` is the value the store was created with (`ManagedAgent.matrixId`); a store refuses any other identity.
+ * `identity` is the value the store was created with (`ManagedAgent.runtimeId`); a store refuses any other identity.
  */
 export class AgentRuntime {
   /** Every task is admitted by the channel core or the work session API, which approve it themselves. */
@@ -15,7 +15,7 @@ export class AgentRuntime {
   private readonly leaseOwner = randomUUID();
   private heartbeat: ReturnType<typeof setInterval> | undefined;
   constructor(readonly identity: string, readonly store: DurableStore) {
-    this.work = new CliWork(store, () => "ask");
+    this.work = new CliWork(store);
   }
   assertLease(): void {
     const lease = this.store.lease.current();

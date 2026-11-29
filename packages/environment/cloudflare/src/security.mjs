@@ -1,4 +1,4 @@
-import { modelServices, modelAccounts, modelCredentials } from "./egress.mjs";
+import { modelAccounts, modelCredentials } from "./egress.mjs";
 const encoder = new TextEncoder();
 export const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
@@ -47,7 +47,7 @@ export function codexAuthUsers(value) {
 export function createSpec(body) {
   if (body.template !== "node24") throw new Error("unknown_template");
   if (body.onTimeout !== undefined && !["kill", "pause"].includes(body.onTimeout)) throw new Error("invalid_timeout_policy");
-  const services = modelServices(body.modelServices), accounts = modelAccounts(body.modelAccounts), credentials = modelCredentials(body.modelCredentials);
+  const accounts = modelAccounts(body.modelAccounts), credentials = modelCredentials(body.modelCredentials);
   const users = codexAuthUsers(body.codexAuthUsers);
   if (users?.length && !credentials?.openai) throw new Error("model_credential_required");
   return {
@@ -57,7 +57,6 @@ export function createSpec(body) {
     onTimeout: body.onTimeout ?? "pause",
     metadata: strings(body.metadata),
     env: strings(body.env),
-    ...(services ? { modelServices: services } : {}),
     ...(accounts && Object.keys(accounts).length ? { modelAccounts: accounts } : {}),
     ...(credentials && Object.keys(credentials).length ? { modelCredentials: credentials } : {}),
   };

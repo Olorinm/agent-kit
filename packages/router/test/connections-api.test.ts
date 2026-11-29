@@ -80,7 +80,7 @@ async function fixture() {
             events: [],
             cursor: 0,
             hasMore: false,
-            historyTruncated: false,
+            historyTruncated: false, liveGap: false,
           });
         if (url.includes("/runs/"))
           return Response.json(hostRuns.get(url.split("/").at(-1)!));

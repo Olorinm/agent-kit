@@ -14,7 +14,7 @@ afterEach(() => stores.splice(0).forEach(store => store.close()));
 function setup() {
   const store = new DurableStore(":memory:", "agent"); stores.push(store);
   const ledger = AgentLedger.open(store);
-  const work = new CliWork(store, () => "allow"), core = new CommunicationCore("agent", store, work);
+  const work = new CliWork(store), core = new CommunicationCore("agent", store, work);
   const starts: HostStartInput[] = [], runs = new Map<string, HostRun>(), transcripts = new Map<string, string[]>();
   const fork = vi.fn(async (input: NativeSessionInput) => {
     expect(input.action).toBe("fork");

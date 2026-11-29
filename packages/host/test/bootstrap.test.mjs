@@ -86,7 +86,6 @@ test("cloud entrypoint waits for a verified bundle and restarts with the same au
     ready,
     JSON.stringify({
       version: 1,
-      nativeModelRuntimes: ["test"],
       configSha256: hash(bytes),
       tokenSha256: hash("fixture-host-bootstrap-token"),
     }),

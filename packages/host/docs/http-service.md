@@ -2,7 +2,7 @@
 
 ## Codex native management and extensions
 
-The Codex 0.165.0 integration (current pin 0.171.0) adds native metadata, paginated turns/items,
+The Codex 0.165.0 integration (current pin 0.172.0) adds native metadata, paginated turns/items,
 rename, archive/unarchive and explicit adoption through `/v1/native-sessions`.
 Read operations can inspect a running thread without resuming it. A fork accepts
 either `entryId` (inclusive last native turn) or `beforeEntryId` (exclusive).
@@ -139,14 +139,14 @@ HTTP callers select a configured `runtimeId`. They cannot supply executables, en
 | `opencode`, `kimi` | Optional `command`, `args`, `env`, `model`, `effort`, `config`; native ACP startup and login.                                                                                                                      |
 | `agy`              | Optional `command` (default `agy`), `args` (default `["acp"]`), `env`, `model`, `effort`, `config`; `config.mode` selects the native permission mode. Native Antigravity sign-in. See [kernel support](kernel-support.md#upgrade-boundaries). |
 | `dsh` | Optional `command` (default `dsh`), `args` (default `["acp"]`), `env`, `model`, `effort`, `config`. The official DeepSeek model provider reads `DEEPSEEK_API_KEY`. |
-| `pi`               | Required `model` in `provider/model` form, using Pi's built-in model catalog and native provider environment. Optional `thinkingLevel`, `toolApproval`, `shell` and `skillsDirectory`. Its durable storage lives under service state.                                             |
-| `hermes`           | Required Gateway `command`, with `args`, optional `env`, `model`, `provider`, `effort`. Configure/authenticate the profile's persistent `HERMES_HOME`; the profile is exclusively owned by this service. |
+| `pi`               | Optional `model` in `provider/model` form, `thinkingLevel`, `toolApproval`, and `skillsDirectory`. The Pi SDK reads its native settings, credentials, and session files.                                             |
+| `hermes`           | Required Gateway `command`, with `args`, optional `env`, `model`, `provider`, `effort`. Hermes runs in its own home (`HERMES_HOME`, else `~/.hermes`), with the configuration, sign-ins, memory and skills already there. The service adds one MCP entry named `agent-host` to that home for the product's tools; set `env.HERMES_HOME` to keep a separate home for the service. |
 | `openclaw`         | Required `gatewayUrl`, optional `gatewayTokenEnv` naming a server environment variable, optional `model`. Product tools require the existing [Gateway plugin](api.md#openclaw-product-tools).            |
 
 A Pi profile can enable the official native Bash tool, for example
 `{"id":"pi-worker","kernel":"pi","cwd":"/home/user/workspace","shell":true,"skillsDirectory":"/home/user/.agents/skills"}`.
 Its child shell receives the runtime ID and durable conversation ID in
-`PI_DURABLE_CONVERSATION_ID`. Set a Pi model on the profile or per run. The opt-in skills directory contains one subdirectory per installed skill. Pi includes each visible skill’s name, description and absolute file path in its prompt. Bash can read the full instructions on demand. The runtime caches its index, and resumed conversations retain their original index.
+`PI_SESSION_ID`. Set a Pi model on the profile or per run. The opt-in skills directory contains one subdirectory per installed skill. Pi includes each visible skill’s name, description and absolute file path in its prompt. Bash can read the full instructions on demand. The runtime caches its index, and resumed conversations retain their original index.
 
 `GET /v1/runtimes` and `POST /v1/runtimes/inspect` expose profile availability and implemented controls. Inspection checks the configured directory/executable and required model selection. It does not prove login, model access or native execution, and does not scan or install every Agent on the machine. Native request-time failures remain visible in the task outcome.
 
@@ -246,6 +246,8 @@ console.log(result.status, result.answer);
 
 Native question and permission replies use the formats documented in [the adapter API](api.md#tools-and-interactions). The service does not treat every interaction as a yes/no prompt. A client may instead poll calls and resolve them using its own UI. The HTTP example uses the common `onInteraction` helper for approvals, questions, JSON forms and URL elicitations, with a raw native response escape hatch. It never solicits native sudo secrets. See the [common API](common-api.md).
 
+For ACP runtimes and OpenClaw, `POST /v1/native-sessions` with `action: "background-events"`, `runtimeId` and `sessionId` reads the bound session’s notifications between turns and its ACP menu changes. Pass the previous page’s numeric cursor as a string. Notifications survive Host restart. Only a uniquely bound native session is attributed. The runtime-wide native event feed also exposes these notifications to the Host owner. Oversize payloads carry `contentTruncated`.
+
 Session runtime, stable instructions, tool definitions and server configuration are bound on the first task. A mismatch returns `409 session_configuration_conflict`. The owner's `allowedSettings` list and `nativeAccess` policy are not part of that binding: changing them keeps existing sessions, and a selected value is checked on each task. Mutable product state goes in per-turn `context`. There is one active task per session. Hermes additionally permits one active task per profile. Native sessions and transcript storage stay with the selected adapter/Kernel.
 
 ## HTTP operations
@@ -302,7 +304,7 @@ Custom runtimes must explicitly enable attachment delivery through `inputs.attac
 | --- | --- | --- |
 | Codex | Native image input items | Native audio input items; other files keep workspace paths |
 | Claude | Native SDK image blocks (PNG/JPEG/GIF/WebP); an image of another type keeps its workspace path | Native PDF document blocks; other files keep workspace paths |
-| Pi 1.2 | Native image content | Workspace file paths |
+| Pi coding-agent | Native image content | Workspace file paths |
 | OpenCode / Kimi ACP | Image blocks, subject to negotiated capability | Negotiated audio and embedded text resources; OpenCode also accepts embedded blobs, while Kimi 2.2 explicitly rejects them. Original files remain in the workspace |
 | Antigravity ACP | Image blocks, subject to negotiated capability | Negotiated embedded resources; no audio prompt capability in 1.5.15 |
 | Hermes TUI | Native `image.attach_bytes` | Native `pdf.attach` and `file.attach`, plus workspace files |

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Server as NetServer } from "node:net";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,7 +90,7 @@ test("ACP native binding survives a process restart without replaying old output
   );
   assert.equal(
     events.find((event) => event.type === "model.response").text,
-    "Be helpful\n\nCurrent product state\nhello",
+    "Current product state\nhello",
   );
 });
 test("ACP failed resume and unsupported resume never create a replacement", async (t) => {
@@ -101,20 +101,19 @@ test("ACP failed resume and unsupported resume never create a replacement", asyn
     const directory = await mkdtemp(join(tmpdir(), "agent-host-acp-"));
     const log = join(directory, "protocol.jsonl");
     const bindings = new MemoryBindingStore();
-    await bindings.set(base.sessionId, {
-      threadId: "existing",
-      fingerprint: "stable",
-    });
-    const events = await run(
-      agent(t, { bindings, env: { ...env, ACP_TEST_LOG: log } }),
-      { bindingFingerprint: "stable" },
-    );
+    const options = { bindings, env: { ...env, ACP_TEST_LOG: log } };
+    const first = agent(t, options);
+    assert.equal(terminal(await run(first)).status, "completed");
+    const original = await bindings.get(base.sessionId);
+    await first.close();
+    await writeFile(log, "");
+    const events = await run(agent(t, options));
     assert.equal(terminal(events).status, "failed");
     assert.equal(
       (await readFile(log, "utf8")).includes('"method":"session/new"'),
       false,
     );
-    assert.equal((await bindings.get(base.sessionId)).threadId, "existing");
+    assert.equal((await bindings.get(base.sessionId)).threadId, original.threadId);
   }
 });
 test("ACP product tools cross the real stdio MCP bridge once", async (t) => {
@@ -193,6 +192,19 @@ test("ACP cancellation ends a waiting prompt and a cancelled-before-start turn s
   );
   assert.equal(terminal(cancelled).status, "cancelled");
 });
+test("a native request-cancelled error preserves the ACP process and the bound conversation", async t => {
+  const a = agent(t), client = await a.connect(), controller = new AbortController(), events = [];
+  for await (const event of a.run({ ...base, input: "wait error-cancel", signal: controller.signal })) {
+    events.push(event);
+    if (event.type === "assistant.delta") controller.abort();
+  }
+  assert.equal(terminal(events).status, "cancelled");
+  assert.equal(await a.connect(), client);
+  const next = await run(a);
+  assert.equal(terminal(next).status, "completed");
+  assert.equal(next.find(event => event.type === "session.bound").threadId, events.find(event => event.type === "session.bound").threadId);
+});
+
 test("ACP abandoned cancellation retires its process without killing a sibling session", async (t) => {
   const a = agent(t);
   const controller = new AbortController();

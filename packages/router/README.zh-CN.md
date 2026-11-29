@@ -42,7 +42,7 @@ npm run build
 ## 独立运行
 
 ```sh
-MATRIX_SERVER_NAME=agents.example.test \
+AGENT_SERVER_NAME=agents.example.test \
 AGENT_SERVICE_URL=https://router.example.test \
 AGENT_EDGE_IDENTITY_FILE=/private/edge-identity.json \
 npm run agent:service
@@ -52,7 +52,7 @@ npm run agent:service
 
 | 变量 | 含义 |
 | --- | --- |
-| `MATRIX_SERVER_NAME` | 必填。账号命名空间：所有者 ID 为 `@name:<命名空间>`。变量名是历史名称。 |
+| `AGENT_SERVER_NAME` | 必填。账号命名空间：所有者 ID 为 `@name:<命名空间>`。 |
 | `AGENT_SERVICE_URL` | 必填。服务的公开 URL。 |
 | `AGENT_SERVICE_STATE` | 状态目录，默认 `state/agent-service`。 |
 | `HOST`、`PORT` | 监听地址，默认 `127.0.0.1` 和 `8790`。 |
