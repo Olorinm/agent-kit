@@ -115,6 +115,11 @@ export class AcpAgent {
       { configId?: string; options: Array<{ id: string; name: string }> }
     >
   >();
+  // ACP advertises model choices on a session, not on initialize. Share a single
+  // prompt-free inspection session per connection when no real session has advertised them.
+  private readonly catalogSession = new WeakMap<StdioJsonRpcClient, string>();
+  private readonly catalogRead = new WeakMap<StdioJsonRpcClient, Promise<void>>();
+  private readonly catalogUpdated = new WeakMap<StdioJsonRpcClient, number>();
   private readonly leases = new Map<StdioJsonRpcClient, number>();
   private readonly retired = new Set<StdioJsonRpcClient>();
   private readonly active = new Map<string, AbortController>();
@@ -315,6 +320,33 @@ export class AcpAgent {
 
   getCapabilities(client: StdioJsonRpcClient): JsonObject {
     return this.capabilities.get(client) ?? {};
+  }
+  /** Discover the model menu without submitting a prompt. */
+  async modelOptions(client: StdioJsonRpcClient, cwd: string) {
+    const latest = () => [...(this.selectors.get(client)?.values() ?? [])].at(-1)?.options ?? [];
+    if (Date.now() - (this.catalogUpdated.get(client) ?? 0) < 60_000) return latest();
+    let pending = this.catalogRead.get(client);
+    if (!pending) {
+      const read = async () => {
+        const sessionId = this.catalogSession.get(client);
+        const caps = this.getCapabilities(client);
+        const sessions = object(caps.sessionCapabilities);
+        const method = sessionId && sessions.resume != null ? "session/resume"
+          : sessionId && caps.loadSession === true ? "session/load" : "session/new";
+        const response = object(await client.request(method, {
+          cwd, mcpServers: [], ...(method === "session/new" ? {} : { sessionId }),
+        }, { timeoutMs: this.options.controlRequestTimeoutMs ?? 30_000 }));
+        const id = method === "session/new" ? response.sessionId : sessionId;
+        if (typeof id !== "string" || !id) throw new Error("native_session_id_missing");
+        this.catalogSession.set(client, id);
+        this.rememberModels(client, id, response);
+        this.catalogUpdated.set(client, Date.now());
+      };
+      pending = read().finally(() => this.catalogRead.delete(client));
+      this.catalogRead.set(client, pending);
+    }
+    await pending;
+    return latest();
   }
   /** The native identity, authentication methods and negotiated capabilities. */
   getInitialization(client: StdioJsonRpcClient): JsonObject {
@@ -910,11 +942,14 @@ export class AcpAgent {
         : [];
     });
     const sessions = this.selectors.get(client) ?? new Map();
+    if (!selector && !Array.isArray(models.availableModels)) return;
+    sessions.delete(sessionId);
     sessions.set(sessionId, {
       configId: typeof selector?.id === "string" ? selector.id : undefined,
       options,
     });
     this.selectors.set(client, sessions);
+    this.catalogUpdated.set(client, Date.now());
   }
   private async setModel(
     client: StdioJsonRpcClient,

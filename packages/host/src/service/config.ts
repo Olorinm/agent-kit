@@ -23,6 +23,7 @@ const profileSchema = z
     ]),
     cwd: z.string().min(1),
     model: z.string().optional(),
+    nativeModels: z.boolean().optional(),
     transport: z.enum(["stdio", "acp"]).optional(),
     command: z.string().min(1).optional(),
     args: z.array(z.string()).optional(),
@@ -103,6 +104,7 @@ const profileSchema = z
           "cwd",
           "model",
           "allowedSettings",
+          "nativeModels",
           ...allowed,
         ].includes(key)
       )
@@ -174,6 +176,7 @@ export function createConfiguredRuntimes(
       kernel: profile.kernel,
       cwd: resolve(dirname(filename), profile.cwd),
       model: profile.model,
+      nativeModels: profile.nativeModels,
       allowedSettings: profile.allowedSettings,
     };
     const options = {
