@@ -32,14 +32,6 @@ export class StoreLease {
 
   /** Called inside BEGIN IMMEDIATE, which locks both the journal and its attached lease. */
   acquire(owner: string, now: number): void {
-    if (this.table === "coordination.lease") {
-      const old = this.db.prepare("SELECT value FROM main.documents WHERE collection='meta' AND id='lease'").get();
-      if (old) {
-        const previous = JSON.parse(old.value as string) as Lease;
-        if (previous.owner !== owner && previous.expires > now) throw new Error(this.conflict);
-        this.db.exec("DELETE FROM main.documents WHERE collection='meta' AND id='lease'");
-      }
-    }
     const lease = this.current();
     if (lease && lease.owner !== owner && lease.expires > now) throw new Error(this.conflict);
     if (lease?.owner === owner && lease.expires - now > 15_000) return;

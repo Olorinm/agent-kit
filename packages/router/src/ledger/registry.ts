@@ -1,14 +1,14 @@
 import type { DurableStore } from "../communication/store.js";
 import { digest, key } from "../execution/protocol.js";
-import { REGISTRY_V1, REGISTRY_V2 } from "./schema.js";
+import { REGISTRY_SCHEMA } from "./schema.js";
 
-/** `matrix` is the owner's account id; the provider keeps the name it has in stored identities. */
-export type IdentityProvider = "matrix" | "web" | "oidc" | "feishu" | "feishu-union" | "grove-mail" | "agentmail" | "telegram" | "weixin" | "bark" | "cloudflare-access";
+/** The account provider identifies the owner within the Router namespace. */
+export type IdentityProvider = "account" | "web" | "feishu" | "feishu-union" | "grove-mail" | "telegram" | "weixin" | "bark" | "cloudflare-access";
 export type VerifiedBy = "login" | "config" | "pairing" | "admin";
 export interface Identity { identityId: string; personId: string; provider: string; namespace: string; subject: string; verifiedBy: string; createdAt: string; lastSeenAt: string | null }
 /** An owner is identified by the owner's account id (`@name:namespace`); the person id is derived from it (ADR 0005 15.2.4). */
 export const personId = (ownerId: string) => `prs_${digest(key("person", ownerId)).slice(0, 24)}`;
-const MAIL = new Set(["grove-mail", "agentmail", "cloudflare-access"]);
+const MAIL = new Set(["grove-mail", "cloudflare-access"]);
 /** Mail and login subjects are addresses: NFC and lowercase. Other subjects are provider ids and kept as given. */
 export const subjectOf = (provider: string, subject: string) => MAIL.has(provider) ? subject.normalize("NFC").toLowerCase() : subject;
 export const identityId = (provider: string, namespace: string, subject: string) => `idn_${digest(key(provider, namespace, subjectOf(provider, subject))).slice(0, 24)}`;
@@ -22,10 +22,7 @@ export class PersonRegistry {
   /** Bumped by every link and revocation, so callers can cache resolutions. */
   generation = 0;
   constructor(readonly store: DurableStore) {
-    store.migrate(1, REGISTRY_V1, "registry_schema_version");
-    // Additive and idempotent: another branch may ship the same column under the same step.
-    const columns = store.db.prepare("PRAGMA table_info(reg_person_identities)").all().map((row) => row.name);
-    store.migrate(2, columns.includes("last_seen_at") ? "SELECT 1;" : REGISTRY_V2, "registry_schema_version");
+    store.transaction(() => store.db.exec(REGISTRY_SCHEMA));
   }
   ensurePerson(ownerId: string, displayName: string, at = Date.now()): string {
     const id = personId(ownerId);

@@ -59,7 +59,7 @@ describe("owner history API", () => {
     await tick();
     const me = await t.api(`${root}/web/me`);
     expect(me.data).toMatchObject({ person: { id: personId(owner), name: "alice" }, ownerId: owner, limits: { textBytes: 24_000 } });
-    expect(me.data.identities.map((item: any) => [item.provider, item.subject])).toContainEqual(["matrix", owner]);
+    expect(me.data.identities.map((item: any) => [item.provider, item.subject])).toContainEqual(["account", owner]);
     const chats = await t.api(`${root}/web/chats`);
     expect(chats.data.data).toMatchObject([{ chatId, kind: "dm", title: "helper", agentIds: [t.agent.id], readOnly: false, lastSeq: 4, generation: 1,
       readSeq: 0, unread: 1, lastEvent: { preview: "回复", sender: { type: "agent", name: "helper" } } }]);
@@ -151,7 +151,7 @@ describe("owner event socket", () => {
     s.socket.send("ping"); await s.wait((frame) => frame === "pong");
     await t.api(`${root}/web/chats/${enc(chatId)}/read`, "alice", "POST", { seq: 4 });
     expect((await s.wait((frame) => frame.event === "chat.read")).data).toEqual({ chatId, readSeq: 4 });
-    t.ledger.atomic(() => t.ledger.resequence(session));
+    t.ledger.atomic(() => t.ledger.purge(session));
     expect((await s.wait((frame) => frame.event === "snapshot_required")).data).toEqual({ chatId, reason: "generation_changed" });
     expect((await t.api(`${root}/web/chats/${enc(chatId)}/events?after=4&generation=1`)).data).toMatchObject({ mode: "reset", reset: { reason: "generation_changed" } });
   });

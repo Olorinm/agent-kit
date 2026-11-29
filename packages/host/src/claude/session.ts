@@ -49,7 +49,6 @@ export interface ClaudeRunRequest {
   /** Native SDK options, including hooks, effort, MCP, budget and settings. */
   native?: Options;
   bindings?: BindingStore;
-  bindingFingerprint?: string;
   onRequest?(
     request: { method: string; params: JsonObject },
     context: InteractionContext,
@@ -265,12 +264,10 @@ export class ClaudeAgent {
       context.signal.throwIfAborted();
       const native = { ...this.options.native, ...request.native };
       const fingerprint =
-        request.bindingFingerprint ??
         createHash("sha256")
           .update(
             JSON.stringify({
               cwd: request.cwd,
-              instructions: request.instructions,
               tools: request.tools?.map(({ execute: _, ...spec }) => spec),
               env: this.options.env,
               command: this.options.command,
@@ -296,6 +293,7 @@ export class ClaudeAgent {
               name: tool.name,
               description: tool.description,
               inputSchema: object(tool.inputSchema),
+              annotations: tool.annotations,
             })),
             call: async (name, input) => {
               const tool = request.tools!.find((tool) => tool.name === name);
@@ -347,12 +345,11 @@ export class ClaudeAgent {
         includeHookEvents: true,
         supportedDialogKinds: native.supportedDialogKinds ?? [],
         settingSources: native.settingSources ?? ["user", "project", "local"],
-        permissionMode: native.permissionMode ?? "default",
         model: request.model ?? native.model,
         systemPrompt: {
           type: "preset",
           preset: "claude_code",
-          append: request.instructions,
+          append: [request.instructions, request.context].filter(Boolean).join("\n\n"),
         },
         ...(binding
           ? { resume: sessionId, sessionId: undefined }
@@ -471,12 +468,10 @@ export class ClaudeAgent {
       const prompt =
         request.mode === "compact"
           ? `/compact${request.input ? " " + request.input : ""}`
-          : [request.context, request.input].filter(Boolean).join("\n\n");
-      // An image of a type the API does not take is not shown to the model. A caller that attaches files tells it
-      // where they are in the workspace, so it can still be opened there.
-      const images = request.images?.filter((image) =>
-        claudeImage(image.mediaType),
-      );
+          : request.input;
+      const images = request.mode === "compact" ? undefined : request.images;
+      if (images?.some(image => !claudeImage(image.mediaType)))
+        throw new Error("unsupported_image_media_type");
       inputQueue = new AsyncEventQueue<SDKUserMessage>();
       const initial = userMessage(prompt, sessionId);
       if (request.content && request.mode !== "compact")

@@ -96,7 +96,6 @@ export const routerApiReference: RouterApiRoute[] = [
   route("POST", `${communication}/runs/:claimId/calls/:callId/result`, "approve", "Answer a pending call (question or approval) of a Host run.", callResultRequest),
   route("POST", `${communication}/runs/:claimId/reconcile`, "manage", "Bind a run whose outcome is unknown to the Host run that executed it.", reconcileRunRequest),
   route("POST", `${communication}/runs/:claimId/close`, "manage", "Close a run whose outcome is unknown without running it again.", emptyRequest),
-  route("POST", `${communication}/calls/:callId/result`, "approve", "Answer a pending Host call by its call id.", callResultRequest),
 
   route("GET", `${web}/me`, "read", "The signed-in person, linked identities and the limits of the web API."),
   route("POST", `${web}/socket-tickets`, "read", "Issue a single-use ticket (60 seconds) for the event socket.", emptyWebRequest),

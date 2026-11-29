@@ -6,7 +6,6 @@ import { digest, key } from "../execution/protocol.js";
 import { WorkError } from "../execution/work.js";
 import type { OwnerHubs } from "./hub.js";
 import { identityId, personId, subjectOf, type Identity, type IdentityProvider, type PersonRegistry } from "./registry.js";
-import { OWNER_HUB_IDENTITY_V1 } from "./schema.js";
 
 export { PAIRING, normalizeCode };
 const COMMAND = /^\s*(?:\/link|绑定)\s+([0-9A-Za-z]{4})-?([0-9A-Za-z]{4})\s*$/;
@@ -51,7 +50,6 @@ export function senderIdentities(provider: IdentityProvider, namespace: string, 
 /** Pairing codes and failure counters in one owner's hub (`hub_pairing_codes`, `hub_pairing_failures`). */
 class HubPairing {
   constructor(readonly store: DurableStore, readonly ownerId: string) {
-    store.migrate(1, `${OWNER_HUB_IDENTITY_V1}\nALTER TABLE hub_pairing_codes ADD COLUMN code_id TEXT;`, "hub_identity_schema_version");
   }
   private get db() { return this.store.db; }
   hash(normalized: string) { return digest(["pairing", digest(this.ownerId), normalized]); }
@@ -110,7 +108,7 @@ class HubPairing {
 /**
  * Persons, owner resolution and pairing (ADR 0005 phase 6). Owner resolution is
  * `resolve(provider, namespace, sender) === personId(agent.owner)`; configured `ownerAddresses` stay seeded as
- * `config` identities and are still honored directly for one release (section 18.1).
+ * `config` identities.
  */
 export class Identities {
   private readonly hubPairing = new Map<string, HubPairing>();

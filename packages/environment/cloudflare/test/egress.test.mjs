@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {allowEgress,accountRefusal,modelAccounts,modelServices,endpointBase,MODEL_SERVICES,DEFAULT_MODEL_SERVICES} from '../src/egress.mjs';
+import test from 'node:test';import assert from 'node:assert/strict';import {allowEgress,accountRefusal,modelAccounts,endpointBase,MODEL_SERVICES} from '../src/egress.mjs';
 test('agent egress permits model and package fetches, denies arbitrary destinations, ports and writes',()=>{
  for(const [url,method] of [['https://chatgpt.com/backend-api/codex/responses','POST'],['https://api.openai.com/v1/models','GET'],['https://registry.npmjs.org/zod','GET'],['https://auth.openai.com/oauth/token','POST']])assert.equal(allowEgress(url,method),true);
  for(const [url,method] of [['https://evil.test/collect','POST'],['http://chatgpt.com/backend-api/codex/responses','POST'],['https://chatgpt.com:8443/backend-api/codex/responses','POST'],['https://chatgpt.com/share','POST'],['https://open.feishu.cn/open-apis/im/v1/messages','POST'],['https://api.openai.com/v1/files','POST'],['https://registry.npmjs.org/zod','PUT'],['https://registry.npmjs.org/zod?secret=1','GET'],['https://127.0.0.1/','GET'],['https://chatgpt.com.evil.test/backend-api/codex/responses','POST']])assert.equal(allowEgress(url,method),false,url);
@@ -20,15 +20,13 @@ test('native workspace discovery is read-only and does not expose other account 
 const anthropic=[['https://api.anthropic.com/v1/messages','POST'],['https://api.anthropic.com/v1/messages?beta=true','POST'],['https://api.anthropic.com/v1/messages/count_tokens','POST'],['https://api.anthropic.com/v1/models','GET'],['https://api.anthropic.com/v1/models?limit=1000','GET'],['https://api.anthropic.com/v1/models/fixture-model','GET']];
 const openai=[['https://chatgpt.com/backend-api/codex/responses','POST'],['https://chatgpt.com/backend-api/wham/accounts/check','GET'],['https://api.openai.com/v1/responses','POST'],['https://api.openai.com/v1/models','GET'],['https://auth.openai.com/oauth/token','POST']];
 const packages=[['https://registry.npmjs.org/zod','GET'],['http://deb.debian.org/debian/dists/trixie/InRelease','GET'],['https://security.debian.org/debian-security/dists/trixie-security/InRelease','GET']];
-test('every environment can reach the reviewed model APIs regardless of legacy service selections',()=>{
+test('every environment can reach the reviewed model APIs',()=>{
  assert.deepEqual(MODEL_SERVICES,['openai','anthropic','google','deepseek','google-account']);
- assert.equal(DEFAULT_MODEL_SERVICES,MODEL_SERVICES);assert.ok(Object.isFrozen(MODEL_SERVICES));
+ assert.ok(Object.isFrozen(MODEL_SERVICES));
  const deepseek=[['https://api.deepseek.com/models','GET'],['https://api.deepseek.com/anthropic/v1/messages','POST']];
- for(const services of [undefined,[],['openai'],['anthropic'],['google-account'],MODEL_SERVICES]){
-  for(const [url,method] of [...openai,...anthropic,...deepseek,...packages])assert.equal(allowEgress(url,method,services),true,url);
-  assert.equal(allowEgress('https://api.deepseek.com/anthropic/v1/files','POST',services),false);
-  assert.equal(allowEgress('https://api.deepseek.com/anthropic/v1/files','POST',services,{deepseek:'team-key'}),true);
- }
+  for(const [url,method] of [...openai,...anthropic,...deepseek,...packages])assert.equal(allowEgress(url,method),true,url);
+  assert.equal(allowEgress('https://api.deepseek.com/anthropic/v1/files','POST'),false);
+  assert.equal(allowEgress('https://api.deepseek.com/anthropic/v1/files','POST',{deepseek:'team-key'}),true);
 });
 test('the Anthropic service admits inference, token counting and model discovery only',()=>{
  const denied=[['https://api.anthropic.com/v1/messages','GET'],['https://api.anthropic.com/v1/messages','PUT'],['https://api.anthropic.com/v1/messages','DELETE'],['https://api.anthropic.com/v1/messages/count_tokens','GET'],['https://api.anthropic.com/v1/models','POST'],['https://api.anthropic.com/v1/models/fixture-model','POST'],['https://api.anthropic.com/v1/models/fixture-model','DELETE'],
@@ -37,14 +35,14 @@ test('the Anthropic service admits inference, token counting and model discovery
   ['https://api.anthropic.com/v1/models/a%2Fb','GET'],['https://api.anthropic.com/v1/models/%2e%2e','GET'],['https://api.anthropic.com/v1/models/a\\b','GET'],['https://api.anthropic.com/v1/files/../messages/batches','POST'],
   ['http://api.anthropic.com/v1/messages','POST'],['https://api.anthropic.com:8443/v1/messages','POST'],['https://user:secret@api.anthropic.com/v1/messages','POST'],
   ['https://anthropic.com/v1/messages','POST'],['https://console.anthropic.com/v1/messages','POST'],['https://api.anthropic.com.evil.test/v1/messages','POST'],['https://evil.test/v1/messages','POST']];
- for(const [url,method] of denied)for(const services of [['anthropic'],['openai','anthropic']])assert.equal(allowEgress(url,method,services),false,url);
- assert.equal(allowEgress('https://api.anthropic.com/v1/models/../messages','POST',['anthropic']),true);
+ for(const [url,method] of denied)assert.equal(allowEgress(url,method),false,url);
+ assert.equal(allowEgress('https://api.anthropic.com/v1/models/../messages','POST'),true);
 });
 test('the Google service admits streamed Gemini API inference for Antigravity with a guest API key',()=>{
  const api='https://generativelanguage.googleapis.com';
  const admitted=[[api+'/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse','POST'],[api+'/v1beta/models/gemini-4-neon:streamGenerateContent','POST'],[api+'/v1beta/models/gemini-3.1-flash-lite-preview:streamGenerateContent?alt=sse','POST']];
  for(const [url,method] of admitted) {
-  for(const services of [undefined,[],['anthropic'],['google-account'],['google'],['openai','google'],['openai','anthropic','google']])assert.equal(allowEgress(url,method,services),true,url);
+  assert.equal(allowEgress(url,method),true,url);
  }
  // Other Gemini API methods and resources, and unrelated Google destinations.
  const model=api+'/v1beta/models/gemini-3.8-flash';
@@ -55,15 +53,14 @@ test('the Google service admits streamed Gemini API inference for Antigravity wi
   ['https://generativelanguage.googleapis.com.evil.test/v1beta/models/m:streamGenerateContent','POST'],['https://aiplatform.googleapis.com/v1/projects/p/locations/l/publishers/google/models/m:streamGenerateContent','POST'],
   ['https://accounts.google.com/o/oauth2/v2/auth','GET'],
   ['https://play.googleapis.com/log','POST'],['https://www.googleapis.com/drive/v3/files','POST'],['https://storage.googleapis.com/bucket/object','PUT']];
- for(const [url,method] of denied)for(const services of [['google'],['openai','anthropic','google']])assert.equal(allowEgress(url,method,services),false,url);
+ for(const [url,method] of denied)assert.equal(allowEgress(url,method),false,url);
  // A key the guest holds names no account the gateway could hold it to.
  assert.throws(()=>modelAccounts({google:['account-1']}),{message:'invalid_model_accounts'});
  // The narrow rule is what applies whenever the gateway does not hold the Google key, whatever else it holds.
  for(const credentials of [undefined,{},{openai:'codex-main'},Object.create({google:'inherited'})]) {
-  for(const [url,method] of admitted)assert.equal(allowEgress(url,method,['openai','google'],credentials),true,url);
-  for(const [url,method] of denied)assert.equal(allowEgress(url,method,['openai','google'],credentials),false,url);
+  for(const [url,method] of admitted)assert.equal(allowEgress(url,method,credentials),true,url);
+  for(const [url,method] of denied)assert.equal(allowEgress(url,method,credentials),false,url);
  }
- assert.deepEqual(modelServices(['openai','google']),['openai','google']);
 });
 test('a gateway-held Gemini key also enables the full Gemini API on its own host',()=>{
  const api='https://generativelanguage.googleapis.com',held={google:'gemini-main'},model=api+'/v1beta/models/gemini-3.8-flash';
@@ -73,24 +70,18 @@ test('a gateway-held Gemini key also enables the full Gemini API on its own host
   [api+'/v1beta/cachedContents','POST'],[api+'/v1beta/cachedContents/c1','PATCH'],[api+'/v1beta/tunedModels/m:streamGenerateContent','POST'],[api+'/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent','GET'],
   [api+'/','GET'],[api+'/v1beta/models?key=AIza-someone-else','GET'],[api+':443/v1beta/models','GET']];
  for(const [url,method] of opened) {
-  for(const services of [undefined,[],['anthropic'],['google-account'],['google'],['openai','google'],['openai','anthropic','google']])for(const credentials of [held,{openai:'codex-main',google:'gemini-main'}])assert.equal(allowEgress(url,method,services,credentials),true,url);
+  for(const credentials of [held,{openai:'codex-main',google:'gemini-main'}])assert.equal(allowEgress(url,method,credentials),true,url);
  }
- for(const [url,method] of opened.slice(1))assert.equal(allowEgress(url,method,['openai','google'],{openai:'codex-main'}),false,url);
+ for(const [url,method] of opened.slice(1))assert.equal(allowEgress(url,method,{openai:'codex-main'}),false,url);
  // The checks every destination passes still apply, and no other host is opened.
  const closed=[['http://generativelanguage.googleapis.com/v1beta/models','GET'],[api+':8443/v1beta/models','GET'],['https://user:secret@generativelanguage.googleapis.com/v1beta/models','GET'],[api+'/v1beta/files%2f..%2fmodels','GET'],[api+'/v1beta/files%5c..%5cmodels','GET'],
   ['https://generativelanguage.googleapis.com.evil.test/v1beta/models','GET'],['https://evil.generativelanguage.googleapis.com/v1beta/models','GET'],['https://aiplatform.googleapis.com/v1/projects/p/locations/l/publishers/google/models/m:streamGenerateContent','POST'],
   ['https://accounts.google.com/o/oauth2/v2/auth','GET'],['https://www.googleapis.com/drive/v3/files','POST'],
   ['https://storage.googleapis.com/bucket/object','PUT'],['https://play.googleapis.com/log','POST'],['https://evil.test/collect','POST']];
- for(const [url,method] of closed)assert.equal(allowEgress(url,method,['openai','anthropic','google'],held),false,url);
+ for(const [url,method] of closed)assert.equal(allowEgress(url,method,held),false,url);
  // The other services are what they were.
- for(const [url,method] of openai)assert.equal(allowEgress(url,method,['openai','google'],held),true,url);
- assert.equal(allowEgress('https://api.openai.com/v1/files','POST',['openai','google'],held),false);
-});
-test('model service selections accept only short lists of distinct reviewed names',()=>{
- assert.equal(modelServices(undefined),undefined);
- for(const value of [[],['openai'],['anthropic'],['openai','anthropic'],['anthropic','openai']])assert.deepEqual(modelServices(value),value);
- for(const value of [null,'openai',{0:'openai',length:1},0,true,['openai','openai'],['unknown'],['openai','unknown'],['OpenAI'],[''],[1],[null],[['openai']],['constructor'],['__proto__'],Array(9).fill('openai'),Array.from({length:9},(_,i)=>'service-'+i)])
-  assert.throws(()=>modelServices(value),{message:'invalid_model_services'},JSON.stringify(value));
+ for(const [url,method] of openai)assert.equal(allowEgress(url,method,held),true,url);
+ assert.equal(allowEgress('https://api.openai.com/v1/files','POST',held),false);
 });
 const b64=value=>Buffer.from(typeof value==='string'?value:JSON.stringify(value)).toString('base64url');
 const accessToken=(account,extra={})=>`Bearer ${b64({alg:'RS256'})}.${b64({exp:1,'https://api.openai.com/auth':{chatgpt_account_id:account,...extra}})}.${b64('signature')}`;
@@ -131,14 +122,14 @@ test('model accounts accept short lists of distinct account ids for services tha
 });
 
 test('only the two pinned Linux Antigravity release artifacts can be downloaded', () => {
- const root = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.15-5514532022517760/';
+ const root = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/';
  for (const build of ['linux-x64/cli_linux_x64.tar.gz', 'linux-arm/cli_linux_arm64.tar.gz']) {
   const artifact = root + build;
-  assert.equal(allowEgress(artifact, 'GET', []), true);
-  assert.equal(allowEgress(artifact + '?data=example', 'GET', []), false);
-  assert.equal(allowEgress(artifact, 'PUT', []), false);
+  assert.equal(allowEgress(artifact, 'GET'), true);
+  assert.equal(allowEgress(artifact + '?data=example', 'GET'), false);
+  assert.equal(allowEgress(artifact, 'PUT'), false);
  }
- assert.equal(allowEgress(root + 'other.tar.gz', 'GET', []), false);
+ assert.equal(allowEgress(root + 'other.tar.gz', 'GET'), false);
 });
 
 test('Antigravity account endpoints are available by default and with either Google service',()=>{
@@ -146,8 +137,8 @@ test('Antigravity account endpoints are available by default and with either Goo
  const admitted=[[daily+'/v1internal:streamGenerateContent?alt=sse','POST'],[daily+'/v1internal:loadCodeAssist','POST'],[daily+'/v1internal:fetchAvailableModels','POST'],[daily+'/v1internal:retrieveUserQuotaSummary','POST'],
   [prod+'/v1internal:streamGenerateContent','POST'],[prod+'/v1internal:generateContent','POST'],['https://oauth2.googleapis.com/token','POST'],['https://www.googleapis.com/oauth2/v2/userinfo','GET'],['https://www.googleapis.com/oauth2/v2/userinfo?alt=json','GET']];
  for(const [url,method] of admitted) {
-  for(const services of [undefined,[],['openai'],['google'],['google-account'],['openai','google','google-account']]) {
-   for(const credentials of [undefined,{google:'gemini-main'}])assert.equal(allowEgress(url,method,services,credentials),true,url);
+  {
+   for(const credentials of [undefined,{google:'gemini-main'}])assert.equal(allowEgress(url,method,credentials),true,url);
   }
  }
  const denied=[[daily+'/v1internal:streamGenerateContent','GET'],[daily+'/v1internal:loadCodeAssist','PUT'],[daily+'/v1internal','POST'],[daily+'/v1internal:','POST'],[daily+'/v1internal:a/b','POST'],[daily+'/v1internal:load%43odeAssist','POST'],[daily+'/v1/projects/p:method','POST'],
@@ -155,33 +146,32 @@ test('Antigravity account endpoints are available by default and with either Goo
   ['https://autopush-cloudcode-pa.sandbox.googleapis.com/v1internal:loadCodeAssist','POST'],['https://oauth2.googleapis.com/token','GET'],['https://oauth2.googleapis.com/token?code=1','POST'],['https://oauth2.googleapis.com/revoke','POST'],['https://oauth2.googleapis.com/device/code','POST'],
   ['https://oauth2.googleapis.com/tokeninfo','GET'],['https://www.googleapis.com/oauth2/v2/userinfo','POST'],['https://www.googleapis.com/drive/v3/files','GET'],['https://www.googleapis.com/upload/drive/v3/files','POST'],['https://accounts.google.com/o/oauth2/v2/auth','GET'],
   ['https://play.googleapis.com/log','POST'],['https://aicode.googleapis.com/v1alpha:fetchConfig','POST'],['https://storage.googleapis.com/bucket/object','PUT'],['https://aiplatform.googleapis.com/v1/projects/p','GET']];
- for(const [url,method] of denied)for(const services of [['google-account'],['openai','google-account']])assert.equal(allowEgress(url,method,services),false,url);
- assert.deepEqual(modelServices(['openai','google-account']),['openai','google-account']);
+ for(const [url,method] of denied)assert.equal(allowEgress(url,method),false,url);
 });
 test('a held Anthropic key for the operator\'s own endpoint opens the Messages API there and closes the official host',()=>{
  const base='https://relay.example.test',held={anthropic:'relay-key'},at={anthropic:base};
  const calls=[['/v1/messages','POST'],['/v1/messages?beta=true','POST'],['/v1/messages/count_tokens','POST'],['/v1/models','GET'],['/v1/models/fixture-model','GET']];
  for(const [path,method] of calls) {
-  assert.equal(allowEgress(base+path,method,['anthropic'],held,at),true,path);
-  assert.equal(allowEgress(base+'/api'+path,method,['openai','anthropic'],held,{anthropic:base+'/api'}),true,path);
+  assert.equal(allowEgress(base+path,method,held,at),true,path);
+  assert.equal(allowEgress(base+'/api'+path,method,held,{anthropic:base+'/api'}),true,path);
   // Only the credential's configured relay and prefix may receive its key.
-  for(const legacy of [[],['openai']])assert.equal(allowEgress(base+path,method,legacy,held,at),true,path);
+  for(const legacy of [[],['openai']])assert.equal(allowEgress(base+path,method,held,at),true,path);
   for(const [services,credentials,endpoints] of [[['anthropic'],undefined,at],[['anthropic'],{openai:'codex-main'},at],[['anthropic'],held,undefined],[['anthropic'],held,{}],[['anthropic'],held,Object.create(at)],[['anthropic'],held,{openai:base}]])
-   assert.equal(allowEgress(base+path,method,services,credentials,endpoints),false,path);
-  assert.equal(allowEgress(base+path,method,['anthropic'],held,{anthropic:base+'/api'}),false,path);
-  assert.equal(allowEgress(base+'/api/other'+path,method,['anthropic'],held,{anthropic:base+'/api'}),false,path);
+   assert.equal(allowEgress(base+path,method,credentials,endpoints),false,path);
+  assert.equal(allowEgress(base+path,method,held,{anthropic:base+'/api'}),false,path);
+  assert.equal(allowEgress(base+'/api/other'+path,method,held,{anthropic:base+'/api'}),false,path);
  }
  for(const [url,method] of anthropic) {
-  assert.equal(allowEgress(url,method,['anthropic'],held,at),false,url);
-  assert.equal(allowEgress(url,method,['anthropic'],held),true,url);
+  assert.equal(allowEgress(url,method,held,at),false,url);
+  assert.equal(allowEgress(url,method,held),true,url);
  }
  const denied=[['/v1/messages','GET'],['/v1/messages/batches','POST'],['/v1/files','POST'],['/v1/models','POST'],['/','GET'],['/v1/messages/','POST'],['/v2/messages','POST'],['/v1/models/a%2Fb','GET'],['/api/v1/messages','POST']];
- for(const [path,method] of denied)assert.equal(allowEgress(base+path,method,['anthropic'],held,at),false,path);
+ for(const [path,method] of denied)assert.equal(allowEgress(base+path,method,held,at),false,path);
  for(const url of ['http://relay.example.test/v1/messages','https://relay.example.test:8443/v1/messages','https://user:secret@relay.example.test/v1/messages','https://relay.example.test.evil.test/v1/messages','https://evil.relay.example.test/v1/messages','https://evil.test/v1/messages'])
-  assert.equal(allowEgress(url,'POST',['anthropic'],held,at),false,url);
+  assert.equal(allowEgress(url,'POST',held,at),false,url);
  // The other destinations are what they were.
- for(const [url,method] of [...openai,...packages])assert.equal(allowEgress(url,method,['openai','anthropic'],held,at),true,url);
- assert.equal(allowEgress('https://evil.test/collect','POST',['openai','anthropic'],held,at),false);
+ for(const [url,method] of [...openai,...packages])assert.equal(allowEgress(url,method,held,at),true,url);
+ assert.equal(allowEgress('https://evil.test/collect','POST',held,at),false);
 });
 test('an endpoint is https, a host name and an optional plain path prefix, in one spelling',()=>{
  for(const [value,stored] of [['https://relay.example.test','https://relay.example.test'],['https://relay.example.test/','https://relay.example.test'],['https://relay.example.test/api','https://relay.example.test/api'],['https://relay.example.test/api/v2/','https://relay.example.test/api/v2'],['https://a-b.example.co/claude_1.0','https://a-b.example.co/claude_1.0'],['https://relay.xn--p1ai','https://relay.xn--p1ai'],['https://notgithub.com','https://notgithub.com']])
@@ -198,22 +188,22 @@ test('with a GitHub credential, release assets, archives, raw files and Actions 
   'https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=signed%2Fvalue','https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/2?X-Amz-Signature=signed','https://results-receiver.actions.githubusercontent.com/rest/runs/8b4c2ad2-0b7e/logs?sig=signed',
   'https://productionresultssa18.blob.core.windows.net/actions-results/run/job/logs/job/job-logs.txt?sig=signed','https://productionresultssa0.blob.core.windows.net/actions-results/a','https://productionresultssa19.blob.core.windows.net/actions-results/a'];
  for(const url of admitted) {
-  for(const method of ['GET','HEAD'])assert.equal(allowEgress(url,method,[],held),true,url);
-  for(const method of ['POST','PUT','PATCH','DELETE'])assert.equal(allowEgress(url,method,[],held),false,url);
-  for(const credentials of [undefined,{},{openai:'codex-main'},Object.create(held)])assert.equal(allowEgress(url,'GET',['openai','anthropic'],credentials),false,url);
+  for(const method of ['GET','HEAD'])assert.equal(allowEgress(url,method,held),true,url);
+  for(const method of ['POST','PUT','PATCH','DELETE'])assert.equal(allowEgress(url,method,held),false,url);
+  for(const credentials of [undefined,{},{openai:'codex-main'},Object.create(held)])assert.equal(allowEgress(url,'GET',credentials),false,url);
  }
  const denied=['https://github.com/owner/repo','https://github.com/owner/repo/releases/download/','https://github.com/owner/repo/releases/download/v1/a.tgz?x=1','https://github.com/owner/repo/settings','https://github.com/login/oauth/access_token','https://github.com/owner/repo/raw/main/a',
   'https://raw.githubusercontent.com/owner/repo','https://raw.githubusercontent.com/owner/repo/main/a?token=x','https://raw.githubusercontent.com/owner/repo/main/..%2f..%2fa','https://codeload.github.com/owner/repo/exe/refs/heads/main','https://gist.githubusercontent.com/owner/1/raw/a',
   'https://release-assets.githubusercontent.com/other/1','https://objects.githubusercontent.com/github-production-repository-file/1','https://results-receiver.actions.githubusercontent.com/rest/runs/1/artifacts','https://results-receiver.actions.githubusercontent.com/twirp/x',
   'https://productionresultssa18.blob.core.windows.net/other/a','https://productionresultssa18x.blob.core.windows.net/actions-results/a','https://productionresultssa20.blob.core.windows.net/actions-results/a','https://productionresultssa007.blob.core.windows.net/actions-results/a','https://productionresultssa999.blob.core.windows.net/actions-results/a','https://github.com/owner/repo/releases/latest','https://github.com/owner/repo/tarball/','https://release-assets.githubusercontent.com/github-production-release-asset','https://evil.blob.core.windows.net/actions-results/a','https://productionresultssa18.blob.core.windows.net.evil.test/actions-results/a',
   'http://github.com/owner/repo/archive/main.tar.gz','https://github.com:8443/owner/repo/archive/main.tar.gz','https://user:secret@raw.githubusercontent.com/owner/repo/main/a','https://raw.githubusercontent.com.evil.test/owner/repo/main/a','https://user-images.githubusercontent.com/1/a.png'];
- for(const url of denied)assert.equal(allowEgress(url,'GET',[],held),false,url);
+ for(const url of denied)assert.equal(allowEgress(url,'GET',held),false,url);
 });
 test('Python packages can be read from the index and its file host, and nothing can be sent there',()=>{
  const admitted=['https://pypi.org/simple/requests/','https://pypi.org/simple/typing-extensions/','https://pypi.org/pypi/requests/json','https://pypi.org/pypi/requests/2.32.0/json','https://files.pythonhosted.org/packages/ab/cd/ef01/requests-2.32.0-py3-none-any.whl'];
- for(const url of admitted)for(const services of [undefined,[],['anthropic']]) {
-  for(const method of ['GET','HEAD'])assert.equal(allowEgress(url,method,services),true,url);
-  for(const method of ['POST','PUT','DELETE'])assert.equal(allowEgress(url,method,services),false,url);
+ for(const url of admitted){
+  for(const method of ['GET','HEAD'])assert.equal(allowEgress(url,method),true,url);
+  for(const method of ['POST','PUT','DELETE'])assert.equal(allowEgress(url,method),false,url);
  }
  for(const url of ['https://pypi.org/','https://pypi.org/simple/','https://pypi.org/legacy/','https://pypi.org/account/login/','https://pypi.org/simple/requests/?data=secret','https://upload.pypi.org/legacy/','https://test.pypi.org/simple/requests/','https://files.pythonhosted.org/',
   'https://files.pythonhosted.org/other/a','https://files.pythonhosted.org/packages/a?data=secret','http://pypi.org/simple/requests/','https://pypi.org:8443/simple/requests/','https://pypi.org.evil.test/simple/requests/','https://pythonhosted.org/packages/a'])
@@ -222,10 +212,10 @@ test('Python packages can be read from the index and its file host, and nothing 
 
 test('npm can read the metadata of a scoped package, whose name it sends with the slash encoded',()=>{
  for(const url of ['https://registry.npmjs.org/@anthropic-ai%2fclaude-agent-sdk','https://registry.npmjs.org/@types%2Fnode','https://registry.npmjs.org/@scope/name/-/name-1.0.0.tgz','https://registry.npmjs.org/@a-b.c%2fd_e~1'])
-  for(const services of [undefined,[],['anthropic']])for(const method of ['GET','HEAD'])assert.equal(allowEgress(url,method,services),true,url);
+  for(const method of ['GET','HEAD'])assert.equal(allowEgress(url,method),true,url);
  for(const [url,method] of [['https://registry.npmjs.org/@scope%2fname','PUT'],['https://registry.npmjs.org/@scope%2fname','POST'],['https://registry.npmjs.org/@scope%2fname?write=true','GET'],['https://registry.npmjs.org/@scope%2fname%2f..%2fx','GET'],
   ['https://registry.npmjs.org/@scope%2f..','GET'],['https://registry.npmjs.org/@scope%2f','GET'],['https://registry.npmjs.org/@%2fname','GET'],['https://registry.npmjs.org/name%2fother','GET'],['https://registry.npmjs.org/-/user/@scope%2fname','GET'],
   ['https://registry.npmjs.org/@scope%2fname/-/x%2fy.tgz','GET'],['https://registry.npmjs.org/@scope%5cname','GET'],['http://registry.npmjs.org/@scope%2fname','GET'],['https://registry.npmjs.org:8443/@scope%2fname','GET'],
   ['https://user:secret@registry.npmjs.org/@scope%2fname','GET'],['https://registry.npmjs.org.evil.test/@scope%2fname','GET'],['https://evil.test/@scope%2fname','GET'],['https://api.anthropic.com/@scope%2fname','GET']])
-  assert.equal(allowEgress(url,method,['openai','anthropic']),false,url);
+  assert.equal(allowEgress(url,method),false,url);
 });

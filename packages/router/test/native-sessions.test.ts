@@ -44,7 +44,7 @@ class Host implements HostPort {
 const admission = { kind: "owner" as const, owner: "owner", agentId: "agent", reference: "request" };
 function setup(tools?: HostTools, maxConcurrentRuns = 4) {
   const store = new DurableStore(":memory:", "agent"); stores.push(store);
-  const work = new CliWork(store, () => "allow"), core = new CommunicationCore("agent", store, work), host = new Host();
+  const work = new CliWork(store), core = new CommunicationCore("agent", store, work), host = new Host();
   const worker = new HostWorker("agent", "instance", store, work, host, "codex", "instructions", () => {}, () => false, tools, core, undefined, { maxConcurrentRuns });
   const sessions = new WorkSessions("agent", "owner", "codex", "instance", store, work, host, core, () => {}, input => worker.dependencyWait(input));
   return { store, work, core, host, sessions, worker };

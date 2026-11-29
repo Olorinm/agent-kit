@@ -222,7 +222,7 @@ button or in the web console. No typed reply approves or rejects it: a message s
 and says to decide it in the web console. Products and operators can answer over HTTP:
 
 ```text
-POST /_agent-router/v1/agents/{agentId}/communication/calls/{callId}/result
+POST /_agent-router/v1/agents/{agentId}/communication/runs/{claimId}/calls/{callId}/result
 { "result": <the JSON the native agent expects> }
 ```
 

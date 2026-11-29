@@ -7,15 +7,15 @@ import { CliWork } from "../src/execution/work.js";
 import { DurableStore } from "../src/communication/store.js";
 
 const A = "@alice:a.example", B = "@bob:b.example";
-const source = { sender: A, room: "!room:a.example", approved: false };
+const source = { sender: A, room: "!room:a.example", approved: true };
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); });
 const request = (text = "hello", fields: object = {}) => SendMessageRequest.fromJSON({
   message: { messageId: crypto.randomUUID(), role: "ROLE_USER", parts: [{ text }], ...fields }, configuration: { returnImmediately: true },
 });
-function queue(policy: () => "allow" | "ask" | "deny" = () => "allow") {
+function queue() {
   const store = new DurableStore(":memory:", B); cleanup.push(() => store.close());
-  return new CliWork(store, policy);
+  return new CliWork(store);
 }
 describe("work queue", () => {
   it("claims atomically, returns a lost claim to the same worker, and serializes a conversation", async () => {
@@ -45,11 +45,11 @@ describe("work queue", () => {
   it("persists claims and output events across restart without redelivering them to another worker", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cli-work-")); cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
     let store = new DurableStore(join(dir, "work.sqlite"), B);
-    let work = new CliWork(store, () => "allow");
+    let work = new CliWork(store);
     const task = await work.send(request(), source), claim = work.claim("persistent-session")!;
     work.update(claim.claimId!, "progress", "half done"); store.close();
     store = new DurableStore(join(dir, "work.sqlite"), B); cleanup.push(() => store.close());
-    work = new CliWork(store, () => "allow");
+    work = new CliWork(store);
     expect(work.claim("other-session")).toBeNull();
     expect(work.claim("persistent-session")!.claimId).toBe(claim.claimId);
     expect((await work.get(task.id)).status?.state).toBe(TaskState.TASK_STATE_WORKING);
@@ -98,16 +98,10 @@ describe("work queue", () => {
     work.update(claim.claimId!, "cancelled", "Stopped.");
     expect((await work.get(task.id)).status?.state).toBe(TaskState.TASK_STATE_CANCELED);
   });
-  it("rechecks authorization before claiming and stops work when the sender is blocked", async () => {
-    let permission: "allow" | "ask" | "deny" = "allow";
-    const work = queue(() => permission), task = await work.send(request(), source);
-    permission = "ask"; expect(work.claim("worker")).toBeNull(); expect(work.inspect(task.id).needsApproval).toBe(true);
-    work.approve(task.id); const claim = work.claim("worker")!;
-    permission = "deny"; work.reconcile(); expect(work.inspect(task.id).cancelRequested).toBe(true);
-    expect(() => work.update(claim.claimId!, "progress", "continuing")).toThrow("cancellation_requested");
-    work.update(claim.claimId!, "cancelled", "Stopped.");
-    const other = await work.send(request(), source); work.reconcile();
-    expect((await work.get(other.id)).status?.state).toBe(TaskState.TASK_STATE_REJECTED);
+  it("rejects work before enqueuing it when its source has not admitted the sender", async () => {
+    const work = queue();
+    await expect(work.send(request(), { ...source, approved: false })).rejects.toThrow("work_source_not_admitted");
+    expect(work.claim("worker")).toBeNull();
   });
   it("preserves the claim after an oversized result is rejected and accepts a smaller retry", async () => {
     const work = queue(), task = await work.send(request(), source), claim = work.claim("worker")!;

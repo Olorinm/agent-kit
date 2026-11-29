@@ -33,10 +33,7 @@ it("omits inline media without reporting truncation, and separates lost events f
   expect((media.events[0]!.event.notification as any).params.item.content[0].url).toBe("data:image/png;omitted");
   expect(media).toMatchObject({ historyTruncated: false, contentTruncated: false });
   // Archives written before the split: a clip marker means shortened, otherwise lost.
-  const legacy = (events: Array<Record<string, unknown>>) => archivedEvents({ runId: "r", run: {} as any, calls: [], truncated: true,
-    events: events.map((event, index) => ({ sequence: index + 1, event })), bytes: 0, archivedAt: "" }, 0, 10);
-  expect(legacy([{ type: "native.tool", native: { aggregatedOutput: "x…[truncated]" } }])).toMatchObject({ historyTruncated: false, contentTruncated: true });
-  expect(legacy([{ type: "turn.started" }])).toMatchObject({ historyTruncated: true, contentTruncated: false });
+
 });
 
 it("treats a Host liveGap as superseded fragments, not lost history", async () => {
@@ -48,12 +45,12 @@ it("treats a Host liveGap as superseded fragments, not lost history", async () =
       cursor: 7, hasMore: false, historyTruncated: false, liveGap: true }),
   } as unknown as HostPort;
   const archive = await archiveRun(store, host, "claim-gap", "run-1");
-  expect(archive).toMatchObject({ historyTruncated: false, contentTruncated: false, truncated: false });
+  expect(archive).toMatchObject({ historyTruncated: false, contentTruncated: false });
 });
 
 it("serves a finished run's history from Router while the Host is asleep", async () => {
   const store = new DurableStore(":memory:", "archive"); close.push(() => store.close());
-  const work = new CliWork(store, () => "allow");
+  const work = new CliWork(store);
   store.set("communication_runs", "claim-1", { claimId: "claim-1", taskId: "task-1", contextId: "c-main", sessionId: "h-main", phase: "finished", runId: "run-1" });
   store.set("execution_sessions", "c-main", { sessionId: "h-main", runtimeId: "native" });
   let asleep = false, eventReads = 0;
@@ -64,7 +61,7 @@ it("serves a finished run's history from Router while the Host is asleep", async
     events: async (_id: string, after: number) => {
       sleeping(); eventReads++;
       const all = [{ type: "turn.started", runId: "run-1" }, note("item/completed", { item: { id: "f", type: "agentMessage", phase: "final_answer", text: "Plan ready." } }), { type: "other-run", runId: "run-2" }];
-      return { events: all.map((event, index) => ({ sequence: index + 1, event })).filter((item) => item.sequence > after), cursor: 3, hasMore: false, historyTruncated: false };
+      return { events: all.map((event, index) => ({ sequence: index + 1, event })).filter((item) => item.sequence > after), cursor: 3, hasMore: false, historyTruncated: false, liveGap: false };
     },
   } as unknown as HostPort;
   const observation = new RunObservation(store, work, host);

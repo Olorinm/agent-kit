@@ -83,7 +83,7 @@ Optional fields: `dockerPath` (default `docker`), `maxEnvironments` (default 3, 
 
 **It is for trying things out on a machine you own, not for production:**
 
-- **No egress restrictions.** `modelServices` and `modelAccounts` are accepted and ignored. A local environment
+- **No egress restrictions.** The local provider ignores `modelAccounts`. A local environment
   reaches the whole internet and whatever your machine's network reaches.
 - **No isolation beyond Docker's.** Commands run as root inside the container, without CPU or memory limits. Anyone
   who can use the Docker daemon can enter an environment. Values passed as `env` are `docker` arguments: other local
@@ -118,7 +118,7 @@ Everything else follows the Cloudflare gateway, so a caller needs no changes:
   that carries another account's credential, so the environment cannot hand data to someone else's account at the same
   provider. Omit it to keep what is stored; `{}` removes it. Like the service list, it applies from the next start.
   See the [gateway notes](cloudflare/README.md#managed-secrets-network-restrictions-and-independent-backups).
-- The Cloudflare gateway admits the same reviewed model endpoints in all environments. Create and resume accept the legacy `modelServices` list, including `[]`; the gateway applies the [shared network policy](cloudflare/README.md#managed-secrets-network-restrictions-and-independent-backups) to all of them. Account and credential bindings remain per environment.
+- The Cloudflare gateway admits the same reviewed model endpoints in all environments. The [shared network policy](cloudflare/README.md#managed-secrets-network-restrictions-and-independent-backups) applies at creation and resume. Account and credential bindings remain per environment.
 - Network failure is never interpreted as “missing” or successful command completion. A command without an observed exit marks execution uncertain; reconcile before pausing or retrying.
 - Serialize lifecycle changes and work per environment in your scheduler. Persist refs in your database, check ownership before passing them here, and retain an operation ID in metadata to reconcile creation after a lost response. Metadata filters help discovery; they are not an authorization boundary.
 

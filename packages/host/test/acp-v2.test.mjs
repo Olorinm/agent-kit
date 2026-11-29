@@ -13,11 +13,10 @@ const request = {
   instructions: "stable",
   context: "current",
   input: "/review",
-  bindingFingerprint: "fixture-stable",
 };
 async function setup(t, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), "agent-host-acp-v2-"));
-  const log = join(directory, "rpc.jsonl");
+  const log = options.env?.ACP_V2_LOG ?? join(directory, "rpc.jsonl");
   const agent = new AcpAgent({
     command: process.execPath,
     args: [resolve("test/fixtures/acp-v2-server.mjs")],
@@ -38,6 +37,20 @@ async function setup(t, options = {}) {
 }
 const run = (agent, input = {}) =>
   Array.fromAsync(agent.run({ ...request, ...input }));
+
+test("concurrent ACP catalog reads release their single inspection session", async (t) => {
+  const { agent, entries } = await setup(t);
+  const client = await agent.connect();
+  const read = () => agent.modelOptions(client, process.cwd());
+  const [first, second] = await Promise.all([read(), read()]);
+  assert.ok(first.some(option => option.id === "fixture/model"));
+  assert.deepEqual(second, first);
+  assert.deepEqual(await read(), first);
+  const log = await entries();
+  assert.equal(log.filter(entry => entry.method === "session/new").length, 1);
+  assert.equal(log.filter(entry => entry.method === "session/delete").length, 1);
+  assert.ok(!log.some(entry => entry.method === "session/prompt"));
+});
 
 test("stdio delivers a same-chunk notification before its response without blocking handler RPCs", async (t) => {
   const { agent } = await setup(t);
@@ -163,7 +176,7 @@ test("OpenCode 2 preserves grants on resume, history and fork and deletes throug
   const first = await setup(t, { bindings });
   await run(first.agent, { additionalDirectories: ["/shared/granted"] });
   await first.agent.close();
-  const { agent, entries } = await setup(t, { bindings });
+  const { agent, entries } = await setup(t, { bindings, env: { ACP_V2_LOG: first.log } });
   const events = await run(agent, {
     additionalDirectories: ["/shared/granted"],
   });

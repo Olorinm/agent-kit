@@ -19,6 +19,7 @@ export function productToolBridge(
       name: tool.name,
       description: tool.description,
       inputSchema: object(tool.inputSchema),
+      ...(tool.annotations ? { annotations: tool.annotations } : {}),
     })),
     call: async (name, input, callId) => {
       const signature = JSON.stringify({ name, input });

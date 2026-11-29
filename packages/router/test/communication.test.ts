@@ -51,7 +51,7 @@ class Host implements HostPort {
 }
 function harness(path = ":memory:") {
   const store = new DurableStore(path, "agent"); cleanup.push(() => store.close());
-  const work = new CliWork(store, () => "allow"), core = new CommunicationCore("agent", store, work);
+  const work = new CliWork(store), core = new CommunicationCore("agent", store, work);
   const feishu = new Adapter("feishu"), telegram = new Adapter("telegram"), matrix = new Adapter("matrix", true);
   for (const [id, adapter] of [["feishu", feishu], ["telegram", telegram], ["matrix", matrix]] as const)
     core.register({ id, ownerAddresses: [`owner-${id}`], peerAddresses: ["peer"], groupIds: ["group"] }, adapter);
@@ -400,7 +400,7 @@ describe("direct Agent Host execution bridge", () => {
     const path = join(directory, "router.sqlite"), first = harness(path);
     first.core.receive("feishu", message("one")); await first.core.dispatch();
     const contextId = first.work.list()[0]!.contextId;
-    const binding = { sessionId: "existing-native-session", runtimeId: "workspace-specific-runtime", tools: false as const };
+    const binding = { sessionId: "existing-native-session", runtimeId: "workspace-specific-runtime", channelTools: false };
     first.store.set("execution_sessions", contextId, binding);
     const tools: HostTools = { definitions: [{ name: "channel", description: "channel", inputSchema: {} }], instructions: "extra tools", allowed: () => true, execute: async () => ({ success: true, contentItems: [] }) };
     await first.worker(tools).tick(); await first.core.dispatch();
@@ -440,9 +440,9 @@ describe("public run observation", () => {
     const native = { type: "native.tool", runId: "run-1", phase: "finished", callId: "command-1", native: { command: "pwd", aggregatedOutput: "/workspace", exitCode: 0 } };
     (h.host as HostPort).events = async (_id, after, limit) => {
       expect(after).toBe(4); expect(limit).toBe(1);
-      return { events: [{ sequence: 10, event: native }], cursor: 10, hasMore: true, historyTruncated: true };
+      return { events: [{ sequence: 10, event: native }], cursor: 10, hasMore: true, historyTruncated: true, liveGap: false };
     };
-    expect(await observation().events(claim, 4, 1)).toEqual({ events: [{ sequence: 10, event: native }], cursor: 10, hasMore: true, historyTruncated: true });
+    expect(await observation().events(claim, 4, 1)).toEqual({ events: [{ sequence: 10, event: native }], cursor: 10, hasMore: true, historyTruncated: true, liveGap: false });
     h.host.pending = [{ id: "approval", runId: "run-1", kind: "interaction", name: "item/commandExecution/requestApproval", input: { command: "pwd" }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() }];
     expect((await observation().run(claim)).calls).toEqual(h.host.pending);
     await observation().resolve(claim, "approval", { decision: "accept" });

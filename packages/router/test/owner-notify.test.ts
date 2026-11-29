@@ -50,7 +50,7 @@ class Push implements ChannelAdapter {
 
 async function setup(policy: Partial<NotifyPolicy> = {}) {
   const store = new DurableStore(":memory:", "agent"); cleanup.push(() => store.close());
-  const work = new CliWork(store, () => "allow"), core = new CommunicationCore("agent", store, work);
+  const work = new CliWork(store), core = new CommunicationCore("agent", store, work);
   const web = new Chat("surface", true), im = new Chat("im"), push = new Push();
   core.register({ id: "web", ownerAddresses: ["owner"], peerAddresses: ["peer"], groupIds: ["group-1"] }, web);
   core.register({ id: "im", ownerAddresses: ["owner"] }, im);

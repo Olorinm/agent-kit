@@ -7,7 +7,7 @@ Use Node.js 24 or later and an installed, authenticated native Kernel. Agent Hos
 ```sh
 mkdir my-agent && cd my-agent
 npm init -y
-npm install https://github.com/Olorinm/agent-kit/releases/download/v0.11.0-alpha.23/olorinm-agent-host-0.11.0-alpha.23.tgz
+npm install https://github.com/Olorinm/agent-kit/releases/download/v0.11.0-alpha.24/olorinm-agent-host-0.11.0-alpha.24.tgz
 ```
 
 Agent Host is released together with the other Agent Kit packages on [GitHub Releases](https://github.com/Olorinm/agent-kit/releases). The package is not on the npm registry yet. Native binaries other than Claude's SDK engine are separate prerequisites. The release has the same contents tested by the independent archive consumer.
@@ -43,7 +43,7 @@ A handshake can discover capabilities without proving model access. Pi has no se
 | Kernel | Initial profile | Prerequisite |
 | --- | --- | --- |
 | Claude | `init --kernel claude` | SDK engine is bundled; existing native login or provider environment. `--command` can select your existing engine wrapper. |
-| Pi | `init --kernel pi --model provider/model` | Pi provider credentials in its native environment; the durable engine is included. |
+| Pi | `init --kernel pi` | Loads the coding-agent SDK with Pi’s settings, model registry and credentials. |
 | OpenCode | `init --kernel opencode --model provider/model` | OpenCode 2 `opencode` executable from `@opencode/cli`, native V2 provider configuration and state. Existing V1 uses the explicit compatibility path. |
 | Kimi | `init --kernel kimi` | Existing `kimi` executable and native login. |
 | Antigravity | `init --kernel agy` | Existing `agy` executable (Antigravity CLI) signed in with `agy acp --login` or its own `/login`. |

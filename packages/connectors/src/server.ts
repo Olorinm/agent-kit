@@ -114,7 +114,8 @@ async function mcp(options: HttpOptions, caller: Caller, request: IncomingMessag
   const server = new Server({ name: "agent-connectors", version: options.version ?? "0.1.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) => {
     await options.service.prepare(caller, extra.signal);
-    return { tools: options.service.tools(caller).map((tool) => ({
+    return { _meta: { "io.github.olorinm/assigned-connections": options.service.assignedConnections(caller) },
+      tools: options.service.tools(caller).map((tool) => ({
       name: tool.name, description: tool.description, inputSchema: tool.inputSchema as { type: "object" },
       annotations: tool.risk === "read" ? { readOnlyHint: true } : { readOnlyHint: false, destructiveHint: true },
     })) };

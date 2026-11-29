@@ -130,6 +130,17 @@ export async function startAgentHostServer(options: HostServerOptions) {
   let closing = false;
   let persistenceFailed = false;
   let closed: Promise<void> | undefined;
+  for (const runtime of runtimes.values()) runtime.setSessionNotificationHandler?.((threadId, method, params) => {
+    if (closing || persistenceFailed) return;
+    try {
+      const sessionId = store.nativeEventSession(runtime.id, threadId, runtime.configurationKey);
+      if (!sessionId) return;
+      const update = params.update as { sessionUpdate?: string } | undefined;
+      const menu = update?.sessionUpdate === "config_option_update" || update?.sessionUpdate === "available_commands_update";
+      if (menu || ![...active.values()].some(task => task.runtime.id === runtime.id && task.sessionId === sessionId))
+        store.appendNativeEvent(runtime.id, sessionId, threadId, method, params);
+    } catch { persistenceFailed = true; }
+  });
   const getRuntime = (id: string) => {
     const runtime = runtimes.get(id);
     if (!runtime) throw new HostError(404, "runtime_not_found");
@@ -288,7 +299,10 @@ export async function startAgentHostServer(options: HostServerOptions) {
       })) {
         if (event.runId !== record.id)
           throw new Error("runtime_event_run_mismatch");
-        if (event.type === "session.bound" && typeof event.threadId === "string") task.nativeSessionId = event.threadId;
+        if (event.type === "session.bound" && typeof event.threadId === "string") {
+          task.nativeSessionId = event.threadId;
+          if (runtime.setSessionNotificationHandler) store.bindNativeEvents(runtime.id, task.sessionId, event.threadId);
+        }
         trackCommand(task.commands, event as unknown as { type: string });
         if (event.type === "turn.finished") {
           outcome = event.outcome;
@@ -380,6 +394,8 @@ export async function startAgentHostServer(options: HostServerOptions) {
     };
     if (previous) {
       const { id: _id, createdAt: _createdAt, ...existing } = previous;
+      if (runtime.mutableInstructions)
+        existing.instructions = definition.instructions;
       if (!isDeepStrictEqual(existing, definition))
         throw new HostError(409, "session_configuration_conflict");
     }
@@ -393,7 +409,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
       outputAvailable: false,
       sequence: 0,
     };
-    store.createRun(record, previous ?? { ...definition, id: input.sessionId, createdAt: record.createdAt },
+    store.createRun(record, { ...definition, id: input.sessionId, createdAt: previous?.createdAt ?? record.createdAt },
       input.requestKey ? { key: input.requestKey, hash: submissionHash } : undefined);
     const controller = new AbortController();
     const broker = new CallBroker(
@@ -526,7 +542,10 @@ export async function startAgentHostServer(options: HostServerOptions) {
       return answer(200, { result: (await native.request(input.method, input.params)) ?? null });
     }
     if (path[1] === "runtimes" && path[2] && path[3]?.startsWith("native-")) {
-      const native = getRuntime(path[2]).native;
+      const runtime = visible(path[2]);
+      if (method === "GET" && path.length === 4 && path[3] === "native-events" && runtime.setSessionNotificationHandler)
+        return answer(200, store.nativeEvents(runtime.id, Number(url.searchParams.get("after") ?? 0), Number(url.searchParams.get("limit") ?? 200), url.searchParams.get("epoch") ?? undefined));
+      const native = runtime.native;
       if (!native) throw new HostError(403, "native_access_not_enabled");
       if (!native.attached) await native.ready();
       if (method === "GET" && path.length === 4 && path[3] === "native-events")
@@ -570,7 +589,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
       const input = z
         .object({
           runtimeId: idSchema,
-          action: z.enum(["list", "bindings", "read", "history", "items", "fork", "delete", "rename", "archive", "unarchive", "adopt"]),
+          action: z.enum(["list", "bindings", "read", "history", "items", "fork", "delete", "rename", "archive", "unarchive", "adopt", "commands", "background-events"]),
           sessionId: idSchema.optional(),
           targetSessionId: idSchema.optional(),
           nativeSessionId: z.string().min(1).max(1000).optional(),
@@ -623,6 +642,14 @@ export async function startAgentHostServer(options: HostServerOptions) {
         throw new HostError(409, "native_session_deleted");
       if (session.configurationKey !== runtime.configurationKey)
         throw new HostError(409, "session_configuration_conflict");
+      if (input.action === "background-events") {
+        if (!runtime.setSessionNotificationHandler) throw new HostError(409, "native_session_events_unavailable");
+        return answer(200, store.nativeEvents(runtime.id, Number(input.cursor ?? 0), input.limit ?? 200, undefined, input.sessionId));
+      }
+      if (input.action === "commands") {
+        if (!runtime.commands) throw new HostError(409, "native_commands_unavailable");
+        return answer(200, { commands: await runtime.commands(input.sessionId) });
+      }
       if (manager.supportsConcurrentReads) {
         if (input.action === "read") return answer(200, await manager.read(input.sessionId, query));
         if (input.action === "history") return answer(200, await manager.history(input.sessionId, query));

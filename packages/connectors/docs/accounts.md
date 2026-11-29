@@ -3,6 +3,8 @@
 This service exposes approved business tools through `/mcp`. OAuth and account management run on the
 connector host. The Agent receives only a short-lived caller token, never a provider token or application secret.
 
+The MCP tool directory includes the caller’s assigned connections in `_meta["io.github.olorinm/assigned-connections"]`. Each entry contains its ID, kind and optional usage. Feishu reports `owner_private`. Set `"usage": "owner_private"` on another personal connection in the connector service configuration to apply the same restriction.
+
 | Kind | Implementation | Setup needed once by the product operator |
 | --- | --- | --- |
 | `github` | [Official remote MCP](https://github.com/github/github-mcp-server), `https://api.githubcopilot.com/mcp/` | GitHub OAuth App, or compatible GitHub App user authorization credentials |

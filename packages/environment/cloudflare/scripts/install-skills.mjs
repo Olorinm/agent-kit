@@ -10,7 +10,6 @@ const roots = [".agents/skills", ".claude/skills", ".gemini/config/skills", ".he
 const versionFile = ".agent-environment-version", treeFile = ".agent-environment-tree";
 const exists = file => fs.lstatSync(file, { throwIfNoEntry: false });
 const safeName = name => /^[a-z0-9][a-z0-9-]*$/.test(name);
-const oldTrees = JSON.parse(fs.readFileSync(path.join(bundle, "previous-trees.json"), "utf8"));
 const official = new Set(fs.readdirSync(sources).filter(safeName));
 function directory(parent, parts) {
   for (const part of parts) {
@@ -68,18 +67,10 @@ for (const source of selecting || restoring ? [...official].filter(name => !grou
   if (!safeName(name) || !exists(source)?.isDirectory() || !exists(path.join(source, "SKILL.md"))?.isFile()) throw new Error("invalid skill source: " + source);
   wanted.set(name, source);
 }
-function previousSignature(dir, name, source) {
-  const version = readMarker(dir, versionFile);
-  if (!version) return;
-  const metadata = readMarker(dir, treeFile);
-  if (metadata) {
-    const match = /^(official|extra) ([a-f0-9]{64})$/.exec(metadata);
-    return match && (source || match[1] === "official") ? match[2] : undefined;
-  }
-  // Upgrade from the original version-only marker, including skills removed from a newer upstream release.
-  if (oldTrees.versions.includes(version)) return oldTrees.skills[name];
-  if (source && name === "mau-sandbox" && exists(path.join(dir, "SKILL.md"))?.isFile() &&
-      fs.readdirSync(dir).length === 2 && hash(fs.readFileSync(path.join(dir, "SKILL.md"))) === version) return signature(dir);
+function previousSignature(dir, source) {
+  if (!readMarker(dir, versionFile)) return;
+  const match = /^(official|extra) ([a-f0-9]{64})$/.exec(readMarker(dir, treeFile) ?? "");
+  return match && (source || match[1] === "official") ? match[2] : undefined;
 }
 
 for (const [index, root] of roots.entries()) {
@@ -103,8 +94,8 @@ for (const [index, root] of roots.entries()) {
   for (const name of names) {
     const source = wanted.get(name), target = path.join(dest, name), present = exists(target);
     if (present && (!present.isDirectory() || (source && readMarker(target, versionFile) === release))) continue;
-    if (!source && !official.has(name) && !Object.hasOwn(oldTrees.skills, name) && readMarker(target, treeFile)?.split(" ")[0] !== "official") continue;
-    const priorHash = present && previousSignature(target, name, source);
+    if (!source && !official.has(name) && readMarker(target, treeFile)?.split(" ")[0] !== "official") continue;
+    const priorHash = present && previousSignature(target, source);
     if (present && (!priorHash || priorHash !== signature(target))) continue;
     fs.mkdirSync(journal, { mode: 0o700 });
     fs.writeFileSync(path.join(journal, "name"), name);

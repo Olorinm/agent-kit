@@ -153,7 +153,7 @@ export async function compactKimi(options: {
       },
       { timeoutMs: options.timeoutMs ?? 120_000, signal },
     );
-    // Kimi Code 0.41 ACP acknowledges /compact before its background task finishes:
+    // Kimi Code ACP acknowledges /compact before its background task finishes:
     // https://github.com/MoonshotAI/kimi-code/blob/main/packages/acp-server/src/builtin-commands.ts
     // Keep listening for the native completion receipt; an acknowledgement is not success.
     if (

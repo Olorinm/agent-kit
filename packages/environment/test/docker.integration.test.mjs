@@ -27,7 +27,7 @@ test("a real Docker daemon runs the whole environment lifecycle", { skip, timeou
       catch (error) { if (i === 40) throw error; await sleep(250); }
     }
   };
-  ({ id } = await provider.create({ template: "node24", timeoutSeconds: 600, onTimeout: "pause", env: { GREETING: "hello there" }, metadata: { owner: "integration" }, modelServices: ["openai"] }));
+  ({ id } = await provider.create({ template: "node24", timeoutSeconds: 600, onTimeout: "pause", env: { GREETING: "hello there" }, metadata: { owner: "integration" } }));
   assert.deepEqual(await provider.info(id), { provider: provider.id, id, state: "running", template: "node24", metadata: { owner: "integration" } });
   assert.deepEqual((await provider.list({ owner: "integration" })).map(x => x.id), [id]);
   assert.deepEqual(await provider.list({ owner: "someone else" }), []);

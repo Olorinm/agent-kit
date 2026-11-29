@@ -251,9 +251,6 @@ export class WorkSessions {
     const contextId = AgentLedger.open(this.store).contextFor(sessionId);
     // Existing owner chats retain their native catalog, but this work has no channel reply route.
     // The execution handler denies channel tools without a separately admitted channel message.
-    const priorBinding = this.store.get<ExecutionSession>("execution_sessions", contextId);
-    if (priorBinding && priorBinding.channelTools === undefined && this.ownerInput(sessionId))
-      this.store.set("execution_sessions", contextId, { ...priorBinding, channelTools: priorBinding.tools !== false });
     if (contextId !== sessionId && !this.store.get<ExecutionSession>("execution_sessions", contextId) && this.ownerInput(sessionId))
       this.store.set("execution_sessions", contextId, { sessionId: this.hostSession(contextId), runtimeId: this.runtimeId, channelTools: true } satisfies ExecutionSession);
     const binding = this.reserve(contextId);

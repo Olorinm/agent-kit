@@ -1,4 +1,6 @@
 import type { JsonObject, JsonValue } from "./types.js";
+/** A notification with an explicit native session identity. */
+export type SessionNotificationHandler = (threadId: string, method: string, params: JsonObject) => void;
 export interface ProductToolResult {
   success: boolean;
   contentItems: Array<
@@ -11,6 +13,8 @@ export interface SessionBinding {
   fingerprint: string;
   /** Original Host identity used by session-derived configuration fingerprints. Preserve on native forks. */
   configurationSessionId?: string;
+  /** Last duty accepted by a native ACP session. */
+  instructionsHash?: string;
 }
 /** One writer per product session. A store failure prevents starting the turn. */
 export interface BindingStore {
@@ -48,6 +52,7 @@ export interface ProductTool {
   name: string;
   description: string;
   inputSchema: JsonValue;
+  annotations?: import("@modelcontextprotocol/sdk/types.js").ToolAnnotations;
   deferLoading?: boolean;
   /** Optional native tool namespace; currently used by the Codex adapter. */
   namespace?: string;
@@ -76,6 +81,7 @@ export type AgentEvent =
       threadId: string;
       resumed: boolean;
       configuration?: JsonObject[];
+      commands?: JsonObject[];
     }
   | {
       type: "native.notification";

@@ -10,7 +10,7 @@ import {
 } from "../dist/service/index.js";
 import { AgentHostClient } from "../dist/service/client.js";
 
-test("new clients keep protocol-v1 servers usable without inventing their undeclared capabilities", async () => {
+test("the service client rejects runtimes without a capability report", async () => {
   const runtime = {
     id: "old",
     kernel: "codex",
@@ -25,20 +25,8 @@ test("new clients keep protocol-v1 servers usable without inventing their undecl
         String(url).endsWith("/inspect") ? runtime : { runtimes: [runtime] },
       ),
   });
-  const listed = (await client.runtimes())[0];
-  assert.equal(
-    listed.capabilities.features["controls.steer"].status,
-    "supported",
-  );
-  assert.equal(
-    listed.capabilities.features["sessions.resume"].status,
-    "unknown",
-  );
-  assert.equal(listed.capabilities.features["input.images"].status, "unknown");
-  assert.deepEqual(
-    (await client.inspect("old")).capabilities,
-    listed.capabilities,
-  );
+  await assert.rejects(client.runtimes(), /invalid_host_response/);
+  await assert.rejects(client.inspect("old"), /invalid_host_response/);
 });
 
 test("DSH distinguishes native resume from history replay and unavailable session operations", () => {

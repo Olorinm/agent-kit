@@ -71,7 +71,7 @@ test("binary file transfer and metadata filtering retain exact values", async ()
     assert.equal((await p.list({ owner: "two" })).length, 0);
   });
 });
-test("model services reach the gateway only when the caller selects them", async () => {
+test("create and resume forward model account bindings", async () => {
   const sent = [];
   await withServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
@@ -80,44 +80,24 @@ test("model services reach the gateway only when the caller selects them", async
   }, async p => {
     const manager = new EnvironmentManager([p]), ref = { provider: "cf", id };
     assert.deepEqual(await p.create({ template: "node24", timeoutSeconds: 600 }), ref);
-    await p.create({ template: "node24", timeoutSeconds: 600, modelServices: undefined });
-    await p.create({ template: "node24", timeoutSeconds: 600, modelServices: ["openai", "anthropic"] });
-    await manager.create("cf", { template: "node24", modelServices: [] });
     assert.equal((await p.resume(id)).state, "running");
     await p.resume(id, 900);
     await p.resume(id, 900, {});
-    await p.resume(id, 900, { modelServices: ["anthropic"] });
-    await p.resume(id, undefined, { modelServices: [] });
     await manager.resume(ref);
-    await manager.resume(ref, 900, { modelServices: ["openai", "anthropic"] });
     await p.create({ template: "node24", modelAccounts: { openai: ["account-1"] } });
     await manager.resume(ref, 900, { modelAccounts: { openai: ["account-1"] } });
     await p.resume(id, 900, { modelAccounts: {} });
     const create = body => ["POST", "/v1/environments", body], resume = body => ["POST", `/v1/environments/${id}/resume`, body];
     assert.deepEqual(sent, [
       create('{"template":"node24","timeoutSeconds":600}'),
-      create('{"template":"node24","timeoutSeconds":600}'),
-      create('{"template":"node24","timeoutSeconds":600,"modelServices":["openai","anthropic"]}'),
-      create('{"template":"node24","modelServices":[]}'),
       resume('{"timeoutSeconds":600}'),
       resume('{"timeoutSeconds":900}'),
       resume('{"timeoutSeconds":900}'),
-      resume('{"timeoutSeconds":900,"modelServices":["anthropic"]}'),
-      resume('{"timeoutSeconds":600,"modelServices":[]}'),
       resume('{"timeoutSeconds":600}'),
-      resume('{"timeoutSeconds":900,"modelServices":["openai","anthropic"]}'),
       create('{"template":"node24","modelAccounts":{"openai":["account-1"]}}'),
       resume('{"timeoutSeconds":900,"modelAccounts":{"openai":["account-1"]}}'),
       resume('{"timeoutSeconds":900,"modelAccounts":{}}'),
     ]);
-  });
-});
-test("an invalid model service selection surfaces the gateway's error code", async () => {
-  await withServer(async (req, res) => {
-    res.writeHead(400); res.end(JSON.stringify({ error: req.url.endsWith("/resume") ? "invalid_model_services" : "invalid_create" }));
-  }, async p => {
-    await assert.rejects(p.resume(id, 600, { modelServices: ["unknown"] }), { code: "invalid_model_services", outcomeUnknown: false });
-    await assert.rejects(p.create({ template: "node24", modelServices: ["unknown"] }), { code: "invalid_create", outcomeUnknown: false });
   });
 });
 test("rejects nonlocal HTTP, credential URLs and path injection before network I/O", () => {
@@ -167,7 +147,7 @@ test("CloudflareProvider stores a Gemini API key as a google credential and sele
     const info = await p.putModelCredential("gemini-main", input);
     assert.deepEqual(info, { id: "gemini-main", service: "google", mode: "api_key", renewable: false, updatedAt: "2026-11-23T00:00:00.000Z" });
     await p.putModelCredential("gemini-main", input, { ifAbsent: true });
-    const selection = { modelServices: ["openai", "google"], modelCredentials: { openai: "codex-main", google: "gemini-main" } };
+    const selection = { modelCredentials: { openai: "codex-main", google: "gemini-main" } };
     await p.create({ template: "node24", ...selection });
     await p.resume(id, 900, selection);
     assert.deepEqual(sent, [

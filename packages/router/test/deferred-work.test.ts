@@ -10,32 +10,30 @@ const stores: ConnectorStore[] = [];
 afterEach(() => stores.splice(0).forEach(s => s.close()));
 function setup() {
   const store = new ConnectorStore(':memory:', 'defer'); stores.push(store);
-  return new CliWork(store, () => 'allow');
+  return new CliWork(store);
 }
 const request = (id: string, contextId = id) => SendMessageRequest.fromJSON({ message: {
   messageId: id, contextId, role: 'ROLE_USER', parts: [{ text: id }],
 } });
-const source = { sender: 'visitor:alice', room: 'channel:one', approved: true };
+const source = { sender: 'owner', room: 'one', approved: true };
 describe('deferred external work', () => {
-  it('reopens persisted documents and deferred claims, then atomically stores a late attachment reply', async () => {
+  it('reopens persisted documents and deferred claims, then completes the original claim', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'router-upgrade-'));
     let store = new ConnectorStore(join(dir, 'work.sqlite'), 'defer');
     try {
-      let work = new CliWork(store, () => 'allow');
+      let work = new CliWork(store);
       await work.send(request('persisted'), { ...source, documents: [{ name: 'body.txt', text: 'full input' }] });
       const claim = work.claim('instance')!;
       work.update(claim.claimId!, 'defer', 'Waiting', undefined, 'instance');
       store.close(); store = new ConnectorStore(join(dir, 'work.sqlite'), 'defer');
-      work = new CliWork(store, () => 'allow');
+      work = new CliWork(store);
       expect(work.inspect(claim.id)).toMatchObject({ deferred: true, documents: [{ name: 'body.txt', text: 'full input' }] });
       expect(work.claim('instance')).toBeNull();
-      const files = [{ filename: 'result.txt', contentType: 'text/plain', content: Buffer.from('result').toString('base64') }];
-      work.update(claim.claimId!, 'reply', 'Done', undefined, 'instance', files);
+      work.update(claim.claimId!, 'reply', 'Done', undefined, 'instance');
       store.close(); store = new ConnectorStore(join(dir, 'work.sqlite'), 'defer');
-      work = new CliWork(store, () => 'allow');
-      expect(work.outputAttachments(claim.id)).toEqual(files);
-      expect(work.update(claim.claimId!, 'reply', 'Done', undefined, 'instance', files).status).toBe('completed');
-      expect(() => work.update(claim.claimId!, 'reply', 'Done', undefined, 'other', files)).toThrow('claim_belongs_to_another_instance');
+      work = new CliWork(store);
+      expect(work.update(claim.claimId!, 'reply', 'Done', undefined, 'instance').status).toBe('completed');
+      expect(() => work.update(claim.claimId!, 'reply', 'Done', undefined, 'other')).toThrow('claim_belongs_to_another_instance');
     } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
   });
   it('lets one instance defer ten independent tasks and finish each through its original claim', async () => {

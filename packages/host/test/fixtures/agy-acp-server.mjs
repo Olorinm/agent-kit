@@ -116,6 +116,7 @@ async function handle({ id, method, params, result }) {
       configOptions: options(state),
     });
   }
+  if (method === "session/close") return reply(id, {});
   if (method === "session/list")
     return reply(id, {
       sessions: [...sessions.keys()].map((sessionId) => ({ sessionId })),

@@ -82,7 +82,8 @@ test("the stable instructions reach an ACP session once; per-turn context preced
     const prompts = (await calls(log, "session/prompt")).map((entry) =>
       entry.params.prompt.map((item) => item.text ?? "").join("\n"));
     assert.equal(prompts.length, 2);
-    assert.match(prompts[0], /You advise the lead\./);
+    assert.doesNotMatch(prompts[0], /You advise the lead\./);
+    assert.equal((await calls(log, "session/new"))[0].params._meta.antigravity.systemPrompt.append, "You advise the lead.");
     assert.doesNotMatch(prompts[1], /You advise the lead\./);
     assert.match(prompts[1], /roster: two/);
   } finally { await cleanup(root, runtime); }
@@ -124,7 +125,7 @@ test("agy is a Host kernel with ACP profile fields and caller-selectable model, 
   }
 });
 
-test("agy capabilities declare negotiated ACP paths, native approvals, and no steering or compaction", () => {
+test("agy capabilities declare negotiated ACP paths, native approvals, and negotiated steering and no compaction", () => {
   for (const mode of ["embedded", "http"]) {
     const f = getKernelCapabilities("agy", mode).features;
     assert.equal(f["interactions.approval"].status, "supported");
@@ -139,7 +140,7 @@ test("agy capabilities declare negotiated ACP paths, native approvals, and no st
       "sessions.delete",
     ])
       assert.equal(f[name].reason, "native_negotiation_required", name);
-    assert.equal(f["controls.steer"].reason, "native_not_supported");
+    assert.equal(f["controls.steer"].reason, "native_negotiation_required");
     assert.deepEqual(
       [f["controls.compact"].status, f["controls.compact"].reason],
       ["unsupported", "host_not_integrated"],
@@ -168,7 +169,7 @@ test("the agy adapter starts `agy acp` by default and has no compaction path", {
   });
   try {
     const client = await agent.connect();
-    assert.deepEqual((await calls(log, "initialize"))[0].argv, ["acp"]);
+    assert.deepEqual((await calls(log, "initialize"))[0].argv, ["acp", "--process-per-session"]);
     assert.equal(
       agent.getInitialization(client).agentInfo.name,
       "Antigravity ACP Server",
@@ -227,14 +228,12 @@ test("an agy runtime sets model, thinking level and mode through native config o
   );
   // A caller's allowed selection: the CLI's model ID that carries its thinking level is accepted as it is.
   const second = await turn(runtime, "again", {
-    settings: { model: "gemini-4-neon-xhigh" },
+    settings: { model: "gemini-4-neon" },
   });
   assert.equal(second.bound.resumed, true);
   assert.equal(second.text, "model=gemini-4-neon effort=low mode=auto");
   // A thinking level the selected model does not offer is the native refusal, not a silent fallback.
-  const refused = await turn(runtime, "third", { settings: { effort: "xhigh" } });
-  assert.equal(refused.outcome.status, "failed");
-  assert.match(refused.outcome.error, /Thinking level "xhigh" is not offered/);
+  await assert.rejects(turn(runtime, "third", { settings: { effort: "xhigh" } }), /setting_not_allowed:effort/);
   assert.throws(
     () => runtime.validateSettings({ model: "claude-opus-5-5" }),
     /setting_not_allowed:model/,
@@ -365,9 +364,9 @@ test("agy discovery reports what the native server negotiated, and compaction is
     "sessions.fork",
     "sessions.delete",
     "controls.compact",
-    "controls.steer",
   ])
     assert.equal(status(name), "unsupported", name);
+  assert.equal(status("controls.steer"), "supported");
   assert.equal(native.initialization.agentInfo.version, "1.5.15");
   assert.deepEqual(native._meta, {
     antigravity: { tier: true, systemPrompt: { append: true } },
@@ -377,4 +376,21 @@ test("agy discovery reports what the native server negotiated, and compaction is
     turn(runtime, "", { mode: "compact" }),
     /compaction_unsupported/,
   );
+});
+
+
+test("a steer is directed to the active Antigravity conversation while it awaits approval", async t => {
+  const root = await workspace(), log = join(root, "steer.log");
+  const runtime = configured(root, {}, log);
+  t.after(() => cleanup(root, runtime));
+  await assert.rejects(runtime.steer("product", "earlier"), /no_active_turn/);
+  const turnResult = await turn(runtime, "command", { answer: async () => {
+    await runtime.steer("product", "Follow up");
+    return { outcome: { outcome: "selected", optionId: "deny" } };
+  } });
+  assert.equal(turnResult.outcome.status, "completed");
+  const [first, second] = await calls(log, "session/prompt");
+  assert.equal(second.params.sessionId, first.params.sessionId);
+  assert.deepEqual(second.params.prompt, [{ type: "text", text: "Follow up" }]);
+  await assert.rejects(runtime.steer("product", "later"), /no_active_turn/);
 });

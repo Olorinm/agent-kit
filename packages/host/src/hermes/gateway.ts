@@ -13,7 +13,7 @@ export interface HermesGatewayAgentOptions extends Omit<
 }
 
 /**
- * Hermes 0.22's official ACP viewer of its canonical Gateway authority.
+ * Hermes's official ACP viewer of its canonical Gateway authority.
  * Hermes owns daemon discovery, authentication, durable admissions and shared approvals.
  * Closing this client detaches the viewer; it does not shut down the shared Gateway.
  * Configuration and lifecycle operations remain negotiated through native ACP.
@@ -28,7 +28,7 @@ export class HermesGatewayAgent extends AcpAgent {
   }
 }
 
-/** Describes the canonical ACP surface separately from the legacy TUI RPC surface. */
+/** Describes the canonical ACP surface separately from the TUI stdio RPC surface. */
 export function getHermesGatewayCapabilities(
   mode: IntegrationMode = "embedded",
 ): AgentCapabilities {

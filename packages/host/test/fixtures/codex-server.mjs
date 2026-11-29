@@ -45,6 +45,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
       });
     const threadId = `thread-${++id}`;
     threads.add(threadId);
+    if (p.model) threadModels.set(threadId, p.model);
     if (p.cwd) cwds.set(threadId, p.cwd);
     if (process.env.AGENT_HOST_FIXTURE_DELAY === "1" && id === 2)
       return setTimeout(() => reply(m.id, { thread: { id: threadId } }), 400);
@@ -89,7 +90,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   }
   if (m.method === "model/list")
     return reply(m.id, m.params.cursor === "next"
-      ? { data: [{ id: "cursor-model", model: "native/second" }, { id: "fixture" }, { id: "hidden", hidden: true }], nextCursor: null }
+      ? { data: [{ id: "cursor-model", model: "native/second", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }] }, { id: "fixture" }, { id: "hidden", hidden: true }], nextCursor: null }
       : { data: [{ id: "fixture" }], nextCursor: "next" });
   if (m.method === "thread/resume") {
     if (p.threadId === "missing")

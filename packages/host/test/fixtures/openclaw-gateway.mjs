@@ -77,6 +77,11 @@ export async function startOpenClawFixture({
             canonicalize && !p.key.startsWith("agent:")
               ? "agent:main:" + p.key
               : p.key;
+          if (p.fastMode !== undefined) {
+            const entry = { ...sessions.get(p.key), fastMode: p.fastMode };
+            sessions.set(p.key, entry);
+            return respond(true, { ok: true, key: p.key, entry });
+          }
           sessions.set(p.key, { model: p.model });
           const slash = p.model.indexOf("/");
           return respond(true, {
@@ -88,7 +93,7 @@ export async function startOpenClawFixture({
           });
         }
         if (frame.method === "models.list")
-          return respond(true, { models: [{ provider: "custom", id: "model", name: "My Model" }] });
+          return respond(true, { models: [{ provider: "custom", id: "model", name: "My Model", thinkingLevels: [{ id: "off", label: "Off" }, { id: "high", label: "High" }], thinkingDefault: "high" }] });
         if (frame.method === "sessions.list")
           return respond(true, {
             sessions: [...sessions].map(([key]) => ({ key })),
@@ -102,16 +107,11 @@ export async function startOpenClawFixture({
           return respond(true, { ok: true, deleted: sessions.delete(p.key) });
         if (frame.method === "sessions.compact")
           return respond(true, { compacted: true });
-        if (
-          frame.method === "sessions.steer" ||
-          (frame.method === "chat.send" && p.queueMode === "interrupt")
-        ) {
-          const key = p.sessionKey ?? p.key;
-          for (const run of runs.values())
-            if (run.sessionKey === key && run.status === "running")
-              run.status = "aborted";
-          const runId = `steered-${p.idempotencyKey}`;
-          runs.set(runId, { status: "running", sessionKey: key });
+        if (frame.method === "chat.send" && p.queueMode === "steer") {
+          const key = p.sessionKey;
+          const active = [...runs].find(([, run]) => run.sessionKey === key && run.status === "running");
+          if (!active) return respond(false, { message: "no_active_run" });
+          const [runId, run] = active;
           send({
             type: "event",
             event: "chat",
@@ -126,8 +126,8 @@ export async function startOpenClawFixture({
             },
           });
           setTimeout(() => {
-            respond(true, { runId, interruptedActiveRun: true });
-            runs.get(runId).status = "ok";
+            respond(true, { runId: p.idempotencyKey });
+            run.status = "ok";
           }, 30);
           return;
         }

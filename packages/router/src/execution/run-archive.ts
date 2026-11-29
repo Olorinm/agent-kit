@@ -7,12 +7,10 @@ export interface RunArchive {
   run: HostRun;
   calls: HostCall[];
   events: Array<{ sequence: number; event: Record<string, unknown> }>;
-  /** Archives before historyTruncated/contentTruncated: either cause, indistinguishable. */
-  truncated: boolean;
   /** Events were lost (Host durable loss, byte budget or page budget). */
-  historyTruncated?: boolean;
+  historyTruncated: boolean;
   /** Some long values were shortened; every event is still present. */
-  contentTruncated?: boolean;
+  contentTruncated: boolean;
   bytes: number;
   archivedAt: string;
 }
@@ -107,21 +105,14 @@ export async function archiveRun(store: DurableStore, host: HostPort, claimId: s
   const compact = compactRunEvents(events), clipped = { value: false };
   const kept = calls.map((call) => clamp(call, clipped) as HostCall);
   const lost = historyTruncated || !complete || compact.historyTruncated, shortened = compact.contentTruncated || clipped.value;
-  const archive: RunArchive = { runId, run, calls: kept, events: compact.events, truncated: lost || shortened,
+  const archive: RunArchive = { runId, run, calls: kept, events: compact.events,
     historyTruncated: lost, contentTruncated: shortened, bytes: compact.bytes, archivedAt: new Date().toISOString() };
   store.set(collection, claimId, archive);
   return archive;
 }
 
-/** Older archives only recorded `truncated`; a clipped value marks the content cause. */
-function archiveLimits(archive: RunArchive) {
-  if (archive.historyTruncated !== undefined) return { historyTruncated: archive.historyTruncated, contentTruncated: archive.contentTruncated ?? false };
-  const contentTruncated = archive.truncated && JSON.stringify(archive.events).includes(clippedMarker);
-  return { historyTruncated: archive.truncated && !contentTruncated, contentTruncated };
-}
-
 export function archivedEvents(archive: RunArchive, after: number, limit: number) {
   const events = archive.events.filter((item) => item.sequence > after).slice(0, limit);
   const cursor = events.at(-1)?.sequence ?? after;
-  return { events, cursor, hasMore: cursor < archive.events.length, liveGap: false, ...archiveLimits(archive) };
+  return { events, cursor, hasMore: cursor < archive.events.length, liveGap: false, historyTruncated: archive.historyTruncated, contentTruncated: archive.contentTruncated };
 }

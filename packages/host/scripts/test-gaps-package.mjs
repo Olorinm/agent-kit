@@ -31,7 +31,7 @@ export async function testGapsPackage(consumer) {
       kernel: "codex",
       cwd,
       options: { command: process.execPath, args: [fixture] },
-      allowedSettings: { effort: { values: ["low", "high"] } },
+      limits: { effort: ["low", "high"] },
     },
     cwd,
   );

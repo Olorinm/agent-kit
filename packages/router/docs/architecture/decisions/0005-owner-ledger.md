@@ -2440,12 +2440,11 @@ routes in `src/ledger/web.ts`. Attachments (16.5) are a separate change. These c
    older than 5 s on each tick. A retry with the key whose planned answer the worker completed returns `accepted`, later ones
    `duplicate`.
 5. **One record.** `LedgerControl.record` (run API `runs/:claimId/calls/:callId/result` and Mau's `calls/:callId/result`, surface
-   `run-api`), `planChat`/`commitChat` (chat text and buttons, surface `channel`) and `answer` (surface `web`) all plan into and
+   `run-api`), `HostWorker.handleInput` (chat text and buttons, surface `channel`) and `answer` (surface `web`) all plan into and
    close the same `ledger_cards` row. With `cards` on, a later answer is `stale`: the run API answers `{ "status": "stale" }`, a chat
    answer gets the notice "这个问题已在其他入口回答。". The worker closes cards whose call left `pending` without a Router answer
    (`answered`, surface `host`), on deadline (`expired`) and at run end (`canceled`; a planned answer is committed instead).
-   **Deviation:** `communication_questions`, `_actions` and `_control_receipts` are still written and read by the chat path (they
-   remain its crash receipts); removing them is left for the release after phase 4.
+   Chat deliveries reference the card event. The card retains the originating input ID, button choices and planned answer key so dispatch can resume after a lost acknowledgement.
 6. **Unknown turns** (6.2.4, with `cards`): a Router-native card (`source: "router"`, callId `router-retry:<turnId>`, run id
    `router:<claimId>`, choices "重新执行" / "不用了") is appended when a turn becomes `unknown`, and sent as a notice with buttons to an
    external origin conversation. Either choice closes the unknown run (`closeUnknown`; 409 `turn_still_running` while the Host run
@@ -2549,11 +2548,10 @@ above or deviate from it:
    true`. Flag off: the routes are 404, `identity` is `false`, owner decisions use the configured `ownerAddresses` only, and
    `/link` from an unknown sender is ignored as `sender_not_allowed` without a reply. Embedders pass
    `{ identity: service.identity }` to `createChannelRuntime`.
-2. **Owner check.** `CommunicationCore.isOwner(connection, message)` = configured `ownerAddresses` (kept for one release, and
-   still seeded as `config` identities at every start) or `resolve(provider, namespace, sender) === personId(agent.owner)`.
+2. **Owner check.** `CommunicationCore.isOwner(connection, message)` = `resolve(provider, namespace, sender) === personId(agent.owner)`
+   for external channels. Configured addresses seed the registry on startup.
    Feishu also resolves `("feishu-union", tenant_key, union_id)` from the raw event, so a person paired through one Mau Feishu
-   app is recognised through another. Resolutions are cached until the next link or revocation; a registry error falls back
-   to the configured addresses and never fails a receipt. `isOwnerInput`/`isOwnerTask` honor a person-resolved owner only in
+   app is recognised through another. Resolutions are cached until the next link or revocation; unresolved senders have no owner privileges during a registry failure. `isOwnerInput`/`isOwnerTask` honor a person-resolved owner only in
    owner-main: earlier peer inputs of a sender that became the owner keep peer rights. Its first owner message gets a new
    owner-main conversation (`thread_id` suffixed `owner-main`), so the peer conversation does not move. Weixin keeps
    namespace `''` as seeded in phase 1 (section 18.1 names the account id).

@@ -117,16 +117,12 @@ export class LedgerControl {
   }
   /** Commit (ADR 16.1 step 7). `closed` is false when another surface closed the card first. */
   commit(card: CardRecord, result: unknown, fields: { by?: string | null; summary?: string | null; surface?: CardSurface } = {}): boolean {
-    const closed = this.tx(() => {
-      const done = this.ledger.cardStatus(card.cardId, this.outcome(card, result), { answeredBy: fields.by ?? card.answeredBy, summary: fields.summary ?? card.summary,
-        ...(fields.surface ? { surface: fields.surface } : {}) });
-      const question = this.deps.store.get<{ closed?: boolean }>("communication_questions", card.callId);
-      if (question && !question.closed) this.deps.store.set("communication_questions", card.callId, { ...question, closed: true });
-      return done;
-    });
+    const closed = this.tx(() => this.ledger.cardStatus(card.cardId, this.outcome(card, result), { answeredBy: fields.by ?? card.answeredBy, summary: fields.summary ?? card.summary,
+      ...(fields.surface ? { surface: fields.surface } : {}) }));
     // An answer given in the web is announced in the external conversation the card was sent to.
     if (closed && (fields.surface ?? card.surface) === "web") {
-      const input = card.route ? requestInput(this.deps.core, card) : this.deps.core.input(card.turnId);
+      const input = card.source === "product" ? requestInput(this.deps.core, card)
+        : typeof card.route === "string" ? this.deps.core.inputById(card.route) : undefined;
       if (input && input.connectionId !== "web" && this.deps.core.capabilitiesOf(input)) {
         try { this.deps.core.notice(input, "已在网页回答。", `web-answer:${card.cardId}`); } catch { /* The card state is already committed. */ }
       }
@@ -234,18 +230,6 @@ export class LedgerControl {
     try { await resolve(); } catch (error) { this.tx(() => this.ledger.unplanAnswer(card.cardId, key)); throw error; }
     this.commit(this.card(card.cardId)!, input.result, { by: input.by, surface: input.surface });
     return "accepted";
-  }
-  /** Chat answers (HostWorker.handleInput): plan before the Host call. `stale` when another surface answered first. */
-  planChat(call: Pick<HostCall, "id" | "runId">, input: { inputId: string; by: string | null; result: unknown; summary?: string }): "planned" | "stale" | "untracked" {
-    const card = this.ledger.cardByCall(call.runId, call.id);
-    if (!card) return "untracked";
-    const planned = this.tx(() => this.ledger.planAnswer(card.cardId, { key: `channel:${input.inputId}`, result: input.result, by: input.by, surface: "channel",
-      ...(input.summary ? { summary: input.summary } : {}) }));
-    return planned === "planned" || planned === "same" ? "planned" : "stale";
-  }
-  commitChat(call: Pick<HostCall, "id" | "runId">, input: { by: string | null; result: unknown; summary?: string }): void {
-    const card = this.ledger.cardByCall(call.runId, call.id);
-    if (card) this.commit(card, input.result, { by: input.by, surface: "channel", ...(input.summary !== undefined ? { summary: input.summary } : {}) });
   }
   /** Worker tick: planned answers whose resolve did not complete (crash or Host failure) are resolved again once more. */
   async reresolve(now = Date.now(), graceMs = this.replanGraceMs): Promise<void> {

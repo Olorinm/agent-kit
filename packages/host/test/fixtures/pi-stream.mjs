@@ -1,3 +1,8 @@
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+export const modelRuntime = await ModelRuntime.create({ modelsPath: null, credentials: {
+  async read(provider) { return provider === "openai" ? { type: "api_key", key: "fixture-only" } : undefined; },
+  async list() { return []; },
+} });
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 export const model = {
   id: "fixture",

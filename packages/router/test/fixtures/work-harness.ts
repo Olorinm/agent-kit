@@ -101,7 +101,7 @@ export interface HarnessOptions {
  */
 export async function harness(options: HarnessOptions = {}) {
   const store = new DurableStore(options.path ?? ":memory:", AGENT);
-  const work = new CliWork(store, () => "allow"), core = new CommunicationCore(AGENT, store, work);
+  const work = new CliWork(store), core = new CommunicationCore(AGENT, store, work);
   core.ownerPersonId = OWNER_PERSON;
   const web = new Surface("web", true), chat = new Surface("chat", false, options.buttons), push = new Push();
   core.register({ id: "web", ownerAddresses: [OWNER_PERSON] }, web);

@@ -1,4 +1,5 @@
 // Adapted from OpenGrove PR #126, src/server/client-tool-calls.ts; see NOTICE.
+import { describeInteraction, answerInteraction } from "../interactions.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { InteractionContext, ProductTool } from "../agent.js";
@@ -11,6 +12,8 @@ import {
   type ToolDefinition,
 } from "./protocol.js";
 import type { TaskStore } from "./store.js";
+
+class CallDeadline extends Error {}
 
 export class CallBroker {
   private readonly pending = new Map<
@@ -55,17 +58,23 @@ export class CallBroker {
       },
     }));
   }
-  interaction(
+  async interaction(
     request: { method: string; params?: JsonValue },
     context: InteractionContext,
   ): Promise<JsonValue> {
-    return this.request(
-      "interaction",
-      request.method,
-      request.params ?? null,
-      context,
-      this.interactionTimeoutMs,
-    );
+    try {
+      return await this.request("interaction", request.method, request.params ?? null, context, this.interactionTimeoutMs);
+    } catch (error) {
+      if (!(error instanceof CallDeadline)) throw error;
+      const interaction = describeInteraction(request);
+      if (interaction.kind === "native") throw error;
+      if (interaction.kind === "approval") {
+        const deny = interaction.choices?.find(c => c.allows === false && c.scope !== "always" && c.id !== "cancel");
+        if (deny) return answerInteraction(interaction, { choice: deny.id });
+        if (!request.method.startsWith("session/")) throw error;
+      }
+      return answerInteraction(interaction, { action: "decline" });
+    }
   }
   resolve(id: string, result: JsonValue) {
     const call = this.store.call(id);
@@ -138,7 +147,7 @@ export class CallBroker {
           try {
             this.store.saveCall({
               ...call,
-              status: error.message.includes("deadline")
+              status: error instanceof CallDeadline
                 ? "timed_out"
                 : "cancelled",
             });
@@ -152,7 +161,7 @@ export class CallBroker {
       const abort = () =>
         settle(undefined, new Error("call_outcome_unknown:cancelled"));
       const timer = setTimeout(
-        () => settle(undefined, new Error("call_outcome_unknown:deadline")),
+        () => settle(undefined, new CallDeadline("call_outcome_unknown:deadline")),
         timeoutMs,
       );
       timer.unref();

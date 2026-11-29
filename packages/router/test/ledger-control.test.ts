@@ -99,7 +99,9 @@ describe("reset (ADR 0005 16.3)", () => {
   it("runs /new from a Feishu owner DM against the shared session, replying only there", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ledger-feishu-")); cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(join(dir, "secret"), "feishu-secret");
-    const t = await setup(cleanup, {}, [{ id: "feishu", kind: "feishu", appId: "cli_test", appSecretFile: join(dir, "secret"), ownerAddresses: ["ou_owner"] }]);
+    const credentialsFile = join(dir, "credentials.json");
+    writeFileSync(credentialsFile, JSON.stringify({ version: 1, appId: "cli_test", appSecretFile: "secret", domain: "feishu", ownerOpenId: "ou_owner" }));
+    const t = await setup(cleanup, {}, [{ id: "feishu", kind: "feishu", credentialsFile, ownerAddresses: ["ou_owner"] }]);
     await t.send({ idempotencyKey: ik(), text: "网页消息" });
     await until(t.events, (items) => items.some((event) => event.text === "回答-1"));
     const feishu = (externalId: string, text: string) => t.extension().communication!.receive("feishu", { externalId, sender: "ou_owner", scope: "direct",

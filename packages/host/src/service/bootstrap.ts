@@ -31,10 +31,7 @@ export async function waitForBootstrap(
         manifest.tokenSha256 !== hash(credential)
       )
         throw new Error("bootstrap_bundle_mismatch");
-      const runtimes = manifest.nativeModelRuntimes ?? [];
-      if (!Array.isArray(runtimes) || !runtimes.every((id): id is string => typeof id === "string"))
-        throw new Error("invalid_bootstrap_manifest");
-      return runtimes;
+      return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
