@@ -411,7 +411,7 @@ for (const kernel of [
             args: [],
           },
         };
-      if (["kimi", "opencode", "agy", "dsh"].includes(kernel))
+      if (["kimi", "opencode", "agy", "dsh", "hermes"].includes(kernel))
         return {
           ...base,
           options: {
@@ -426,17 +426,6 @@ for (const kernel of [
           ...base,
           options: { model, modelRuntime, streamFn: piStream([], "edit_document") },
         };
-      if (kernel === "hermes")
-        return {
-          ...base,
-          transport: "stdio",
-          options: {
-            command: process.execPath,
-            args: [resolve("test/fixtures/hermes-gateway.mjs")],
-            // A home of the test's own: without one the service runs Hermes in the real `~/.hermes`.
-            env: { HERMES_HOME: join(root, "hermes-home") },
-          },
-        };
       return { ...base, options: { url: gateway.url, token: gateway.token } };
     };
     const { client, restart } = await fixture(t, {
@@ -450,7 +439,7 @@ for (const kernel of [
       kimi: "tool",
       agy: "tool",
       dsh: "tool",
-      hermes: "CALL_TOOL",
+      hermes: "tool",
       openclaw: "TOOL",
     }[kernel];
     let allows = true,

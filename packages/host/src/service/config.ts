@@ -1,7 +1,6 @@
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { idSchema } from "./protocol.js";
-import type { HermesRunRequest } from "../hermes/session.js";
 import type { OpenClawRunRequest } from "../openclaw/session.js";
 import {
   createNativeRuntime,
@@ -30,7 +29,7 @@ const profileSchema = z
       })
       .strict()
       .optional(),
-    transport: z.enum(["stdio", "acp"]).optional(),
+    transport: z.literal("acp").optional(),
     command: z.string().min(1).optional(),
     args: z.array(z.string()).optional(),
     env: z.record(z.string(), z.string()).optional(),
@@ -51,7 +50,6 @@ const profileSchema = z
     gatewayUrl: z.url().optional(),
     sessionKey: z.string().min(1).optional(),
     gatewayTokenEnv: z.string().optional(),
-    provider: z.string().optional(),
     effort: z.string().optional(),
     fastMode: z
       .union([
@@ -89,18 +87,7 @@ const profileSchema = z
       agy: ["command", "args", "env", "effort", "config", "additionalDirectories"],
       dsh: ["command", "args", "env", "effort", "config", "additionalDirectories"],
       pi: ["thinkingLevel", "toolApproval", "skillsDirectory"],
-      hermes:
-        profile.transport !== "stdio"
-          ? ["command", "args", "env", "transport", "effort", "fastMode", "config"]
-          : [
-              "command",
-              "args",
-              "env",
-              "provider",
-              "effort",
-              "fastMode",
-              "transport",
-            ],
+      hermes: ["command", "args", "env", "transport", "effort", "fastMode", "config"],
       openclaw: ["gatewayUrl", "gatewayTokenEnv", "sessionKey", "fastMode"],
     }[profile.kernel];
     for (const key of Object.keys(profile))
@@ -119,15 +106,6 @@ const profileSchema = z
           code: "custom",
           message: `${key} is not supported by this ${profile.kernel} CLI profile`,
         });
-    if (
-      profile.kernel === "hermes" &&
-      profile.transport === "stdio" &&
-      !profile.command
-    )
-      ctx.addIssue({
-        code: "custom",
-        message: "Hermes requires its gateway command and arguments",
-      });
     if (profile.kernel === "openclaw" && !profile.gatewayUrl)
       ctx.addIssue({ code: "custom", message: "OpenClaw requires gatewayUrl" });
     if (
@@ -234,21 +212,9 @@ export function createConfiguredRuntimes(
         };
         break;
       case "hermes":
-        if (profile.transport !== "stdio") {
-          native = { ...base, kernel: "hermes", transport: "acp", options,
-            reasoningEffort: profile.effort, fastMode: profile.fastMode as HermesRunRequest["fastMode"],
-            runOptions: { config: profile.config } };
-          break;
-        }
-        native = {
-          ...base,
-          kernel: "hermes",
-          transport: "stdio",
-          options: { ...options, command: profile.command! },
-          provider: profile.provider,
-          reasoningEffort: profile.effort,
-          fastMode: profile.fastMode as HermesRunRequest["fastMode"],
-        };
+        native = { ...base, kernel: "hermes", options, reasoningEffort: profile.effort,
+          fastMode: profile.fastMode as Extract<NativeRuntimeConfig, { kernel: "hermes" }>["fastMode"],
+          runOptions: { config: profile.config } };
         break;
       case "openclaw":
         native = {

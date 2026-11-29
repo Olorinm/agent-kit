@@ -142,30 +142,8 @@ test("Pi's levels are what its catalog maps for each model", async (t) => {
   await levels(runtime, "thinkingLevel", { "one/thinker": ["off", "low", "medium", "high", "xhigh"], "one/plain": ["off"] });
 });
 
-test("Hermes TUI preserves the provider and slashes in native model IDs", async (t) => {
-  const runtime = await setup(t, cwd => ({ kernel: "hermes", transport: "stdio", options: { ...command("hermes-gateway"), env: { HERMES_HOME: cwd } } }));
-  await check(runtime, ["custom:test/native/first", "custom:test/second"]);
-  // Hermes takes every word of its own ladder for a model that reasons, and sends the nearest level the provider has.
-  await levels(runtime, "reasoningEffort", {
-    "custom:test/native/first": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
-    "custom:test/second": [],
-  });
-});
-
-test("the Hermes file profile preserves its transport and rejects settings its transport cannot apply", async t => {
-  const cwd = await mkdtemp(join(tmpdir(), "hermes-profile-"));
-  t.after(() => rm(cwd, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }));
-  for (const [transport, unsupported, concurrency] of [["stdio", "config", 1], ["acp", "provider", 16]]) {
-    const profile = { id: transport, kernel: "hermes", transport, cwd, env: { HERMES_HOME: cwd }, ...command(transport === "stdio" ? "hermes-gateway" : "acp-agent") };
-    const open = profile => createConfiguredRuntimes(configSchema.parse({ runtimes: [profile] }), join(cwd, "host.json"))[0];
-    const runtime = open(profile);
-    try {
-      assert.equal(runtime.maxConcurrentRuns, concurrency);
-      assert.throws(() => runtime.validateSettings({ [unsupported]: "x" }), new RegExp("setting_not_supported_by_transport:" + unsupported));
-      assert.throws(() => open({ ...profile, allowedSettings: { [unsupported]: { values: ["x"] } } }), new RegExp("setting_not_supported_by_transport:" + unsupported));
-      if (transport === "stdio") await check(runtime, ["custom:test/native/first", "custom:test/second"]);
-    } finally { await runtime.close(); }
-  }
+test("Hermes rejects the removed TUI transport", () => {
+  assert.throws(() => configSchema.parse({ runtimes: [{ id: "hermes", kernel: "hermes", cwd: ".", transport: "stdio" }] }));
 });
 
 test("OpenClaw uses the gateway model menu", async (t) => {

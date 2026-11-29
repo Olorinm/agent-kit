@@ -18,7 +18,7 @@ describe("the sender of a submitted input", () => {
     expect(await native.sessions.submit(submission)).toEqual(submitted);
     await expect(native.sessions.submit({ ...submission, sender: { ...sender, name: "Someone else" } })).rejects.toThrow("work_event_id_reused");
     await native.round();
-    expect(native.host.starts[0]!.toolOutput).toEqual({ namespace: "mau", name: "work_sessions", retain: false,
+    expect(native.host.starts[0]!.toolOutput).toEqual({ namespace: "mau", name: "partners", retain: false,
       output: "{\"from\":{\"partner\":\"Partner B\"},\"message\":\"Summarize the report.\"}" });
     const [event] = native.ledger.events(submitted.sessionId).filter((item) => item.kind === "message");
     expect(event).toMatchObject({ role: "user", senderType: "agent", senderId: "partner-b", turnId: submitted.taskId,

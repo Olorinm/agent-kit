@@ -13,6 +13,14 @@ const object = (value: unknown): Record<string, any> => value && typeof value ==
 /** Translate chat gestures to the exact native response; keep each kernel's semantics. */
 export function interaction(call: HostCall): InteractionView {
   const p = object(call.input), questions = p.questions ?? p.input?.questions;
+  if (call.name === "claude/refusal_fallback_prompt") return {
+    text: [p.servedNotice?.text, p.guidanceText, `使用 ${p.fallbackModel} 重试？`].filter(s => typeof s === "string").join("\n"),
+    approval: true, answer: byChoice, choices: [
+      { label: "换模型重试", result: { behavior: "completed", result: "retry_fallback" } },
+      { label: "编辑提示", result: { behavior: "completed", result: "edit_prompt" } },
+      { label: "取消", result: { behavior: "cancelled" } },
+    ],
+  };
   let questionText = Array.isArray(questions) ? questions.map((q: any) => [`${q.id ?? q.qid ?? q.question ?? q.header}: ${q.question ?? q.header}`, ...(q.options ?? []).map((o: any, i: number) => `${i + 1}. ${o.label}${o.description ? `：${o.description}` : ""}`)].join("\n")).join("\n\n") :
     p.question ?? p.prompt ?? p.message ?? p.reason ?? p.description ?? p.toolCall?.title ?? p.command ?? p.name ?? call.name;
   const details = [p.command, p.toolCall?.rawInput, p.input, p.permissions, p.changes].filter((value) => value !== undefined);

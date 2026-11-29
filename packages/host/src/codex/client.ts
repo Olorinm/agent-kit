@@ -1,3 +1,4 @@
+import { diagnosticObserver } from "../diagnostic.js";
 import crossSpawn from "cross-spawn";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -78,6 +79,11 @@ export class CodexAppServerClient {
   private readonly serverRequestMethods = new Map<number | string, string>();
   private nextId = 1;
   private closed = false;
+  onDiagnostic(handler: (category: string) => void): () => void {
+    const observe = diagnosticObserver(handler);
+    this.child?.stderr.on("data", observe);
+    return () => { this.child?.stderr.off("data", observe); };
+  }
   private stderrTail = "";
 
   private constructor(

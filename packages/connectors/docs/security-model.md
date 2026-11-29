@@ -138,7 +138,6 @@ integrity. Data-key buffers are cleared after use; JavaScript and SDK internals 
 
 Startup performs an encrypt/decrypt check before listening. KMS failure never switches to a local key.
 If persistence fails after a business write, the operation remains `uncertain` and is not replayed.
-`kms-v2` refuses legacy ciphertext; no automatic migration or fallback is provided.
 `development-file` is explicitly limited to `127.0.0.1` or `::1`.
 
 KMS protects stolen disks, database copies and backups from an attacker without KMS access. It does
@@ -207,8 +206,7 @@ Google uses the official `google-auth-library` and product-specific `@googleapis
 schema, fixed SDK method, and explicit read/write risk. There is no generic URL, HTTP method, request-body passthrough
 or Gmail `userId` argument. Account status verifies the OAuth token; product API availability is checked when used.
 
-PKCE and token exchange use Google's SDK. Credentials have a separate `google-api-v1` binding, so preview-MCP
-credentials cannot be reused silently. Refresh happens under the per-connection queue and persists before business
+PKCE and token exchange use Google's SDK. Credentials use the `google-api-v1` binding. Refresh happens under the per-connection queue and persists before business
 dispatch. Business SDK clients receive only the access token, never a refresh token; automatic transport retries and
 auth-failure replay are disabled. The SDK transport retains multipart, proxy and download-size handling, with a
 request interceptor that restricts HTTPS origins and refuses redirects. Any failure after a write dispatch remains

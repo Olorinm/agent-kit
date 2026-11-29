@@ -99,6 +99,7 @@ export async function compactOpenCodeAcp(options: {
 export async function compactKimi(options: {
   client: StdioJsonRpcClient;
   sessionId: string;
+  reason?: string;
   beforeUsed?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -149,7 +150,7 @@ export async function compactKimi(options: {
       "session/prompt",
       {
         sessionId: nativeSessionId,
-        prompt: [{ type: "text", text: "/compact" }],
+        prompt: [{ type: "text", text: options.reason ? "/compact " + options.reason : "/compact" }],
       },
       { timeoutMs: options.timeoutMs ?? 120_000, signal },
     );

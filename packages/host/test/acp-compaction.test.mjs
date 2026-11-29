@@ -154,7 +154,10 @@ for (const kernel of ["kimi"]) {
         agent.run({ ...request, mode: "compact", input: "custom reason" }),
       ),
     );
-    assert.equal(reason.error, "compaction_reason_unsupported");
+    if (kernel === "kimi") {
+      assert.match(reason.error, /not_confirmed/);
+      assert.ok((await entries(log)).some(row => row.params?.prompt?.[0]?.text === "/compact custom reason"));
+    } else assert.equal(reason.error, "compaction_reason_unsupported");
   });
 
   test(`${kernel} interrupted compaction settles with an unknown native outcome`, async (t) => {

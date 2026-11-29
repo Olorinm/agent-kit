@@ -82,7 +82,7 @@ HTTP equivalents are under `client.nativeSessions(runtimeId)`. `fork(source,targ
 
 - OpenClaw fork requires a native user-message `entryId`, obtainable from transcript metadata (`__openclaw.id` in the tested Gateway). Other adapters default to a full current fork. Codex/Claude/Pi also accept their supported native cut-point IDs.
 - ACP list/fork/delete depend on the actual handshake. OpenCode 2 and Kimi use negotiated ACP operations; history uses a separate native `session/load` reader. Replay never enters the current model turn.
-- Hermes history resolves the durable ID to a live handle, then calls the native history API. Native compression can rotate its durable storage; native history handles the lineage.
+- Hermes reads session history through the canonical ACP gateway when the gateway advertises loading or resumption.
 - Claude uses SDK session helpers, with the same native configuration directory or configured session store. A store without native deletion support fails explicitly.
 - Pi’s coding-agent SDK has no public native session deletion method. A failed/unsupported delete leaves the Host binding intact.
 
@@ -108,7 +108,7 @@ const task = await client.session({
 }).run('Review this change');
 ```
 
-The runtime description returns `allowedSettings`. Unknown keys, unexposed values, commands, environments and permission-policy overrides are rejected before creating a task or saving attachments. These choices are native options, not invented equivalent behavior across models. Native setting validation remains authoritative. Hermes TUI settings use session-scoped mutation receipts; Hermes canonical ACP exposes model selection only.
+The runtime description returns `allowedSettings`. Unknown keys, unexposed values, commands, environments and permission-policy overrides are rejected before creating a task or saving attachments. These choices are native options, not invented equivalent behavior across models. Native setting validation remains authoritative. Hermes canonical ACP exposes model selection only.
 
 Runtime discovery returns the native model menu in `modelCatalog`. Host checks selected model IDs against this catalog on every run. Use `limits.model` and `limits.effort` to narrow the choices available to callers.
 
@@ -125,13 +125,13 @@ With the menu come the reasoning levels the harness states for each model. Disco
 
 `limits: {"model": [...], "effort": [...]}` on a runtime is a person's own narrowing of that menu. A model or level is offered when the harness offers it and the list names it; a list never adds one.
 
-Selectable keys: Codex `model`, `effort`, `serviceTier`, `outputSchema`; Claude `model`, `effort`, `thinking`, `maxTurns`, `maxBudgetUsd`, `outputFormat`; Pi `model`, `thinkingLevel`; ACP `model`, `effort`, `config`; Hermes TUI `model`, `provider`, `reasoningEffort`, `fastMode`; Hermes canonical ACP `model`; OpenClaw `model`, `thinking`, `fastMode`. Model IDs and allowed values are selected by the owner based on the native installation. Host does not guarantee provider access from a model name.
+Selectable keys: Codex `model`, `effort`, `serviceTier`, `outputSchema`; Claude `model`, `effort`, `thinking`, `maxTurns`, `maxBudgetUsd`, `outputFormat`; Pi `model`, `thinkingLevel`; ACP `model`, `effort`, `config`; Hermes canonical ACP `model`; OpenClaw `model`, `thinking`, `fastMode`. Model IDs and allowed values are selected by the owner based on the native installation. Host does not guarantee provider access from a model name.
 
 Trusted programmatic `runOptions` retain Codex thread/turn/beforeTurn; Claude SDK options; Pi extensions, thinking level, model/tool/event hooks; ACP configuration, MCP servers, directories and beforeTurn; and Hermes/OpenClaw beforeTurn. Executable hooks belong to the service owner and are never deserialized from HTTP. Native adapter construction options remain available under `options`.
 
 ## Controls
 
-HTTP `task.steer(text)` is wired for Codex, Claude, Pi, Hermes TUI and OpenClaw. Hermes canonical ACP has no equivalent advertised control. Native scheduling still applies: acceptance does not mean the current tool stops immediately. OpenClaw uses native `chat.send` with `queueMode: "interrupt"`, which interrupts and replaces the native run; Host follows the returned run ID and buffers early events. No Host transcript replay is involved.
+HTTP `task.steer(text)` is wired for Codex, Claude, Pi and OpenClaw. Hermes canonical ACP has no equivalent advertised control. Native scheduling still applies: acceptance does not mean the current tool stops immediately. OpenClaw uses native `chat.send` with `queueMode: "interrupt"`, which interrupts and replaces the native run; Host follows the returned run ID and buffers early events. No Host transcript replay is involved.
 
 `client.session(...).compact()` is wired for every Kernel except Antigravity through their supported transport; Hermes canonical ACP and Antigravity lack a verifiable completion receipt and report unsupported. Native completion is required: Codex correlated events, Claude `compact_boundary`, Pi settled durable task/submission, OpenCode 2 ACP compaction receipt, Kimi completion receipt, Hermes compressed result, OpenClaw compacted result. Pi can explicitly finish with nothing to compact; the `control.result` reports `compacted:false` and the operation completes successfully. Kimi completion remains valid if the summary happens to grow. Missing receipts and uncertain cancellations remain failures with native uncertainty, not false success.
 

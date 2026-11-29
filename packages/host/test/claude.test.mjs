@@ -371,3 +371,29 @@ test(
     assert.ok(received.every(({ signal }) => signal.aborted));
   },
 );
+
+test("Claude returns the selected native fallback decision and cancels an unanswered dialog", async t => {
+  for (const choice of ["retry_fallback", "edit_prompt", "cancelled"]) {
+    const events = await run(agent(t), { input: "fixture fallback", onInteraction: async request => {
+      assert.equal(request.kind, "approval");
+      assert.match(request.title, /alternate/);
+      assert.deepEqual(request.choices.map(item => item.id), ["retry_fallback", "edit_prompt", "cancelled"]);
+      return { choice };
+    } });
+    assert.equal(terminal(events).status, "completed");
+    assert.deepEqual(JSON.parse(events.find(event => event.type === "model.response").text),
+      choice === "cancelled" ? { behavior: "cancelled" } : { behavior: "completed", result: choice });
+  }
+});
+
+test("converts HEIC, BMP and TIFF attachments locally into PNG image blocks", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { convertImage } = await import("../dist/claude/convert-image.js");
+  for (const format of ["heic", "bmp", "tiff"]) {
+    const input = await readFile(new URL("./fixtures/red." + format, import.meta.url));
+    const image = Buffer.from(await convertImage(input.toString("base64"), "image/" + format, new AbortController().signal), "base64");
+    assert.deepEqual([...image.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+    assert.equal(image.readUInt32BE(16), 16);
+    assert.equal(image.readUInt32BE(20), 16);
+  }
+});
