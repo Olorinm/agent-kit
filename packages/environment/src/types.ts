@@ -31,7 +31,7 @@ export interface CreateEnvironment {
   onTimeout?: "kill" | "pause";
   env?: Record<string, string>;
   metadata?: Record<string, string>;
-  /** Model endpoints the environment may reach; the provider's default when omitted. */
+  /** Legacy model service selection. The Cloudflare gateway applies its shared policy to every environment. */
   modelServices?: string[];
   /** Per model service, the accounts the environment's requests must belong to, e.g. `{ openai: ["<account id>"] }`. */
   modelAccounts?: Record<string, string[]>;

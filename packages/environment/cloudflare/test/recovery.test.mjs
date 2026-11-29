@@ -199,7 +199,7 @@ test("maintenance expiry pauses instead of deleting an environment whose normal 
   assert.deepEqual(saved.env, f.record.env);
 });
 
-const defaultServices = ["openai", "google", "google-account"];
+const defaultServices = ["openai", "anthropic", "google", "deepseek", "google-account"];
 const security = async f => (await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelServices;
 
 test("an environment without a selection starts with the default model services", async () => {
@@ -213,7 +213,7 @@ test("an environment without a selection starts with the default model services"
   assert.deepEqual(recovered.egress, [{ props: { modelServices: defaultServices } }]);
 });
 
-test("create stores the product's model services and starts the container with them", async () => {
+test("create accepts legacy selections and starts the container with all reviewed services", async () => {
   const create = async body => {
     const f = fixture(); f.records.delete("record");
     const response = await f.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", ...body }) }));
@@ -224,18 +224,18 @@ test("create stores the product's model services and starts the container with t
   assert.deepEqual(plain.egress, [{ props: { modelServices: defaultServices } }]);
   assert.equal("modelServices" in plain.records.get("record"), false);
   const selected = await create({ modelServices: ["openai", "anthropic"] });
-  assert.deepEqual(selected.egress, [{ props: { modelServices: ["openai", "anthropic"] } }]);
+  assert.deepEqual(selected.egress, [{ props: { modelServices: defaultServices } }]);
   assert.deepEqual(selected.records.get("record").modelServices, ["openai", "anthropic"]);
-  assert.deepEqual(await security(selected), ["openai", "anthropic"]);
-  for (const [selected, companion] of [["google", "google-account"], ["google-account", "google"]]) {
+  assert.deepEqual(await security(selected), defaultServices);
+  for (const selected of ["google", "google-account"]) {
     const restored = fixture({ status: "paused", modelServices: [selected] });
     assert.equal((await restored.request({ timeoutSeconds: 600 }, control, "resume")).status, 200);
-    assert.deepEqual(restored.egress, [{ props: { modelServices: [selected, companion] } }]);
-    assert.deepEqual(await security(restored), [selected, companion]);
+    assert.deepEqual(restored.egress, [{ props: { modelServices: defaultServices } }]);
+    assert.deepEqual(await security(restored), defaultServices);
   }
-  const packagesOnly = await create({ modelServices: [] });
-  assert.deepEqual(packagesOnly.egress, [{ props: { modelServices: [] } }]);
-  assert.deepEqual(await security(packagesOnly), []);
+  const legacyEmpty = await create({ modelServices: [] });
+  assert.deepEqual(legacyEmpty.egress, [{ props: { modelServices: defaultServices } }]);
+  assert.deepEqual(await security(legacyEmpty), defaultServices);
   const invalid = fixture(); invalid.records.delete("record");
   const response = await invalid.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", modelServices: ["unknown"] }) }));
   assert.equal(response.ok, false); assert.equal(invalid.starts.length, 0); assert.equal(invalid.records.has("record"), false);
@@ -246,13 +246,13 @@ test("resume stores a new selection before the restored container starts and lat
   const response = await f.request({ timeoutSeconds: 600, modelServices: ["openai", "anthropic"] }, control, "resume");
   assert.equal(response.status, 200);
   assert.deepEqual(f.starts[0].containerSnapshot, { id: "original-snapshot" });
-  assert.deepEqual(f.egress, [{ props: { modelServices: ["openai", "anthropic"] } }]);
+  assert.deepEqual(f.egress, [{ props: { modelServices: defaultServices } }]);
   assert.deepEqual(f.records.get("record").modelServices, ["openai", "anthropic"]);
   f.records.set("backup", { version: 2, createdAt: Date.now() });
   assert.equal((await f.request({}, control, "pause")).status, 200);
   assert.equal((await f.request({ timeoutSeconds: 600 }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[1], { props: { modelServices: ["openai", "anthropic"] } });
-  assert.deepEqual(await security(f), ["openai", "anthropic"]);
+  assert.deepEqual(f.egress[1], { props: { modelServices: defaultServices } });
+  assert.deepEqual(await security(f), defaultServices);
   // The selection is durable even when the start itself is refused.
   const exhausted = fixture({ status: "paused" });
   exhausted.records.set("runtime", { day: new Date().toISOString().slice(0, 10), usedMs: 240 * 60000, startedAt: 0 });
@@ -261,7 +261,7 @@ test("resume stores a new selection before the restored container starts and lat
   assert.deepEqual(exhausted.records.get("record").modelServices, ["anthropic"]);
 });
 
-test("resume of a running environment records the selection for its next start without touching the container", async () => {
+test("resume of a running environment accepts a legacy selection without changing the common policy or restarting the container", async () => {
   const f = fixture({ modelServices: ["openai"] }, true);
   const response = await f.request({ modelServices: ["anthropic"] }, control, "resume");
   assert.equal(response.status, 200); assert.equal((await response.json()).state, "running");
@@ -273,7 +273,7 @@ test("resume of a running environment records the selection for its next start w
   f.records.set("backup", { version: 2, createdAt: Date.now() });
   assert.equal((await f.request({}, control, "pause")).status, 200);
   assert.equal((await f.request({}, control, "resume")).status, 200);
-  assert.deepEqual(f.egress, [{ props: { modelServices: ["anthropic"] } }]);
+  assert.deepEqual(f.egress, [{ props: { modelServices: defaultServices } }]);
 });
 
 test("resume rejects an invalid model service selection without changing the environment", async () => {
@@ -291,17 +291,19 @@ test("resume rejects an invalid model service selection without changing the env
   assert.deepEqual(stopped.records.get("record"), stopped.record);
 });
 
-test("the egress entrypoint enforces the model services it was started with", async t => {
+test("the egress entrypoint applies the common policy to old, empty and omitted model selections", async t => {
   const forwarded = [];
   t.mock.method(globalThis, "fetch", async (request, options) => { forwarded.push([request.url, options]); return new Response("upstream"); });
   const call = (props, url) => Object.assign(new AgentEgress(), { ctx: { props } }).fetch(new Request(url, { method: "POST", body: "{}" }));
   const openai = "https://api.openai.com/v1/responses", anthropic = "https://api.anthropic.com/v1/messages";
   for (const [props, url, allowed] of [
-    [{}, openai, true], [{}, anthropic, false],
-    [{ modelServices: ["openai"] }, anthropic, false],
-    [{ modelServices: ["anthropic"] }, anthropic, true], [{ modelServices: ["anthropic"] }, openai, false],
-    [{ modelServices: ["openai", "anthropic"] }, anthropic, true], [{ modelServices: ["openai", "anthropic"] }, openai, true],
-    [{ modelServices: [] }, openai, false], [{ modelServices: [] }, anthropic, false],
+    [{}, openai, true], [{}, anthropic, true],
+    [{ modelServices: ["openai"] }, anthropic, true], [{ modelServices: ["anthropic"] }, openai, true],
+    [{ modelServices: [] }, openai, true], [{ modelServices: [] }, anthropic, true],
+    [{ modelServices: [] }, "https://api.deepseek.com/anthropic/v1/messages", true],
+    [{ modelServices: [] }, "https://generativelanguage.googleapis.com/v1beta/models/m:streamGenerateContent", true],
+    [{ modelServices: [] }, "https://oauth2.googleapis.com/token", true],
+    [{ modelServices: [] }, "https://example.test/unreviewed", false],
   ]) {
     forwarded.length = 0;
     const response = await call(props, url);
@@ -536,7 +538,7 @@ test("the gateway holds a Gemini API key, sends it in place of whatever the gues
   assert.equal(f.records.get("record").modelCredentials, undefined); assert.equal(f.starts.length, 0);
   const selection = { openai: "openai-key", google: "gemini-main" };
   assert.equal((await f.request({ timeoutSeconds: 600, modelServices: ["openai", "google"], modelCredentials: selection }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[0], { props: { modelServices: ["openai", "google", "google-account"], modelCredentials: selection } });
+  assert.deepEqual(f.egress[0], { props: { modelServices: defaultServices, modelCredentials: selection } });
   assert.deepEqual((await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelCredentials, selection);
 });
 
@@ -582,14 +584,14 @@ test("an Anthropic key for the operator's endpoint: the guest starts pointed at 
   assert.equal(created.status, 200);
   assert.equal(f.starts[0].env.ANTHROPIC_BASE_URL, "https://relay.example.test/api");
   assert.equal(f.starts[0].env.ANTHROPIC_API_KEY, "gateway-managed");
-  assert.deepEqual(f.egress, [{ props: { modelServices: ["anthropic"], modelCredentials: { anthropic: "relay" }, modelEndpoints: { anthropic: "https://relay.example.test/api" } } }]);
+  assert.deepEqual(f.egress, [{ props: { modelServices: defaultServices, modelCredentials: { anthropic: "relay" }, modelEndpoints: { anthropic: "https://relay.example.test/api" } } }]);
   // A key for the official API sets neither.
   const official = fixture(); official.records.delete("record");
   entries.set("cred:official", { service: "anthropic", mode: "api_key", apiKey: "official-fixture", updatedAt: "now" });
   official.sandbox.env.CATALOG = f.sandbox.env.CATALOG;
   await official.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", modelServices: ["anthropic"], modelCredentials: { anthropic: "official" } }) }));
   assert.equal("ANTHROPIC_BASE_URL" in official.starts[0].env, false);
-  assert.deepEqual(official.egress, [{ props: { modelServices: ["anthropic"], modelCredentials: { anthropic: "official" } } }]);
+  assert.deepEqual(official.egress, [{ props: { modelServices: defaultServices, modelCredentials: { anthropic: "official" } } }]);
 
   const requests = [], logs = [];
   t.mock.method(globalThis, "fetch", async (request, options) => { requests.push({ request, options }); return new Response("ok"); });

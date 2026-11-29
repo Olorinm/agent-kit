@@ -1,6 +1,6 @@
 /** The Anthropic Messages API as a guest may use it, on the official host and on an operator's own endpoint. */
 const anthropicPath=(path,method)=>method==='POST'&&['/v1/messages','/v1/messages/count_tokens'].includes(path)||method==='GET'&&/^\/v1\/models(?:\/[^/]+)?$/.test(path);
-/** Reviewed model endpoints. The trusted product selects services per environment; adding one is a source change. */
+/** Reviewed model endpoints. Every environment uses this gateway policy. Credentials are selected separately. */
 const rules=new Map([
  ['openai',(u,method)=>{
   if(u.hostname==='chatgpt.com') {
@@ -29,9 +29,10 @@ const rules=new Map([
   return method==='POST'&&/^\/v1beta\/models\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}:streamGenerateContent$/.test(u.pathname);
  }],
  ['deepseek',(u,method,held)=>{
-  if (!held || u.hostname !== 'api.deepseek.com') return false;
+  if (u.hostname !== 'api.deepseek.com') return false;
   if (u.pathname === '/models') return method === 'GET';
   if (u.pathname === '/anthropic/v1/messages') return method === 'POST';
+  if (!held) return false;
   if (u.pathname === '/anthropic/v1/files') return method === 'GET' || method === 'POST';
   return (method === 'GET' || method === 'DELETE') && /^\/anthropic\/v1\/files\/[A-Za-z0-9_-]+$/.test(u.pathname);
  }],
@@ -47,14 +48,7 @@ const rules=new Map([
  }],
 ]);
 export const MODEL_SERVICES=Object.freeze([...rules.keys()]);
-export const DEFAULT_MODEL_SERVICES=Object.freeze(['openai','google','google-account']);
-/** Both Google sign-in methods belong to Antigravity. Older clients and stored selections can name either one.
- * @param {readonly string[]} [selected] */
-export function effectiveModelServices(selected = DEFAULT_MODEL_SERVICES) {
- const gemini = selected.includes('google'), account = selected.includes('google-account');
- if (gemini === account) return selected;
- return [...selected, gemini ? 'google-account' : 'google'];
-}
+export const DEFAULT_MODEL_SERVICES = MODEL_SERVICES;
 /** @returns {string[] | undefined} */
 export function modelServices(value) {
  if(value===undefined)return undefined;
@@ -168,10 +162,10 @@ export function accountRefusal(url, headers, accounts) {
 }
 /**
  * The guest cannot widen this list. Redirects must pass through the policy again.
- * @param {string} url @param {string} method @param {readonly string[]} [services] @param {Record<string,string>} [credentials]
+ * @param {string} url @param {string} method @param {readonly string[]} [_legacyServices] Accepted for compatibility with older callers. @param {Record<string,string>} [credentials]
  * @param {Record<string,string>} [endpoints] Per service, the operator's own endpoint its held credential is for.
  */
-export function allowEgress(url, method, services = DEFAULT_MODEL_SERVICES, credentials = undefined, endpoints = undefined) {
+export function allowEgress(url, method, _legacyServices = DEFAULT_MODEL_SERVICES, credentials = undefined, endpoints = undefined) {
  const u=new URL(url);
  if(['deb.debian.org','security.debian.org'].includes(u.hostname)&&['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.port&&!u.search&&['GET','HEAD'].includes(method)&&/^\/(debian|debian-security)\//.test(u.pathname)&&!/%2f|%5c|%2e|\\/i.test(u.pathname))return true;
  // npm asks for a scoped package's metadata with the slash of its name encoded (`/@scope%2fname`): the one encoded
@@ -183,11 +177,13 @@ export function allowEgress(url, method, services = DEFAULT_MODEL_SERVICES, cred
  // A held Anthropic credential for the operator's own endpoint is sent there and nowhere else.
  if(endpoints && Object.hasOwn(endpoints, 'anthropic')) {
   if(u.hostname==='api.anthropic.com')return false;
-  if(credentials && Object.hasOwn(credentials, 'anthropic') && services.includes('anthropic') && anthropicEndpoint(u, method, endpoints.anthropic))return true;
+  if(credentials && Object.hasOwn(credentials, 'anthropic') && anthropicEndpoint(u, method, endpoints.anthropic))return true;
  }
  // When the gateway holds and refreshes OpenAI credentials itself, the guest has no reason to call auth.openai.com.
  if(credentials&&Object.hasOwn(credentials,'openai')&&u.hostname==='auth.openai.com')return false;
- if(effectiveModelServices(services).some(name=>rules.get(name)?.(u,method,Boolean(credentials&&Object.hasOwn(credentials,name)))))return true;
+ for (const [name, admits] of rules) {
+  if (admits(u, method, Boolean(credentials && Object.hasOwn(credentials, name)))) return true;
+ }
  // Bootstrap package fetches. Publishing and arbitrary destinations remain denied.
  if (u.hostname === 'storage.googleapis.com' && ['GET', 'HEAD'].includes(method) && !u.search)
   return ['/antigravity-public/antigravity-cli/1.5.15-5514532022517760/linux-x64/cli_linux_x64.tar.gz',

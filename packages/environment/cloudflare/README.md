@@ -176,16 +176,15 @@ inspection CA is added to the system and Node trust stores before Host starts.
 Read `src/egress.mjs` when changing native runtime dependencies; do not disable TLS
 verification to fix a failed request.
 
-Package fetches are always admitted. Model endpoints are grouped into named model
-services in `src/egress.mjs`. The default includes OpenAI and both Antigravity sign-in methods.
-Selecting either Google service enables both sets of endpoints below.
+Every environment can reach the following reviewed model endpoints. Starting a kernel and signing in
+are separate operations. Opening these routes does not start model requests or share a credential.
 
 | Service | Admits |
 | --- | --- |
 | `openai` | ChatGPT Codex backend and workspace discovery, `api.openai.com` responses and model list, `auth.openai.com` token refresh |
 | `anthropic` | `api.anthropic.com`: `POST /v1/messages`, `POST /v1/messages/count_tokens`, `GET /v1/models` and `GET /v1/models/:id` |
 | `google` | Antigravity (`agy`) with a Gemini API key, on `generativelanguage.googleapis.com`. Key held by the gateway (`modelCredentials.google`): every path and method of that host. Key in the guest: `POST /v1beta/models/<model>:streamGenerateContent` only |
-| `deepseek` | DSH on `api.deepseek.com` with a held API key. Model listing, Messages, and Files collection and item operations |
+| `deepseek` | Model listing and Messages on `api.deepseek.com`. Files collection and item operations require a gateway-held DeepSeek key |
 | `google-account` | Antigravity (`agy`) signed in with a Google account, the sign-in file being in the guest. `POST /v1internal:<method>` on `daily-cloudcode-pa.googleapis.com` and `cloudcode-pa.googleapis.com`, `POST /token` on `oauth2.googleapis.com`, `GET /oauth2/v2/userinfo` on `www.googleapis.com` |
 
 `google-account` is the counterpart of a Codex sign-in file in the guest: the gateway cannot tell whose token a
@@ -207,17 +206,10 @@ What the `google` service admits depends on who holds the key:
 In both cases its Google sign-in (the Cloud Code backend and OAuth) is the `google-account` service. Vertex AI, its
 telemetry and every other Google host are not admitted: each is a change to the rule.
 
-The product selects services with an optional `modelServices` array in the create
-body and in the resume body (`{"timeoutSeconds":600,"modelServices":["openai","anthropic"]}`).
-Without it, a new environment uses `["openai","google","google-account"]`, and a resume keeps the stored selection.
-An explicit selection that omits both Google service names keeps Google model and login endpoints closed. An empty array admits package fetches only. Unknown or
-repeated names are refused: `invalid_create` on create, `invalid_model_services` on
-resume. The selection is stored with the environment. On start and recovery, either Google service name in an older
-record enables both. The security endpoint reports the effective list. A running container keeps the list it started
-with; a resume that changes the list of a running environment stores it for the
-next start. `/security` reports the effective list as `modelServices`: the stored
-selection, or the default when there is none. After such a change it is the list for
-the next start.
+The gateway applies the same model network policy to every environment, including previously created
+environments with an empty or narrower `modelServices` list. The create and resume APIs still accept valid
+legacy lists. `/security` reports the full effective list. Operators upgrading a deployment that relied on
+`modelServices: []` should account for the fact that those environments can now reach model providers.
 
 A destination rule does not say whose account a request uses: a guest that is talked into it could send the
 owner's data to the same provider with someone else's credential. `modelAccounts` in the create or resume body
@@ -268,7 +260,7 @@ guest sends before the request leaves.
 Select credentials with `modelCredentials` in the create or resume body
 (`{"modelCredentials":{"openai":"<id>","google":"<id>"}}`). The value is stored with the environment and applied
 when its container starts; a resume without the field keeps it and `{}` removes it. `/security` reports the IDs.
-Include the corresponding model service (`anthropic`, `google`, or `deepseek`) in `modelServices`. A `github` credential enables its own egress rule.
+A `github` credential enables its own egress rule.
 GitHub HTTPS clone/fetch/push, REST/GraphQL (including pull requests) and release uploads run with the selected token's scopes.
 Each response redirect goes back through the egress policy. With the binding the guest can also read, with `GET` and `HEAD` and
 without the token: release assets and source archives on `github.com`, `raw.githubusercontent.com`, `codeload.github.com`, and the
