@@ -24,7 +24,7 @@ import {
   type OpenClawAgentOptions,
 } from "../openclaw/session.js";
 import { FileBindingStore } from "../file-bindings.js";
-import type { JsonObject } from "../types.js";
+import type { JsonObject, JsonValue } from "../types.js";
 import type { RuntimeTurn, ServiceRuntime } from "./runtime.js";
 import type { ServiceEvent } from "./protocol.js";
 import { getKernelCapabilities } from "../capabilities.js";
@@ -39,6 +39,7 @@ interface BaseConfig {
   id: string;
   cwd: string;
   model?: string;
+  nativeModels?: boolean;
   configurationRevision?: string;
   allowedSettings?: AllowedSettings;
 }
@@ -108,6 +109,19 @@ export type NativeRuntimeConfig = BaseConfig &
       }
   );
 
+function nativeModelIds(native: JsonValue | undefined) {
+  const catalog = native && typeof native === "object" && !Array.isArray(native) ? native.models : undefined;
+  const rows = Array.isArray(catalog) ? catalog : catalog && typeof catalog === "object" ? catalog.data : undefined;
+  if (!Array.isArray(rows)) throw new Error("native_model_catalog_invalid");
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || Array.isArray(row) || row.hidden === true) continue;
+    const id = row.model ?? row.value ?? row.id;
+    if (typeof id === "string" && id.length > 0 && id.length <= 200) ids.add(id);
+  }
+  return ids;
+}
+
 /** Server-owned launch configuration. No command, environment or credential is accepted from HTTP callers. */
 export function createNativeRuntime(
   config: NativeRuntimeConfig,
@@ -125,6 +139,7 @@ export function createNativeRuntime(
   delete fingerprintConfig.nativeAccess;
   // The owner's list of selectable values is not thread configuration either; a selection is checked on each run.
   delete fingerprintConfig.allowedSettings;
+  delete fingerprintConfig.nativeModels;
   if (
     (config.kernel === "opencode" ||
       config.kernel === "kimi" ||
@@ -227,7 +242,18 @@ export function createNativeRuntime(
         const account = await client.request("account/read", {
           refreshToken: false,
         });
-        const models = await client.request("model/list", { limit: 100 });
+        const data: JsonValue[] = [];
+        const visited = new Set<string>();
+        let cursor: string | undefined;
+        do {
+          const page = await client.request("model/list", { limit: 100, ...(cursor ? { cursor } : {}) }) as JsonObject;
+          if (!Array.isArray(page.data)) throw new Error("native_model_catalog_invalid");
+          data.push(...page.data);
+          cursor = typeof page.nextCursor === "string" && page.nextCursor ? page.nextCursor : undefined;
+          if (cursor && visited.has(cursor)) throw new Error("native_model_catalog_cursor_repeated");
+          if (cursor) visited.add(cursor);
+        } while (cursor);
+        const models = { data, nextCursor: null };
         return {
           capabilities: getKernelCapabilities("codex", "http"),
           native: {
@@ -318,6 +344,7 @@ export function createNativeRuntime(
       });
       ({ run, sessions, close, discover } = createAcpServiceRuntime(agent, {
         cwd,
+        nativeModels: config.nativeModels,
         model: config.model,
         effort: config.effort,
         runOptions: config.runOptions,
@@ -334,6 +361,11 @@ export function createNativeRuntime(
         shellRuntimeId: config.id,
         bindings,
       });
+      if (config.nativeModels)
+        discover = async () => ({
+          capabilities: getKernelCapabilities("pi", "http"),
+          native: { models: await agent.availableModels() },
+        });
       const extensions = [...(config.runOptions?.extensions ?? [])];
       if (config.shell)
         extensions.push(defineExtension({name: "agent-host-shell", tools: [createBashTool()]}));
@@ -390,6 +422,7 @@ export function createNativeRuntime(
         });
         ({ run, sessions, close, discover } = createAcpServiceRuntime(agent, {
           cwd,
+          nativeModels: config.nativeModels,
           model: config.model,
           runOptions: config.runOptions,
           capabilities: () => getHermesGatewayCapabilities("http"),
@@ -417,19 +450,21 @@ export function createNativeRuntime(
         env,
         bindings,
       });
-      run = (request) =>
-        agent.run({
+      run = (request) => {
+        const selected = request.settings?.model;
+        const slash = config.nativeModels && typeof selected === "string" ? selected.indexOf("/") : -1;
+        return agent.run({
           ...config.runOptions,
           ...request,
           cwd,
           model:
-            typeof request.settings?.model === "string"
-              ? request.settings.model
+            typeof selected === "string"
+              ? selected.slice(slash + 1)
               : config.model,
           provider:
-            typeof request.settings?.provider === "string"
-              ? request.settings.provider
-              : config.provider,
+            typeof selected === "string" && slash > 0
+              ? selected.slice(0, slash)
+              : typeof request.settings?.provider === "string" ? request.settings.provider : config.provider,
           reasoningEffort:
             typeof request.settings?.reasoningEffort === "string"
               ? request.settings.reasoningEffort
@@ -437,12 +472,21 @@ export function createNativeRuntime(
           fastMode: (request.settings?.fastMode ??
             config.fastMode) as HermesRunRequest["fastMode"],
         });
-      discover = async () => ({
-        capabilities: getKernelCapabilities("hermes", "http"),
-        native: await agent
-          .connect()
-          .request("gateway.capabilities", {}, { timeoutMs: 30_000 }),
-      });
+      };
+      discover = async () => {
+        const client = agent.connect();
+        const capabilities = await client.request("gateway.capabilities", {}, { timeoutMs: 30_000 }) as JsonObject;
+        if (!config.nativeModels) return { capabilities: getKernelCapabilities("hermes", "http"), native: capabilities };
+        const inventory = await client.request("model.options", {}, { timeoutMs: 30_000 }) as JsonObject;
+        if (!Array.isArray(inventory.providers)) throw new Error("native_model_catalog_invalid");
+        const models = inventory.providers.flatMap(value => {
+          if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+          const slug = value.slug;
+          if (typeof slug !== "string" || !Array.isArray(value.models)) return [];
+          return value.models.filter((id): id is string => typeof id === "string").map(id => ({ id: `${slug}/${id}` }));
+        });
+        return { capabilities: getKernelCapabilities("hermes", "http"), native: { ...capabilities, models } };
+      };
       sessions = agent.sessions;
       close = () => agent.close();
       steer = (sessionId, input) => agent.steer(sessionId, input);
@@ -472,6 +516,14 @@ export function createNativeRuntime(
         });
       discover = async () => {
         await agent.client.ensureConnected();
+        const inventory = config.nativeModels
+          ? await agent.client.request("models.list", {}) as JsonObject
+          : { models: [] };
+        if (!Array.isArray(inventory.models)) throw new Error("native_model_catalog_invalid");
+        const models = inventory.models.flatMap(row => {
+          if (!row || typeof row !== "object" || Array.isArray(row) || typeof row.id !== "string" || typeof row.provider !== "string") return [];
+          return [{ id: `${row.provider}/${row.id}`, displayName: typeof row.name === "string" ? `${row.name} (${row.provider})` : `${row.provider}/${row.id}` }];
+        });
         const capabilities = getKernelCapabilities("openclaw", "http");
         if (agent.client.methods)
           for (const [name, method] of [
@@ -501,6 +553,7 @@ export function createNativeRuntime(
           capabilities,
           native: {
             version: agent.client.serverVersion ?? null,
+            models,
             protocol: agent.client.protocol ?? null,
             methods: agent.client.methods ?? [],
             events: agent.client.events ?? [],
@@ -525,14 +578,33 @@ export function createNativeRuntime(
       break;
     }
   }
+  const nativeDiscovery = discover!;
+  let cached: { at: number; ids: Set<string> } | undefined;
+  let pending: ReturnType<typeof nativeDiscovery> | undefined;
+  const discoverModels: typeof nativeDiscovery = () => {
+    pending ??= nativeDiscovery().then(report => {
+      const ids = nativeModelIds(report.native);
+      cached = { at: Date.now(), ids };
+      const modelCatalog = [...ids];
+      return { ...report, modelCatalog, allowedSettings: { ...config.allowedSettings, model: { values: modelCatalog } } };
+    }).finally(() => { pending = undefined; });
+    return pending;
+  };
   const validateRuntimeSettings = (
     selected: import("../settings.js").SettingsSelection = {},
   ) => {
-    validateSettings(config.kernel, config.allowedSettings, selected);
+    const { model, ...other } = selected;
+    validateSettings(config.kernel, config.allowedSettings, config.nativeModels ? other : selected);
     if (config.kernel === "hermes" && config.transport === "acp")
       for (const key of Object.keys(selected))
         if (key !== "model")
           throw new Error(`setting_not_supported_by_transport:${key}`);
+    if (!config.nativeModels || model === undefined) return;
+    const check = () => {
+      if (typeof model !== "string" || !cached?.ids.has(model)) throw new Error("setting_not_allowed:model");
+    };
+    if (!cached || Date.now() - cached.at >= 60_000) return discoverModels().then(check);
+    check();
   };
   if (config.kernel === "hermes" && config.transport === "acp")
     for (const key of Object.keys(config.allowedSettings ?? {}))
@@ -550,7 +622,7 @@ export function createNativeRuntime(
     inputItems: config.kernel === "codex",
     allowedSettings: config.allowedSettings,
     validateSettings: (selected) => validateRuntimeSettings(selected),
-    discover,
+    discover: config.nativeModels ? discoverModels : discover,
     capabilities:
       config.kernel === "hermes" && config.transport === "acp"
         ? getHermesGatewayCapabilities("http")
@@ -573,7 +645,7 @@ export function createNativeRuntime(
     steer,
     close,
     async *run(request): AsyncIterable<ServiceEvent> {
-      validateRuntimeSettings(request.settings);
+      await validateRuntimeSettings(request.settings);
       if (request.attachments?.length)
         request = {
           ...config.runOptions,

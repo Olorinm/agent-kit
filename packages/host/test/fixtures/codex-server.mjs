@@ -84,7 +84,9 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (m.method === "account/read")
     return reply(m.id, { account: { type: "apiKey" } });
   if (m.method === "model/list")
-    return reply(m.id, { data: [{ id: "fixture" }] });
+    return reply(m.id, m.params.cursor === "next"
+      ? { data: [{ id: "cursor-model", model: "native/second" }, { id: "fixture" }, { id: "hidden", hidden: true }], nextCursor: null }
+      : { data: [{ id: "fixture" }], nextCursor: "next" });
   if (m.method === "thread/resume") {
     if (p.threadId === "missing")
       return send({
