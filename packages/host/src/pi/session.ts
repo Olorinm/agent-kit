@@ -215,6 +215,12 @@ export class PiAgent {
       },
     });
   }
+  async availableModels() {
+    await this.models.refresh();
+    return (await this.models.getAvailable()).map(model => ({
+      id: `${model.provider}/${model.id}`, displayName: `${model.name} (${model.provider})`,
+    }));
+  }
   private open(): Promise<Harness> {
     if (this.retired || this.closing)
       return Promise.reject(new Error("pi_producer_retiring"));

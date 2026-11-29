@@ -168,6 +168,8 @@ export interface EventPage {
   liveGap: boolean;
 }
 export interface RuntimeDescription {
+  /** Model choices reported by the native harness for this runtime and provider configuration. */
+  modelCatalog?: string[];
   allowedSettings?: import("../settings.js").AllowedSettings;
   id: string;
   kernel: string;

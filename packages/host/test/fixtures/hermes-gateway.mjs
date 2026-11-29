@@ -89,6 +89,8 @@ async function handle(rpc) {
         ref_text: "@file:fixture",
       };
     else if (method === "image.detach") result = { detached: true };
+    else if (method === "model.options")
+      result = { providers: [{ slug: "custom:test", models: ["native/first", "second"] }] };
     else if (method === "gateway.capabilities")
       result = { per_session_exclusive_submit: true };
     else if (method === "session.list")

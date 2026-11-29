@@ -61,6 +61,7 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
     const profile = {
       id: kernel,
       kernel,
+      nativeModels: true,
       cwd: resolve(values.cwd ?? process.cwd()),
       ...(values.model ? { model: values.model } : {}),
       ...(values.command ? { command: values.command } : {}),
@@ -86,6 +87,7 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
   }
   if (!["serve", "run", "doctor", "link"].includes(operation ?? ""))
     throw new Error("Unknown command; use agent-host --help");
+  let nativeModelRuntimes: string[] = [];
   if (values["ready-file"]) {
     if (
       operation !== "serve" ||
@@ -100,7 +102,7 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
     process.once("SIGINT", interrupt);
     process.once("SIGTERM", interrupt);
     try {
-      await waitForBootstrap(
+      nativeModelRuntimes = await waitForBootstrap(
         filename,
         resolve(values["token-file"]),
         resolve(values["ready-file"]),
@@ -117,6 +119,8 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
   const config = configSchema.parse(
     JSON.parse(await readFile(filename, "utf8")),
   );
+  for (const profile of config.runtimes)
+    if (nativeModelRuntimes.includes(profile.id)) profile.nativeModels = true;
   const stateDirectory = resolve(dirname(filename), config.stateDirectory);
   if (operation === "link") {
     if (!values.url || !values.code) throw new Error("link_requires_url_and_code");

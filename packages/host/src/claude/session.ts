@@ -114,7 +114,7 @@ export class ClaudeAgent {
       return object(
         json({
           commands: initialized.commands ?? [],
-          models: initialized.models ?? [],
+          models: initialized.models ?? await query.supportedModels(),
           ...(typeof initialized.claude_code_version === "string"
             ? { claude_code_version: initialized.claude_code_version }
             : {}),

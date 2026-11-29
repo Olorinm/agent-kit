@@ -48,8 +48,8 @@ export interface ServiceRuntime {
   adopt?(sessionId: string, nativeId: string, instructions: string, tools: import("./protocol.js").ToolDefinition[]): Promise<unknown>;
   inputItems?: boolean;
   allowedSettings?: AllowedSettings;
-  validateSettings?(settings: SettingsSelection): void;
-  discover?(): Promise<{ capabilities: AgentCapabilities; native?: JsonValue }>;
+  validateSettings?(settings: SettingsSelection): void | Promise<void>;
+  discover?(): Promise<{ capabilities: AgentCapabilities; native?: JsonValue; modelCatalog?: string[]; allowedSettings?: AllowedSettings }>;
   inspect?(): Promise<Pick<RuntimeDescription, "available" | "reason">>;
   close(): void | Promise<void>;
 }
