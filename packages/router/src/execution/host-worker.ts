@@ -325,7 +325,7 @@ export class HostWorker {
         const saved = this.saveResult(claim.id, result.answer) || Boolean(this.store.get("work_session_inputs", claim.id));
         if (Buffer.byteLength(result.answer) > 28_000 && !saved) this.work.update(claim.claimId, "fail", "回复超过 A2A 的消息长度限制；完整结果仍保存在执行服务。", undefined, this.instanceId);
         else this.work.update(claim.claimId, "reply", Buffer.byteLength(result.answer) > 28_000 ? "完整回复已保存。" : result.answer || "已完成。", undefined, this.instanceId);
-      } else this.work.update(claim.claimId, "fail", result.outcome?.outcomeUnknown ? "执行中断，结果尚未确认。" : "本轮执行未完成，请查看运行状态。", undefined, this.instanceId);
+      } else this.work.update(claim.claimId, "fail", result.outcome?.error === "model_refusal" ? "模型拒绝了这次请求。" : "本轮执行未完成，请查看运行状态。", undefined, this.instanceId);
       this.store.set("communication_runs", claim.claimId, { ...binding, phase: result.outcome?.outcomeUnknown ? "unknown" : "finished" });
       this.finishWork(claim.id, current.cancelRequested ? "canceled" : result.status === "completed" ? "completed" : "failed",
         !current.cancelRequested && result.status === "completed" ? result.answer || "已完成。" : undefined);

@@ -1,6 +1,6 @@
 {
   "name": "@olorinm/agent-host",
-  "version": "0.11.0-alpha.25",
+  "version": "0.11.0-alpha.26",
   "description": "Product-independent native Agent sessions, tools and interaction routing",
   "type": "module",
   "license": "MIT",
@@ -98,6 +98,7 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.332",
     "@earendil-works/pi-ai": "1.7.0",
     "@earendil-works/pi-coding-agent": "1.7.0",
+    "@imagemagick/magick-wasm": "0.0.46",
     "@modelcontextprotocol/sdk": "1.32.1",
     "cross-spawn": "7.0.6",
     "ws": "8.22.0",

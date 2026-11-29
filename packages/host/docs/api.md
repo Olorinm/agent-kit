@@ -53,7 +53,7 @@ try {
 
 `instructions` are stable; `context` is the current product state, supplied on every turn. Antigravity receives the duty in its ACP session system prompt. Other ACP adapters track the accepted duty on the session binding and resend it after a change or confirmed compaction. A product can also supply native text/image/skill/mention input items. Native `thread` and `turn` options preserve controls such as model, effort, sandbox policy, output schema and collaboration mode without inventing equivalent features for other Kernels. Passing an option does not establish that it has been verified in every environment.
 
-`createAgent({ kernel, options })` selects any of the nine adapters. TypeScript retains the selected adapter's native options and methods; existing direct imports still work. Hermes defaults to the canonical Gateway viewer via `hermes acp`. Select `transport: 'stdio'` to launch the TUI gateway command. OpenClaw requires its Gateway connection. The [capability API](capabilities.md) describes common operations and limits without starting a process. Native request formats remain available; `onInteraction` handles common approvals and questions while retaining the native request.
+`createAgent({ kernel, options })` selects any of the nine adapters. TypeScript retains the selected adapter's native options and methods; existing direct imports still work. Hermes defaults to the canonical Gateway viewer via `hermes acp`.
 
 ## Tools and interactions
 
@@ -105,7 +105,6 @@ All adapters accept a product `sessionId`, user `input`, stable `instructions`, 
 | `@olorinm/agent-host/acp` → `AcpAgent` | `command: 'opencode'`, `'kimi'`, `'agy'` or `'dsh'`, default `args: ['acp']`; native credentials |
 | `@olorinm/agent-host/claude` → `ClaudeAgent` | Bundled SDK engine; optional `command`, `env`, `native` SDK options |
 | `@olorinm/agent-host/pi` → `PiAgent` | Optional Pi model, `cwd`, `agentDir`, and `sessionRoot`. Uses native Pi credentials and settings. |
-| `@olorinm/agent-host/hermes` → `HermesAgent` | Python executable and TUI Gateway launch args, isolated persistent `HERMES_HOME`, `exclusiveProfile: true` for product tools |
 | `@olorinm/agent-host/hermes` → `HermesGatewayAgent` | Official `hermes acp` executable/viewer, persistent native profile; shares canonical authority |
 | `@olorinm/agent-host/openclaw` → `OpenClawAgent` | Authenticated Gateway `url` and `token` or `password`; optional product-tool plugin below |
 
@@ -127,21 +126,13 @@ The factory selects the matching native compaction path for `opencode` and `kimi
 
 `PiAgent` uses the Pi coding-agent SDK, its model registry, settings, resource loader and native JSONL sessions. The default session directory is shared with the Pi CLI. Set `sessionRoot` to use a separate session directory. The Host binds each product session to its native Pi ID. Use `agent.sessions` for list, history and fork. Product tools run as SDK custom tools. Native events are available through `onNativeEvent`.
 
-### Hermes profile and interactions
-
-For explicit stdio transport, launch the configured Hermes Python environment with Gateway args such as `['-u', '-c', "import runpy; import hermes_bootstrap; runpy.run_module('tui_gateway.entry', run_name='__main__')"]`. Install Hermes's official MCP extra through its native package manager in the same profile. A Python package version alone does not establish that its selected runtime environment has MCP enabled.
-
-A product must own the supplied `HERMES_HOME` before setting `exclusiveProfile: true`: the adapter registers its MCP entry there. The editor defaults to a profile under its own document directory. Native login/provider configuration is still required. Do not share one profile among concurrently running adapters.
-
-`onRequest` receives native `approval` (`choice: once/session/always/deny`), `clarify` (`answers` keyed by native `qid`), and `sudo`/`secret` (an empty `value` declines). Request cancellation aborts pending UI callbacks. `steer` and `compact` operate on a session already opened by the adapter and require native receipts.
-
 ### Hermes canonical Gateway
 
 Use `createAgent({ kernel: 'hermes', transport: 'acp', options })` or `new HermesGatewayAgent(options)`. The default command is `hermes acp`; install Hermes's `acp` and `mcp` extras in its native environment. Native authority discovery, durable admissions and approvals stay in Hermes. Closing the adapter detaches the viewer; it does not stop the authority.
 
 The HTTP profile selects `transport: 'acp'` and uses a stable private tool-connection reference under its state directory. Embedded products can inject `toolBridgeProvider: new AcpHostToolBridgeServer('agent-host', 'AGENT_HOST_TOOL', { connectionDirectory })` from the ACP entry point. Injected providers are caller-owned and must be closed by the caller. Programmatic HTTP profiles exclude the provider instance from their configuration fingerprint; use `configurationRevision` when intentionally changing its behavior. Reuse the directory and installation paths across restart, and enforce one active writer per session. Native MCP descriptors stay unchanged while endpoint tokens rotate. Forks preserve that configuration identity; concurrent tool calls through the same frozen configuration fail explicitly.
 
-Only negotiated model selection is exposed on this surface. ACP has no confirmed delete, steer or compression receipt in 0.23.3; those controls remain unsupported. TUI `fastMode` accepts `fast`, `normal`, `auto`, `cold`, `ultrafast`; OpenClaw accepts `true`, `false`, `auto`, `ultrafast`, subject to native provider availability.
+The viewer negotiates model and session configuration with Hermes. The pinned release provides no confirmed delete, steering or compression receipt.
 
 ### OpenClaw product tools
 

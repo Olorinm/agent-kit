@@ -275,7 +275,7 @@ Every operation requires `Authorization: Bearer <token>` and JSON bodies for POS
 | `GET /v1/sessions/:id/files?list=true&path=...` | List one directory, when enabled.                                                                                              |
 | `POST /v1/sessions/:id/files`                   | Write `{ path, content, encoding?: "utf8" | "base64", expectedRevision? }`, when enabled.                                                                    |
 
-`session.compact()` submits `mode: 'compact'` through the same task machinery for every Kernel with a native compaction path (all but Antigravity, which answers `compaction_unsupported`). It uses the native binding, including Hermes continuation after restart. OpenCode/Kimi reject custom reasons and use their native summarize/compact operation; OpenClaw's compact API also has no reason parameter. OpenCode 2 uses its ACP operation and completion receipt. Hermes canonical ACP has no confirmed compact/delete/steer path. Acknowledgement alone is not completion. Pi may return a confirmed native no-op. Native uncertainty remains explicit. HTTP steering is implemented for Codex, Claude, Pi, Hermes TUI and OpenClaw; OpenClaw preserves native interrupt-and-replace semantics. Unsupported controls fail explicitly. See [controls](common-api.md#controls).
+`session.compact()` submits `mode: "compact"` on the bound native session. Kimi accepts an optional instruction. OpenCode uses its own summarizer. Hermes and Antigravity do not supply a confirmed compression receipt.
 
 Workspace file access is opt-in via `workspaceFiles: true`. Paths stay under the selected profile's workspace; symlinks are rejected. `expectedRevision: null` requires a new file; a prior revision prevents overwriting a change already observed by this process. This is an optimistic check, not a transaction with unrelated filesystem writers or an OS sandbox for native tools. The client exposes `readFile`, `writeFile`, `readBinaryFile`, `writeBinaryFile`, and `listFiles`. Text files are limited to 1 MB; binary files to 30 MiB. Binary content is canonical base64 and revisions hash the decoded bytes.
 
@@ -307,7 +307,6 @@ Custom runtimes must explicitly enable attachment delivery through `inputs.attac
 | Pi coding-agent | Native image content | Workspace file paths |
 | OpenCode / Kimi ACP | Image blocks, subject to negotiated capability | Negotiated audio and embedded text resources; OpenCode also accepts embedded blobs, while Kimi 2.2 explicitly rejects them. Original files remain in the workspace |
 | Antigravity ACP | Image blocks, subject to negotiated capability | Negotiated embedded resources; no audio prompt capability in 1.5.15 |
-| Hermes TUI | Native `image.attach_bytes` | Native `pdf.attach` and `file.attach`, plus workspace files |
 | Hermes canonical ACP | Negotiated native image blocks | Workspace file paths; no audio/embedded-resource prompt capability |
 | OpenClaw | Native Gateway attachment payload | Workspace file paths and Gateway payload |
 

@@ -13,7 +13,7 @@ import { AgentHostClient } from "../dist/service/client.js";
 import { projectProgress } from "../dist/index.js";
 import { createAgent } from "../dist/adapters.js";
 import { AcpHostToolBridgeServer } from "../dist/acp/index.js";
-import { HermesGatewayAgent, HermesAgent } from "../dist/hermes/index.js";
+import { HermesGatewayAgent } from "../dist/hermes/index.js";
 import { startOpenClawFixture } from "./fixtures/openclaw-gateway.mjs";
 
 async function workspace(t) {
@@ -269,29 +269,22 @@ test("OpenClaw discovery confirms advertised operations while retaining approval
   }
 });
 
-for (const kernel of ["hermes", "openclaw"]) {
+{
+  const kernel = "openclaw";
   test(`HTTP ${kernel} fastMode preserves native values and enforces owner-selected choices`, async (t) => {
     const cwd = await workspace(t);
     const gateway =
-      kernel === "openclaw" ? await startOpenClawFixture() : undefined;
-    const home = join(cwd, "hermes-home");
-    const defaults = kernel === "openclaw" ? true : "normal";
-    const selected = kernel === "openclaw" ? false : "cold";
+      await startOpenClawFixture();
+    const defaults = true;
+    const selected = false;
     const runtime = createNativeRuntime(
       {
         id: kernel,
         kernel,
         cwd,
-        ...(kernel === "hermes" ? { transport: "stdio" } : {}),
         fastMode: defaults,
         allowedSettings: { fastMode: { values: [selected, "ultrafast"] } },
-        options: gateway
-          ? { url: gateway.url, token: "fixture" }
-          : {
-              command: process.execPath,
-              args: [resolve("test/fixtures/hermes-gateway.mjs")],
-              env: { HERMES_HOME: home },
-            },
+        options: { url: gateway.url, token: "fixture" },
       },
       cwd,
     );
@@ -333,16 +326,7 @@ for (const kernel of ["hermes", "openclaw"]) {
         }),
         /setting_not_allowed/,
       );
-      const actual = gateway
-        ? gateway.calls
-            .filter((r) => r.method === "sessions.patch" && r.params.fastMode !== undefined)
-            .map((r) => r.params.fastMode)
-        : (await readFile(join(home, "methods.jsonl"), "utf8"))
-            .trim()
-            .split("\n")
-            .map(JSON.parse)
-            .filter((r) => r.method === "config.set" && r.params.key === "fast")
-            .map((r) => r.params.value);
+      const actual = gateway.calls.filter(r => r.method === "sessions.patch" && r.params.fastMode !== undefined).map(r => r.params.fastMode);
       assert.deepEqual(actual, [defaults, selected, "ultrafast"]);
     } finally {
       await host.close();
@@ -351,51 +335,10 @@ for (const kernel of ["hermes", "openclaw"]) {
   });
 }
 
-test("Hermes transport selection keeps canonical ACP distinct from TUI settings and controls", async (t) => {
-  const cwd = await workspace(t);
+test("Hermes selects its ACP gateway", async () => {
   const agent = createAgent({ kernel: "hermes" });
   assert.ok(agent instanceof HermesGatewayAgent);
   await agent.close();
-  const stdio = createAgent({
-    kernel: "hermes",
-    transport: "stdio",
-    options: { command: "hermes" },
-  });
-  assert.ok(stdio instanceof HermesAgent);
-  await stdio.close();
-  const config = configSchema.parse({
-    runtimes: [{ id: "canonical", kernel: "hermes", transport: "acp", cwd }],
-  });
-  const [runtime] = createConfiguredRuntimes(config, join(cwd, "host.json"));
-  try {
-    assert.equal(runtime.capabilities.kernel, "hermes");
-    assert.equal(
-      runtime.capabilities.features["controls.compact"].status,
-      "unsupported",
-    );
-    assert.equal(runtime.supportsCompaction, false);
-    assert.equal(runtime.steer, undefined);
-    assert.equal(runtime.inputs.images, "negotiated");
-  } finally {
-    await runtime.close();
-  }
-  const profile = { id: "canonical", kernel: "hermes", transport: "acp", cwd };
-  assert.ok(configSchema.safeParse({ runtimes: [{ ...profile, effort: "high", fastMode: "fast", config: { mode: "default" } }] }).success);
-  assert.equal(configSchema.safeParse({ runtimes: [{ ...profile, provider: "unbound" }] }).success, false);
-  assert.throws(
-    () =>
-      createNativeRuntime(
-        {
-          id: "bad",
-          kernel: "hermes",
-          transport: "acp",
-          cwd,
-          allowedSettings: { provider: { values: ["auto"] } },
-        },
-        cwd,
-      ),
-    /setting_not_supported_by_transport/,
-  );
 });
 
 for (const [kernel, fastMode] of [
@@ -408,7 +351,7 @@ for (const [kernel, fastMode] of [
       kernel,
       cwd: process.cwd(),
       ...(kernel === "hermes"
-        ? { command: "hermes", transport: "stdio" }
+        ? { command: "hermes", transport: "acp" }
         : { gatewayUrl: "ws://localhost:9999" }),
     };
     assert.equal(configSchema.safeParse({ runtimes: [profile] }).success, true);

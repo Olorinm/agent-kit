@@ -25,6 +25,8 @@ export interface AcpHostToolSessionBinding {
     args: string[];
     env: Array<{ name: string; value: string }>;
   };
+  /** Resolves when the kernel has requested this binding’s MCP catalogue. */
+  toolsListed?: Promise<void>;
   activate(bridge: HostToolBridge): void;
   deactivate(bridge: HostToolBridge): void;
 }
@@ -56,6 +58,8 @@ interface StoredBinding {
   token: string;
   fingerprint: string;
   tools: HostToolDescriptor[];
+  listed: Promise<void>;
+  markListed(): void;
   activeBridge?: HostToolBridge;
 }
 
@@ -95,7 +99,9 @@ export class AcpHostToolBridgeServer implements AcpHostToolBridgeProvider {
     const fingerprint = createHash("sha256").update(input.scope).digest("hex");
     let stored = this.bindingsByFingerprint.get(fingerprint);
     if (!stored) {
-      const created: StoredBinding = {
+      let markListed!: () => void;
+      const listed = new Promise<void>(resolve => { markListed = resolve; });
+      const created: StoredBinding = { listed, markListed,
         token: `acphost_${randomBytes(32).toString("base64url")}`,
         fingerprint,
         tools: input.bridge.descriptors.map((descriptor) => ({
@@ -138,6 +144,7 @@ export class AcpHostToolBridgeServer implements AcpHostToolBridgeProvider {
           ...connectionEnv,
         ],
       },
+      toolsListed: binding.listed,
       activate(bridge) {
         if (binding.activeBridge && binding.activeBridge !== bridge) {
           throw new Error("acp_host_tool_session_already_active");
@@ -236,6 +243,7 @@ export class AcpHostToolBridgeServer implements AcpHostToolBridgeProvider {
     }
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     if (request.method === "GET" && url.pathname === "/tools") {
+      response.once("finish", binding.markListed);
       sendJson(response, 200, { tools: binding.tools });
       return;
     }
