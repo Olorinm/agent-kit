@@ -107,7 +107,7 @@ describe("routerApiReference", () => {
       `POST ${HOST_LINK_ENROLL_PATH}`, "POST /_agent-router/v1/host-links/pairing-codes",
       "POST /_agent-router/v1/web/chats/:chatId/purge", "POST /_agent-router/v1/web/identities/pairing-codes"]);
     expect(routerApiReference.filter((route) => route.scope === "approve").map((route) => `${route.method} ${route.path}`).sort()).toEqual([
-      "POST /_agent-router/v1/agents/:agentId/communication/calls/:callId/result", "POST /_agent-router/v1/agents/:agentId/communication/runs/:claimId/calls/:callId/result",
+      "POST /_agent-router/v1/agents/:agentId/communication/runs/:claimId/calls/:callId/result",
       "POST /_agent-router/v1/web/chats/:chatId/cards/:cardId/answer"]);
   });
 

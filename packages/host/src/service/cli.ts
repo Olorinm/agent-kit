@@ -61,19 +61,12 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
     const profile = {
       id: kernel,
       kernel,
-      nativeModels: true,
       cwd: resolve(values.cwd ?? process.cwd()),
       ...(values.model ? { model: values.model } : {}),
       ...(values.command ? { command: values.command } : {}),
       ...(values.args ? { args: JSON.parse(values.args) } : {}),
       ...(kernel === "openclaw" ? { gatewayUrl: "ws://127.0.0.1:18789" } : {}),
     };
-    if (kernel === "hermes" && !values.command)
-      throw new Error(
-        "Hermes requires --command and --args for its TUI Gateway. See docs/quickstart.md.",
-      );
-    if (kernel === "pi" && !values.model)
-      throw new Error("Pi requires --model provider/model.");
     const config = { stateDirectory: ".agent-host", runtimes: [profile] };
     configSchema.parse(config);
     await writeFile(filename, JSON.stringify(config, null, 2) + "\n", {
@@ -87,7 +80,6 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
   }
   if (!["serve", "run", "doctor", "link"].includes(operation ?? ""))
     throw new Error("Unknown command; use agent-host --help");
-  let nativeModelRuntimes: string[] = [];
   if (values["ready-file"]) {
     if (
       operation !== "serve" ||
@@ -102,7 +94,7 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
     process.once("SIGINT", interrupt);
     process.once("SIGTERM", interrupt);
     try {
-      nativeModelRuntimes = await waitForBootstrap(
+      await waitForBootstrap(
         filename,
         resolve(values["token-file"]),
         resolve(values["ready-file"]),
@@ -119,8 +111,6 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
   const config = configSchema.parse(
     JSON.parse(await readFile(filename, "utf8")),
   );
-  for (const profile of config.runtimes)
-    if (nativeModelRuntimes.includes(profile.id)) profile.nativeModels = true;
   const stateDirectory = resolve(dirname(filename), config.stateDirectory);
   if (operation === "link") {
     if (!values.url || !values.code) throw new Error("link_requires_url_and_code");

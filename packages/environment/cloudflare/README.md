@@ -206,10 +206,8 @@ What the `google` service admits depends on who holds the key:
 In both cases its Google sign-in (the Cloud Code backend and OAuth) is the `google-account` service. Vertex AI, its
 telemetry and every other Google host are not admitted: each is a change to the rule.
 
-The gateway applies the same model network policy to every environment, including previously created
-environments with an empty or narrower `modelServices` list. The create and resume APIs still accept valid
-legacy lists. `/security` reports the full effective list. Operators upgrading a deployment that relied on
-`modelServices: []` should account for the fact that those environments can now reach model providers.
+The gateway applies the same model network policy to every environment. The `/security` endpoint reports
+the effective list. Account and credential bindings are scoped to each environment.
 
 A destination rule does not say whose account a request uses: a guest that is talked into it could send the
 owner's data to the same provider with someone else's credential. `modelAccounts` in the create or resume body

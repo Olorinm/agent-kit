@@ -120,7 +120,7 @@ export class WebChannel implements ChannelAdapter, WebIngress {
     if (!duplicate && existing) return { duplicate: true, event: existing, dropped: false };
     let dropped = false, released: string[] = [];
     this.core.store.transaction(() => {
-      this.receive(this.message(personId, externalId, { text: "", event: { type: "message-redaction", data: { redacts: target.idempotencyKey!.slice(WEB_CONNECTION.length + 1) } } }));
+      this.receive(this.message(personId, externalId, { text: "", event: { type: "message-redaction", data: { messageId: target.idempotencyKey!.slice(WEB_CONNECTION.length + 1) } } }));
       if (duplicate) return;
       const pending = ledger.inputForEvent(eventId), inputId = pending?.input_id as string | undefined;
       dropped = pending?.state === "queued";

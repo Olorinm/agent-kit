@@ -88,7 +88,7 @@ describe("Feishu activity reactions", () => {
     await channel.stop();
   });
   it("keeps useful progress and delivers the answer while retaining the receipt", async () => {
-    const f = fixture(), store = new DurableStore(":memory:", "agent"), work = new CliWork(store, () => "allow");
+    const f = fixture(), store = new DurableStore(":memory:", "agent"), work = new CliWork(store);
     const core = new CommunicationCore("agent", store, work), adapter = new FeishuChannel({ appId: "app", appSecret: "fixture" }, f.channel);
     core.register({ id: "feishu", ownerAddresses: ["owner"] }, adapter);
     try {
@@ -113,7 +113,7 @@ describe("Feishu activity reactions", () => {
     } finally { await core.stop(); store.close(); }
   });
   it("recovers an interrupted send and retains the receipt while waiting for user input", async () => {
-    const f = fixture(), store = new DurableStore(":memory:", "agent"), work = new CliWork(store, () => "allow");
+    const f = fixture(), store = new DurableStore(":memory:", "agent"), work = new CliWork(store);
     const adapter = new FeishuChannel({ appId: "app", appSecret: "fixture" }, f.channel);
     let core = new CommunicationCore("agent", store, work);
     core.register({ id: "feishu", ownerAddresses: ["owner"] }, adapter);

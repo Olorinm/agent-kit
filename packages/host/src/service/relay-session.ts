@@ -5,7 +5,7 @@ const sessionVariables = {
   agy: "ANTIGRAVITY_CONVERSATION_ID",
   dsh: "DSH_SESSION_ID",
   opencode: "OPENCODE_SESSION_ID",
-  pi: "PI_DURABLE_CONVERSATION_ID",
+  pi: "PI_SESSION_ID",
   kimi: "KIMI_CODE_SESSION_ID",
   hermes: "HERMES_SESSION_ID",
 } as const;

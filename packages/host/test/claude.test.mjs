@@ -73,27 +73,27 @@ test("Claude keeps stable instructions separate from current context across nati
     context: "Updated contents",
   });
   assert.equal(observed[1].resume, session.threadId);
-  assert.equal(observed[1].systemPrompt.append, "Stable instructions");
+  assert.equal(observed[1].systemPrompt.append, "Stable instructions\n\nUpdated contents");
   assert.equal(
     events.find((event) => event.type === "model.response").text,
-    "Updated contents\n\nhello",
+    "hello",
   );
   assert.equal(
     events.find((event) => event.type === "session.bound").resumed,
     true,
   );
 });
-test("Claude shows the model the images the API takes and leaves an image of another type out of the turn", async (t) => {
+test("Claude normalizes native image types and reports unsupported embedded images", async (t) => {
   const png = { mediaType: "image/PNG; charset=binary", data: "iVBORw0KGgo=" };
   const svg = { mediaType: "image/svg+xml", data: "PHN2Zy8+" };
-  const mixed = await run(agent(t), { images: [svg, png] });
-  assert.equal(terminal(mixed).status, "completed");
-  const shown = JSON.parse(mixed.find((event) => event.type === "model.response").text);
-  assert.deepEqual(shown.map((block) => block.type), ["text", "image"]);
+  const accepted = await run(agent(t), { images: [png] });
+  assert.equal(terminal(accepted).status, "completed");
+  const shown = JSON.parse(accepted.find(event => event.type === "model.response").text);
   assert.deepEqual(shown[1].source, { type: "base64", media_type: "image/png", data: png.data });
-  const none = await run(agent(t), { sessionId: "svg-only", images: [svg] });
-  assert.equal(terminal(none).status, "completed");
-  assert.equal(none.find((event) => event.type === "model.response").text, "Current contents\n\nhello");
+  for (const images of [[svg], [png, svg]]) {
+    const events = await run(agent(t), { images });
+    assert.deepEqual(terminal(events), { status: "failed", error: "unsupported_image_media_type" });
+  }
 });
 test("Claude in-process MCP tool reaches the product exactly once", async (t) => {
   let calls = 0;
@@ -178,7 +178,7 @@ test("Claude activates Auto before input and explicitly falls back to Ask", asyn
 test("Claude cannot silently change a bound native configuration", async (t) => {
   const a = agent(t);
   await run(a);
-  const events = await run(a, { instructions: "Different stable policy" });
+  const events = await run(a, { cwd: base.cwd + "-other" });
   assert.equal(terminal(events).error, "session_configuration_changed");
   assert.equal(
     events.some((event) => event.type === "session.bound"),

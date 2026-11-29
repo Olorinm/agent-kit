@@ -5,6 +5,13 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.24] - 2026-11-29
+
+- Update the nine native adapters. Pi runs the coding-agent SDK with its native tools, sessions, extensions and model registry. Claude, Codex, ACP, Hermes and OpenClaw use the settings and controls reported by their harnesses.
+- Preserve native cancellation, model choices and session instructions. The Host retains session-scoped background notifications for ACP and OpenClaw. The owner can read them through the Host and Router session APIs.
+- Store channel and web approval answers on one ledger card. Router reads its account namespace from `AGENT_SERVER_NAME` and reports an agent’s store identity in `runtimeId`.
+- Connector discovery reports each caller’s assigned connection types and personal usage. The Cloudflare environment isolates provider settings by runtime and verifies the Host archive when it changes.
+
 ## [0.11.0-alpha.23] - 2026-11-29
 
 - Keep Codex's native model picker available when a separate account lookup fails or stalls. Read all model pages from the app-server and include authentication metadata when it answers.

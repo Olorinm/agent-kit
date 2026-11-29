@@ -48,13 +48,6 @@ const rules=new Map([
  }],
 ]);
 export const MODEL_SERVICES=Object.freeze([...rules.keys()]);
-export const DEFAULT_MODEL_SERVICES = MODEL_SERVICES;
-/** @returns {string[] | undefined} */
-export function modelServices(value) {
- if(value===undefined)return undefined;
- if(!Array.isArray(value)||value.length>8||new Set(value).size!==value.length||value.some(name=>!MODEL_SERVICES.includes(name)))throw new Error('invalid_model_services');
- return value;
-}
 /** Services whose requests name their account, so an environment can be held to its own. */
 export const ACCOUNT_SERVICES=Object.freeze(['openai']);
 /** Services whose real credentials can be held and injected by the gateway outside the sandbox. */
@@ -162,10 +155,10 @@ export function accountRefusal(url, headers, accounts) {
 }
 /**
  * The guest cannot widen this list. Redirects must pass through the policy again.
- * @param {string} url @param {string} method @param {readonly string[]} [_legacyServices] Accepted for compatibility with older callers. @param {Record<string,string>} [credentials]
+ * @param {string} url @param {string} method @param {Record<string,string>} [credentials]
  * @param {Record<string,string>} [endpoints] Per service, the operator's own endpoint its held credential is for.
  */
-export function allowEgress(url, method, _legacyServices = DEFAULT_MODEL_SERVICES, credentials = undefined, endpoints = undefined) {
+export function allowEgress(url, method, credentials = undefined, endpoints = undefined) {
  const u=new URL(url);
  if(['deb.debian.org','security.debian.org'].includes(u.hostname)&&['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.port&&!u.search&&['GET','HEAD'].includes(method)&&/^\/(debian|debian-security)\//.test(u.pathname)&&!/%2f|%5c|%2e|\\/i.test(u.pathname))return true;
  // npm asks for a scoped package's metadata with the slash of its name encoded (`/@scope%2fname`): the one encoded
@@ -186,8 +179,8 @@ export function allowEgress(url, method, _legacyServices = DEFAULT_MODEL_SERVICE
  }
  // Bootstrap package fetches. Publishing and arbitrary destinations remain denied.
  if (u.hostname === 'storage.googleapis.com' && ['GET', 'HEAD'].includes(method) && !u.search)
-  return ['/antigravity-public/antigravity-cli/1.5.15-5514532022517760/linux-x64/cli_linux_x64.tar.gz',
-   '/antigravity-public/antigravity-cli/1.5.15-5514532022517760/linux-arm/cli_linux_arm64.tar.gz'].includes(u.pathname);
+  return ['/antigravity-public/antigravity-cli/1.5.20-6722198040346624/linux-x64/cli_linux_x64.tar.gz',
+   '/antigravity-public/antigravity-cli/1.5.20-6722198040346624/linux-arm/cli_linux_arm64.tar.gz'].includes(u.pathname);
  if(u.hostname==='registry.npmjs.org')return ['GET','HEAD'].includes(method)&&!u.search;
  // Python packages, read-only: the index and the files it points to.
  if(u.hostname==='pypi.org')return ['GET','HEAD'].includes(method)&&!u.search&&/^\/(simple|pypi)\/./.test(u.pathname);

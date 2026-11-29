@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { HANDOFF_LINK } from "../src/ledger/control.js";
 import { personId } from "../src/ledger/registry.js";
 import { enc, ik, owner, root, setup, until } from "./ledger-fixture.js";
-import { digest, key as joined } from "../src/execution/protocol.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -124,13 +123,13 @@ describe("card answers through the web (ADR 0005 16.1)", () => {
     expect((await t.answer(c2.cardId, { idempotencyKey: ik(), choiceId: "0" })).data).toMatchObject({ status: "stale", card: { status: "rejected" } });
     expect((await t.api(`${root}/agents/${t.agent.id}/communication/runs/${c2.claimId}/calls/c2/result`, "alice", "POST", { result: { decision: "accept" } })).data)
       .toEqual({ status: "stale" });
-    // Mau's call endpoint (`communication/calls/:callId/result`) records into the same card.
+    // A subsequent approval on the run is recorded against its own card.
     await until(() => t.extension().status() as any, (status) => status.host.calls.some((call: any) => call.id === "c3"));
-    expect((await t.api(`${root}/agents/${t.agent.id}/communication/calls/c3/result`, "alice", "POST", { result: { decision: "accept" } })).data).toEqual({ status: "accepted" });
+    expect((await t.api(`${root}/agents/${t.agent.id}/communication/runs/${c3.claimId}/calls/c3/result`, "alice", "POST", { result: { decision: "accept" } })).data).toEqual({ status: "accepted" });
     expect(t.ledger.cardRecord(c3.cardId)).toMatchObject({ status: "approved", surface: "run-api" });
     // A chat answer (an owner DM on a channel) to the last open card: its button, since text never approves.
     t.extension().communication!.receive("chat", { externalId: "$answer", sender: owner, scope: "direct", threadId: "!dm:example.test", text: "",
-      action: { token: digest(joined("c4", "0")).slice(0, 32) }, reply: { target: "!dm:example.test", messageId: "$answer", data: { sender: owner, thread: "" } } });
+      action: { token: String(t.ledger.cardChoice(c4.cardId, "0")!.token) }, reply: { target: "!dm:example.test", messageId: "$answer", data: { sender: owner, thread: "" } } });
     await until(() => t.ledger.cardRecord(c4.cardId)!, (card) => card.status !== "pending");
     expect(t.ledger.cardRecord(c4.cardId)).toMatchObject({ status: "approved", surface: "channel", answeredBy: personId(owner), summary: "同意" });
     expect((await t.answer(c4.cardId, { idempotencyKey: ik(), choiceId: "1" })).data.status).toBe("stale");

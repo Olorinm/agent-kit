@@ -121,10 +121,17 @@ export class ConnectorService {
       .map((c) => this.#discover(c, signal).catch(() => undefined)));
   }
 
+  assignedConnections(caller: Caller) {
+    return [...this.#connections.values()].filter(c => this.#allowed(caller, c)).map(c => {
+      const usage = c.usage ?? this.#connectors.get(c.id)?.usage;
+      return { id: c.id, kind: c.kind, ...(usage ? { usage } : {}) };
+    });
+  }
+
   async connections(signal: AbortSignal): Promise<Json[]> {
     return Promise.all([...this.#connections.values()].map(async (c) => ({
       id: c.id, kind: c.kind, owner: c.owner, label: c.label ?? c.id,
-      ...(this.#connectors.get(c.id)?.usage ? { usage: this.#connectors.get(c.id)!.usage! } : {}),
+      ...((c.usage ?? this.#connectors.get(c.id)?.usage) ? { usage: "owner_private" } : {}),
       account: this.#connectors.get(c.id)?.account ? await this.account(c.id, "status", signal) : { status: "account_management_unavailable" },
     })));
   }

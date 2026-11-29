@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Client, Domain } from "@larksuiteoapi/node-sdk";
-import { configFile, connectionFields, defineChannel, key, type ChannelCheckResult } from "../api.js";
+import { configFile, connectionFields, defineChannel, key } from "../api.js";
 import { loadFeishuCredentials } from "../../services/feishu/cli.js";
 import { FeishuChannel } from "./channel.js";
 
@@ -12,24 +12,14 @@ const ownerMismatch = (addresses: string[], ownerOpenId: string) => addresses.le
 
 export const feishuChannel = defineChannel({
   kind: "feishu",
-  schema: z.object({ ...connectionFields, kind: z.literal("feishu"), appId: z.string().min(1).optional(), appSecretFile: configFile.optional(),
-    credentialsFile: configFile.optional(),
-    /** Deprecated and ignored: personal (user-identity) tools are no longer part of Router. Accepted so existing files still load. */
-    personalTools: z.boolean().optional(),
-    domain: z.enum(["feishu", "lark"]).default("feishu") }).strict(),
-  validate: (config) => [
-    ...(config.credentialsFile ? config.appId || config.appSecretFile : !config.appId || !config.appSecretFile) ? ["feishu_credentials_file_or_application_pair_required"] : [],
-  ],
+  schema: z.object({ ...connectionFields, kind: z.literal("feishu"),
+    credentialsFile: configFile, domain: z.enum(["feishu", "lark"]).default("feishu") }).strict(),
   account: (config, { files }) => {
-    const credentials = config.credentialsFile ? loadFeishuCredentials(files.path(config.credentialsFile)).credentials : undefined;
-    if (credentials && ownerMismatch(config.ownerAddresses, credentials.ownerOpenId)) throw new Error("feishu_owner_binding_mismatch");
-    return key(credentials?.domain ?? config.domain, credentials?.appId ?? config.appId!);
+    const credentials = loadFeishuCredentials(files.path(config.credentialsFile)).credentials;
+    if (ownerMismatch(config.ownerAddresses, credentials.ownerOpenId)) throw new Error("feishu_owner_binding_mismatch");
+    return key(credentials.domain, credentials.appId);
   },
   create: (config, { files }) => {
-    if (!config.credentialsFile) {
-      const make = () => new FeishuChannel({ appId: config.appId!, appSecret: files.secret(config.appSecretFile!), domain: config.domain });
-      return { adapter: make(), reload: make, namespace: config.appId ?? "" };
-    }
     const credentialsFile = files.path(config.credentialsFile);
     const { credentials, appSecret } = loadFeishuCredentials(credentialsFile);
     if (ownerMismatch(config.ownerAddresses, credentials.ownerOpenId)) throw new Error("feishu_owner_binding_mismatch");
@@ -44,14 +34,11 @@ export const feishuChannel = defineChannel({
     };
   },
   check: async (config, files) => {
-    const loaded = config.credentialsFile ? loadFeishuCredentials(files.path(config.credentialsFile)) : undefined;
-    const appId = loaded?.credentials.appId ?? config.appId!, appSecret = loaded?.appSecret ?? files.read(config.appSecretFile!);
-    const client = new Client({ appId, appSecret, domain: (loaded?.credentials.domain ?? config.domain) === "lark" ? Domain.Lark : Domain.Feishu,
+    const { credentials, appSecret } = loadFeishuCredentials(files.path(config.credentialsFile));
+    const client = new Client({ appId: credentials.appId, appSecret, domain: credentials.domain === "lark" ? Domain.Lark : Domain.Feishu,
       logger: { error() {}, warn() {}, info() {}, debug() {}, trace() {} } });
     const result = await client.request({ method: "GET", url: "/open-apis/bot/v3/info", timeout: 15_000 });
     if (result.code !== 0 || !result.bot?.open_id) throw new Error("feishu_bot_unavailable");
-    const check: ChannelCheckResult = { status: "verified", detail: "Bot identity verified" };
-    if (!(loaded?.credentials.ownerOpenId || config.ownerAddresses.length)) { check.status = "needs_action"; check.detail = "Bind the owner's Feishu open_id"; }
-    return check;
+    return { status: "verified", detail: "Bot identity verified" } as const;
   },
 });

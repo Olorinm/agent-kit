@@ -9,6 +9,7 @@ export async function createEditor({
   kernel = "codex",
   command,
   adapterOptions = {},
+  transport,
   model,
   env,
   approve,
@@ -27,23 +28,15 @@ export async function createEditor({
   }
   const agent = createAgent({
     kernel: kernel === "acp" ? "opencode" : kernel,
+    ...(kernel === "hermes" && transport ? { transport } : {}),
     options: {
       ...(kernel === "pi"
         ? { cwd, sessionRoot: join(cwd, ".agent-host", "pi-native") }
         : {}),
-      ...(kernel === "hermes" ? { exclusiveProfile: true } : {}),
       ...adapterOptions,
       command: command ?? (kernel === "claude" ? undefined : kernel),
       args,
-      env:
-        kernel === "hermes"
-          ? {
-              ...process.env,
-              ...env,
-              HERMES_HOME:
-                env?.HERMES_HOME ?? join(cwd, ".agent-host", "hermes-home"),
-            }
-          : env,
+      env,
       cwd,
       ...(kernel !== "codex" ? { elicitation: { form: {} } } : {}),
       bindings:

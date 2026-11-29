@@ -30,13 +30,11 @@ it("keeps a held lease without writing until its second half, and refuses anothe
 it("keeps file-backed leases exclusive without adding heartbeat frames to the replicated database", () => {
   const root = mkdtempSync(join(tmpdir(), "router-lease-"));
   const file = join(root, "agent.sqlite");
-  const old = new DurableStore(file, "test");
-  old.acquireLease("previous", 1000);
-  old.close();
   vi.stubEnv("AGENT_LOCAL_LEASE_DIR", join(root, "local"));
   try {
     const first = new DurableStore(file, "test"), second = new DurableStore(file, "test");
     try {
+      first.acquireLease("previous", 1000);
       expect(() => first.acquireLease("new", 30_999)).toThrow("connector_store_already_in_use");
       first.acquireLease("new", 31_000);
       first.db.exec("PRAGMA main.wal_checkpoint(TRUNCATE)");

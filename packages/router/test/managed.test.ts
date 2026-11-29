@@ -2,8 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LEGACY_CHANNEL_COLLECTIONS, ManagedService, createManagedApp, type ServiceConfig } from "../src/service/managed.js";
-import { DurableStore } from "../src/communication/store.js";
+import { ManagedService, createManagedApp, type ServiceConfig } from "../src/service/managed.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -49,19 +48,6 @@ describe("owner accounts, Agents and worker instances", () => {
     expect(service.agent(second.id)).toEqual(second);
     expect((await service.create(other, "mac")).owner).toBe(other);
   });
-  it("drops the removed visitor channel ledger once and no longer serves its routes", async () => {
-    const cfg = config();
-    const seed = new DurableStore(join(cfg.stateDir, "registry.sqlite"), cfg.serverName);
-    for (const collection of LEGACY_CHANNEL_COLLECTIONS) seed.set(collection, "legacy", { agentId: "x" });
-    seed.set("agents_unrelated", "kept", true); seed.close();
-    const { service, api } = await setup(cfg);
-    for (const collection of LEGACY_CHANNEL_COLLECTIONS) expect(service.store.entries(collection)).toEqual([]);
-    expect(service.store.get("agents_unrelated", "kept")).toBe(true);
-    expect(service.store.get("meta", "legacy_channels_removed")).toBe(1);
-    const agent = await service.create(owner, "helper");
-    expect((await api(`${root}/agents/${agent.id}/channels`)).status).toBe(404);
-    expect((await api(`${root}/agents/${agent.id}/channels/email/events`)).status).toBe(404);
-  });
   it("limits requests before auth and ignores untrusted forwarded IPs", async () => {
     const { service, api, base } = await setup();
     const agent = await service.create(owner, "coder");
@@ -86,8 +72,8 @@ describe("owner accounts, Agents and worker instances", () => {
     const a = await api(`${root}/agents`, "alice", "POST", { name: "coder" });
     const b = await api(`${root}/agents`, "alice", "POST", { name: "researcher" });
     expect(a.status).toBe(201); expect(b.status).toBe(201);
-    expect(a.data.owner).toBe(owner); expect(a.data.matrixId).not.toBe(b.data.matrixId);
-    expect(a.data.matrixId).toBe(`@_ar_${a.data.id.replaceAll("-", "")}:example.test`);
+    expect(a.data.owner).toBe(owner); expect(a.data.runtimeId).not.toBe(b.data.runtimeId);
+    expect(a.data.runtimeId).toBe(`@_ar_${a.data.id.replaceAll("-", "")}:example.test`);
     expect(a.data.address).toBe("alice/coder@example.test");
     expect(a.data).not.toHaveProperty("matrix");
     expect((await api(`${root}/agents`, "alice", "POST", { name: "coder" })).data.id).toBe(a.data.id);

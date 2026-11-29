@@ -30,7 +30,7 @@ import { CHAT, withChat } from "./fixtures/chat-channel.js";
  */
 const FIXTURE = fileURLToPath(new URL("./fixtures/session-fingerprints.json", import.meta.url));
 const agent: ManagedAgent = { id: "11111111-1111-4111-8111-111111111111", owner: "@alice:example.test", name: "helper",
-  address: "alice/helper@example.test", matrixId: "@_ar_11111111111141118111111111111111:example.test",
+  address: "alice/helper@example.test", runtimeId: "@_ar_11111111111141118111111111111111:example.test",
   createdAt: "2026-01-01T00:00:00.000Z", status: "active" };
 class Host implements HostPort {
   identity = "fixture-host";
@@ -59,8 +59,8 @@ async function until(predicate: () => boolean, ms = 20_000) {
 describe("session fingerprints of an existing configuration", () => {
   it("are what they were before owner routes, owner requests, senders and text delivery", async () => {
     const directory = mkdtempSync(join(tmpdir(), "router-fingerprints-")); cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-    const store = new DurableStore(":memory:", agent.matrixId); cleanup.push(() => store.close());
-    const runtime = new AgentRuntime(agent.matrixId, store), host = new Host();
+    const store = new DurableStore(":memory:", agent.runtimeId); cleanup.push(() => store.close());
+    const runtime = new AgentRuntime(agent.runtimeId, store), host = new Host();
     runtime.start(); cleanup.push(() => runtime.stop());
     const config = agentChannelConfigSchema.parse({ agentId: agent.id, connections: [],
       host: { binding: "default", runtimeId: "codex", instanceName: "channel-host", instructions: "You are the fixture agent." } });

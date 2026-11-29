@@ -31,7 +31,7 @@ def selected(agency, name):
 
 def build(directory, output):
     files = {name: ((ROOT / source).read_bytes(), 0o644) for name, source in (
-        ("install.sh", "install-skills.sh"), ("install.mjs", "install-skills.mjs"), ("previous-trees.json", "previous-trees.json"))}
+        ("install.sh", "install-skills.sh"), ("install.mjs", "install-skills.mjs"))}
     provenance = []
     for repo, tag, commit, digest in SOURCES:
         org = repo.split("/")[0]

@@ -14,6 +14,7 @@ export interface ConnectionConfig {
   kind: string;
   owner: string;
   label?: string;
+  usage?: ConnectionUsage;
   settings?: Record<string, Json>;
   /** Write calls whose arguments contain exactly these values run without a grant. */
   autoApprove?: Array<{ tool: string; match: Record<string, Json> }>;

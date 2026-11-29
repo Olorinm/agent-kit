@@ -51,9 +51,9 @@ try {
 }
 ```
 
-`instructions` are stable; `context` is the current product state, supplied on every turn. An ACP kernel has no separate instruction field, so the instructions precede the first prompt this process sends to a session and the first one after a compaction; later prompts carry the context only. A product can also supply native text/image/skill/mention input items. Native `thread` and `turn` options preserve controls such as model, effort, sandbox policy, output schema and collaboration mode without inventing equivalent features for other Kernels. Passing an option does not establish that it has been verified in every environment.
+`instructions` are stable; `context` is the current product state, supplied on every turn. Antigravity receives the duty in its ACP session system prompt. Other ACP adapters track the accepted duty on the session binding and resend it after a change or confirmed compaction. A product can also supply native text/image/skill/mention input items. Native `thread` and `turn` options preserve controls such as model, effort, sandbox policy, output schema and collaboration mode without inventing equivalent features for other Kernels. Passing an option does not establish that it has been verified in every environment.
 
-`createAgent({ kernel, options })` selects any of the nine adapters. TypeScript retains the selected adapter's native options and methods; existing direct imports still work. Hermes defaults to its configured TUI Gateway command; select `transport: 'acp'` for the official canonical `hermes acp` viewer. OpenClaw requires its Gateway connection. The [capability API](capabilities.md) describes common operations and limits without starting a process. Native request formats remain available; `onInteraction` handles common approvals and questions while retaining the native request.
+`createAgent({ kernel, options })` selects any of the nine adapters. TypeScript retains the selected adapter's native options and methods; existing direct imports still work. Hermes defaults to the canonical Gateway viewer via `hermes acp`. Select `transport: 'stdio'` to launch the TUI gateway command. OpenClaw requires its Gateway connection. The [capability API](capabilities.md) describes common operations and limits without starting a process. Native request formats remain available; `onInteraction` handles common approvals and questions while retaining the native request.
 
 ## Tools and interactions
 
@@ -104,7 +104,7 @@ All adapters accept a product `sessionId`, user `input`, stable `instructions`, 
 | `@olorinm/agent-host/codex` → `CodexAgent` | `command: 'codex'`; authenticated app-server executable |
 | `@olorinm/agent-host/acp` → `AcpAgent` | `command: 'opencode'`, `'kimi'`, `'agy'` or `'dsh'`, default `args: ['acp']`; native credentials |
 | `@olorinm/agent-host/claude` → `ClaudeAgent` | Bundled SDK engine; optional `command`, `env`, `native` SDK options |
-| `@olorinm/agent-host/pi` → `PiAgent` | A Pi `model` or resolver, `cwd`, durable `sessionRoot`; native provider credentials |
+| `@olorinm/agent-host/pi` → `PiAgent` | Optional Pi model, `cwd`, `agentDir`, and `sessionRoot`. Uses native Pi credentials and settings. |
 | `@olorinm/agent-host/hermes` → `HermesAgent` | Python executable and TUI Gateway launch args, isolated persistent `HERMES_HOME`, `exclusiveProfile: true` for product tools |
 | `@olorinm/agent-host/hermes` → `HermesGatewayAgent` | Official `hermes acp` executable/viewer, persistent native profile; shares canonical authority |
 | `@olorinm/agent-host/openclaw` → `OpenClawAgent` | Authenticated Gateway `url` and `token` or `password`; optional product-tool plugin below |
@@ -123,17 +123,13 @@ The factory selects the matching native compaction path for `opencode` and `kimi
 
 `ClaudeAgent` offers the common turn interface. `ClaudeQueryHost` is also exported for products that already project the complete native SDK event stream. It owns query cancellation and request lifetime; the product still owns event storage and domain projections. Native SDK options include hooks, effort, MCP, settings sources and budget. Permission callbacks use native `allow`/`deny`; `AskUserQuestion` requires its structured answers. The SDK's own bypass permission mode bypasses its permission callback; it does not bypass authorization inside a product tool.
 
-### Pi durable sessions
+### Pi coding-agent sessions
 
-Provide `model` and a persistent `sessionRoot`. The native 1.6 harness owns conversations and tool/model execution. `conversation`, `listSessions`, `forkSession`, `steer` and `compact` expose supported native operations. `deleteSession` explicitly reports `pi_durable_native_delete_unsupported`. Use the `pi` entry; the retired Pi 0.85 adapter is no longer shipped.
-
-`onNativeEvent` and the `pi/` notifications retain Host's Pi 1.2 event shapes.
-Pi removed `watchEvents()` in 1.5. Host derives streaming progress from the public conversation view and final entries, nested tool results and task outcomes from stored commits. The callback is attached before Host submits the turn. See the [1.2 event definitions](https://github.com/earendil-works/pi/blob/v1.2.0/packages/durable/src/harness/events.ts) and [upstream migration notes](https://github.com/earendil-works/pi/blob/v1.6.0/packages/durable/CHANGELOG.md#150---2026-11-02).
-
+`PiAgent` uses the Pi coding-agent SDK, its model registry, settings, resource loader and native JSONL sessions. The default session directory is shared with the Pi CLI. Set `sessionRoot` to use a separate session directory. The Host binds each product session to its native Pi ID. Use `agent.sessions` for list, history and fork. Product tools run as SDK custom tools. Native events are available through `onNativeEvent`.
 
 ### Hermes profile and interactions
 
-Launch the Hermes 0.23.3 runtime’s Python 3.14 environment with Gateway args such as `['-u', '-c', "import runpy; import hermes_bootstrap; runpy.run_module('tui_gateway.entry', run_name='__main__')"]`. Install Hermes's official MCP extra through its native package manager in the same profile. A Python package version alone does not establish that its selected runtime environment has MCP enabled.
+For explicit stdio transport, launch the configured Hermes Python environment with Gateway args such as `['-u', '-c', "import runpy; import hermes_bootstrap; runpy.run_module('tui_gateway.entry', run_name='__main__')"]`. Install Hermes's official MCP extra through its native package manager in the same profile. A Python package version alone does not establish that its selected runtime environment has MCP enabled.
 
 A product must own the supplied `HERMES_HOME` before setting `exclusiveProfile: true`: the adapter registers its MCP entry there. The editor defaults to a profile under its own document directory. Native login/provider configuration is still required. Do not share one profile among concurrently running adapters.
 
@@ -149,18 +145,7 @@ Only negotiated model selection is exposed on this surface. ACP has no confirmed
 
 ### OpenClaw product tools
 
-Start a local Gateway with the bundled plugin. In its native configuration, add the installed package's `plugins/openclaw` directory to `plugins.load.paths`, include `agent-host` in `plugins.allow`, and enable `plugins.entries.agent-host`. Keep the native tool policy configured to permit the plugin for the selected agent. For an isolated example, `tools.allow: ['agent-host']` offers only this plugin.
-
-```json
-{
-  "plugins": {
-    "allow": ["agent-host"],
-    "load": { "paths": ["/absolute/path/node_modules/@olorinm/agent-host/plugins/openclaw"] },
-    "entries": { "agent-host": { "enabled": true } }
-  },
-  "tools": { "allow": ["agent-host"] }
-}
-```
+Add the installed package’s `plugins/openclaw` directory to `plugins.load.paths` and enable the `agent-host` entry. If you maintain a plugin allowlist, append `agent-host` to it. For the OpenClaw agent used by Host, append `agent_host_call` to its `tools.alsoAllow` list to enable the optional tool alongside its existing tools.
 
 The plugin declares one native `agent_host_call` tool and forwards the selected product action through a scoped loopback callback. The Gateway and product must be on the same machine. Remote Gateways can run native turns without product tools; this callback transport is not a remote sandbox bridge. Missing plugin or unavailable tools fails before submitting a turn.
 

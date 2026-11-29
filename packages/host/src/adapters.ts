@@ -35,8 +35,8 @@ type ConfigByKernel = {
   agy: { options?: Omit<AcpAgentOptions, "command"> & { command?: string } };
   dsh: { options?: Omit<AcpAgentOptions, "command"> & { command?: string } };
   hermes:
-    | { transport?: "stdio"; options: HermesAgentOptions }
-    | { transport: "acp"; options?: HermesGatewayAgentOptions };
+    | { transport: "stdio"; options: HermesAgentOptions }
+    | { transport?: "acp"; options?: HermesGatewayAgentOptions };
   openclaw: { options: OpenClawAgentOptions };
 };
 export type AgentConfig<K extends Kernel = Kernel> = {
@@ -46,12 +46,12 @@ export type AgentConfig<K extends Kernel = Kernel> = {
 /** Selects the existing adapter without wrapping away native methods or options. */
 export function createAgent(config: {
   kernel: "hermes";
-  transport: "acp";
+  transport?: "acp";
   options?: HermesGatewayAgentOptions;
 }): HermesGatewayAgent;
 export function createAgent(config: {
   kernel: "hermes";
-  transport?: "stdio";
+  transport: "stdio";
   options: HermesAgentOptions;
 }): HermesAgent;
 export function createAgent<K extends Kernel>(
@@ -76,10 +76,11 @@ export function createAgent(config: AgentConfig): AgentsByKernel[Kernel] {
     case "dsh":
       return new AcpAgent({
         ...config.options,
+        args: config.options?.args ?? (config.kernel === "agy" ? ["acp", "--process-per-session"] : undefined),
         command: config.options?.command ?? config.kernel,
       });
     case "hermes":
-      return config.transport === "acp"
+      return config.transport !== "stdio"
         ? new HermesGatewayAgent(config.options)
         : new HermesAgent(config.options);
     case "openclaw":

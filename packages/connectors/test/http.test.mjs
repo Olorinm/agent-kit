@@ -17,7 +17,7 @@ async function boot(t) {
   file("config.json", JSON.stringify({
     listen: { host: "127.0.0.1", port: 0 }, stateDirectory: "http-state", encryption: { provider: "development-file", keyFile: "sealing.key" },
     trust: { issuer: s.trust.issuer, audience: s.trust.audience, callerKeys: "caller.jwks.json", authorityKeys: "authority.jwks.json" },
-    connections: s.connections,
+    connections: s.connections.map(c => c.id === "alice-notes" ? { ...c, usage: "owner_private" } : c),
   }));
   const started = await start(loadConfig(join(s.directory, "config.json")), [s.connector]);
   t.after(async () => { await started.close(); s.cleanup(); });
@@ -33,7 +33,8 @@ async function connect(url, token) {
 test("MCP: tools, direct reads and approval-bound writes over HTTP", async (t) => {
   const s = await boot(t);
   const client = await connect(s.url, await s.callerToken({ connections: ["alice-notes"] }));
-  const { tools } = await client.listTools();
+  const { tools, _meta } = await client.listTools();
+  assert.deepEqual(_meta["io.github.olorinm/assigned-connections"], [{ id: "alice-notes", kind: "notes", usage: "owner_private" }]);
   assert.deepEqual(tools.map((tool) => [tool.name, tool.annotations?.readOnlyHint]), [["alice_notes__list", true], ["alice_notes__subject", false], ["alice_notes__send", false], ["operation_status", true]]);
   assert.equal((await client.callTool({ name: "alice_notes__list", arguments: {} })).structuredContent.status, "completed");
   const pending = (await client.callTool({ name: "alice_notes__send", arguments: { to: "carol", text: "invoice" } })).structuredContent;

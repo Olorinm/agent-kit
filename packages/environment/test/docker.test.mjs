@@ -81,7 +81,7 @@ test("create builds the template once and passes labels, ports, environment and 
   const f = await fixture(t, { ports: [37420, 2222] });
   const ref = await f.provider.create({
     template: "node24", timeoutSeconds: 600, onTimeout: "pause", env: { KEY: "a=b c" }, metadata: { owner: "one", note: "x y" },
-    modelServices: ["openai"], modelAccounts: { openai: ["account"] },
+    modelAccounts: { openai: ["account"] },
   });
   await f.provider.create({ template: "node24" });
   assert.equal(ref.provider, "local");
@@ -125,7 +125,7 @@ test("list filters by metadata labels and by provider; container states map to e
   assert.equal((await f.provider.info(one.id)).state, "paused");
   assert.equal((await f.calls("stop")).length, 1);
   assert.equal((await f.provider.resume(one.id)).state, "running");
-  assert.equal((await f.provider.resume(one.id, 900, { modelServices: ["anthropic"] })).state, "running");
+  assert.equal((await f.provider.resume(one.id, 900, {  })).state, "running");
   assert.equal((await f.calls("start")).length, 4);
   await f.patch(state => { state.containers[`agent-environment-local-${two.id}`].status = "created"; });
   assert.equal((await f.provider.info(two.id)).state, "unknown");

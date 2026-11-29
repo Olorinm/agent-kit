@@ -96,7 +96,7 @@ class CloudflareProvider implements EnvironmentProvider {
     return values.map(x => this.project(x)).filter(x => Object.entries(metadata).every(([k, v]) => x.metadata[k] === v));
   }
   async resume(id: string, timeoutSeconds = 600, options: ResumeOptions = {}) {
-    return this.project(await (await this.request(this.path(id, "/resume"), "POST", { timeoutSeconds, modelServices: options.modelServices, modelAccounts: options.modelAccounts, modelCredentials: options.modelCredentials, codexAuthUsers: options.codexAuthUsers })).json());
+    return this.project(await (await this.request(this.path(id, "/resume"), "POST", { timeoutSeconds, modelAccounts: options.modelAccounts, modelCredentials: options.modelCredentials, codexAuthUsers: options.codexAuthUsers })).json());
   }
   async getModelCredential(id: string): Promise<ModelCredentialInfo | null> {
     if (!CREDENTIAL_ID.test(id)) throw new EnvironmentError("invalid_credential_id", "Invalid model credential ID.");

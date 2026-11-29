@@ -39,7 +39,7 @@ const owner = "@owner:example.test", person = personId(owner), ownerMain = legac
 async function harness() {
   const store = new DurableStore(":memory:", "agent"); cleanup.push(() => store.close());
   const ledger = AgentLedger.open(store);
-  const work = new CliWork(store, () => "allow"), core = new CommunicationCore("agent", store, work);
+  const work = new CliWork(store), core = new CommunicationCore("agent", store, work);
   core.ownerPersonId = person;
   const feishu = new Adapter("feishu"), web = new WebChannel(core, owner);
   core.register({ id: "feishu", ownerAddresses: ["owner-feishu"] }, feishu);

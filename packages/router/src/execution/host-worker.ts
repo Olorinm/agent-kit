@@ -10,7 +10,7 @@ import type { HostAdmission, HostCall, HostPort, HostStartInput } from "./host.j
 import { HOST_OFFLINE, runtimeWorkingDirectory } from "./host.js";
 import type { HostTools, HostToolResult } from "./tools.js";
 import type { WorkDependencyWait } from "./sessions.js";
-import { AgentLedger, type TurnState } from "../ledger/ledger.js";
+import { AgentLedger, type CardRecord, type TurnState } from "../ledger/ledger.js";
 import { cardBody, cardKind, cardOriginLine, STEER_COMMAND, STOP_COMMAND, type CardOrigin, type LedgerControl } from "../ledger/control.js";
 import { delivered, toolDelivery, type WorkInput, type WorkSender } from "./delivery.js";
 
@@ -18,7 +18,7 @@ interface ToolReceipt { hash: string; phase: "executing" | "completed" | "uncert
 
 /** Collection holding an agent's default native settings, written through `WorkSessions.setDefaultSettings`. */
 export const DEFAULT_SETTINGS = "execution_default_settings";
-export interface ExecutionSession { sessionId: string; runtimeId: string; tools?: false; channelTools?: boolean; }
+export interface ExecutionSession { sessionId: string; runtimeId: string; channelTools?: boolean; }
 
 export interface RunBinding {
   claimId: string; taskId: string; contextId: string; sessionId: string; input: string;
@@ -232,8 +232,8 @@ export class HostWorker {
           const channelAllowed = this.tools?.allowed(claim.contextId, claim.id) === true;
           // Only trusted internally admitted work may reuse a catalog without a new channel message.
           // A forged external context ID must never inherit its owner's tool definitions.
-          const withTools = !restricted && Boolean(this.tools) && savedSession.tools !== false && (authored ? savedSession.channelTools ?? channelAllowed : channelAllowed);
-          if (savedSession.tools !== false && savedSession.channelTools === undefined && (channelAllowed || authored))
+          const withTools = !restricted && Boolean(this.tools) && savedSession.channelTools !== false && (authored ? savedSession.channelTools ?? channelAllowed : channelAllowed);
+          if (savedSession.channelTools === undefined && (channelAllowed || authored))
             this.store.set("execution_sessions", claim.contextId, { ...savedSession, channelTools: withTools });
           const admission = authored?.admission ?? this.options.admission?.(claim.contextId, claim.id);
           const delivered = admission && admission.kind !== "owner" && authored?.mode !== "compact"
@@ -307,11 +307,10 @@ export class HostWorker {
         this.ledger(() => this.control?.observe(binding!.runId!, calls));
         return;
       }
-      for (const { id, value } of this.store.entries<any>("communication_questions")) if (value.call.runId === binding.runId) {
-        this.store.set("communication_questions", id, { ...value, closed: true });
-        if (!this.control) this.ledger((ledger) => ledger.cardStatus(HostWorker.card(value.call), "expired"));
-      }
-      this.ledger(() => this.control?.ended(binding!.runId!));
+      this.ledger(ledger => {
+        if (this.control) this.control.ended(binding!.runId!);
+        else for (const card of ledger.openCards({ runId: binding!.runId! })) ledger.cardStatus(card.cardId, "expired");
+      });
       this.pendingByRun.delete(binding.runId); this.refreshPending();
       this.validate();
       const current = this.work.inspect(claim.claimId);
@@ -397,7 +396,7 @@ export class HostWorker {
   private session(contextId: string): ExecutionSession {
     const existing = this.store.get<ExecutionSession>("execution_sessions", contextId);
     if (existing) {
-      if (!existing.sessionId || !existing.runtimeId || (existing.tools !== undefined && existing.tools !== false)) throw new Error("invalid_execution_session");
+      if (!existing.sessionId || !existing.runtimeId || (existing.channelTools !== undefined && typeof existing.channelTools !== "boolean")) throw new Error("invalid_execution_session");
       return existing;
     }
     const session = { sessionId: `h-${digest(key(this.agentId, this.instanceId, contextId)).slice(0, 40)}`, runtimeId: this.runtimeId };
@@ -445,35 +444,33 @@ export class HostWorker {
    */
   private present(binding: RunBinding, call: HostCall) {
     const core = this.communication!, input = core.input(binding.taskId), cardId = HostWorker.card(call);
-    if (input ? this.store.get("communication_questions", call.id) : AgentLedger.open(this.store).card(cardId)) return;
-    const view = interaction(call), origin = this.origin(binding.taskId);
-    // Whoever decides sees whose turn this is before what it asks for.
-    const question = origin ? `${cardOriginLine(origin)}\n${view.text}` : view.text;
-    const buttons = view.choices.map((choice, index) => {
-      const token = digest(key(call.id, String(index))).slice(0, 32);
-      if (input) this.store.set("communication_actions", token, { callId: call.id, result: choice.result });
-      return { label: choice.label, token };
-    });
-    let noticeId: string | undefined;
-    if (input) {
-      const nativeButtons = core.capabilities(binding.taskId)?.buttons;
-      // An approval is decided by a button; a channel without buttons shows the request and points to the web console.
-      const choices = buttons.length && !nativeButtons && !view.approval ? "\n" + buttons.map((button, index) => `${index + 1}. ${button.label}`).join("\n") : "";
-      const instructions = view.sensitive ? "" : view.approval ? `\n${nativeButtons ? APPROVAL_BY_BUTTON : APPROVAL_ELSEWHERE}` : buttons.length ? nativeButtons ? "\n可点击选项，或直接回复选项名称/编号。" : "\n请回复选项名称或编号。" : "\n请直接回复答案；多个问题请用 JSON 按问题填写。";
-      const text = question + choices + instructions;
-      noticeId = core.notice(input, text, `question:${call.id}`, { text, ...(nativeButtons ? { buttons } : {}) });
-      this.store.set("communication_questions", call.id, { call, taskId: binding.taskId, conversationId: binding.contextId, source: input.source, connectionId: input.connectionId, noticeId, closed: false });
-    }
-    this.ledger((ledger) => {
-      const sessionKey = ledger.sessionForContext(binding.contextId) ?? (input ? undefined : ledger.turn(binding.taskId)?.sessionKey);
-      if (!sessionKey || ledger.card(cardId)) return;
+    const ledger = core.ledger;
+    ledger.atomic(() => {
+      if (ledger.card(cardId)) return;
+      const sessionKey = ledger.sessionForContext(binding.contextId) ?? ledger.turn(binding.taskId)?.sessionKey;
+      if (!sessionKey) return;
+      const view = interaction(call), origin = this.origin(binding.taskId);
+      // Whoever decides sees whose turn this is before what it asks for.
+      const question = origin ? `${cardOriginLine(origin)}\n${view.text}` : view.text;
+      const buttons = view.choices.map((choice, index) => ({
+        label: choice.label, token: digest(key(cardId, String(index))).slice(0, 32),
+      }));
+      let noticeId: string | undefined;
+      if (input) {
+        const nativeButtons = core.capabilities(binding.taskId)?.buttons;
+        // An approval is decided by a button; a channel without buttons shows the request and points to the web console.
+        const choices = buttons.length && !nativeButtons && !view.approval ? "\n" + buttons.map((button, index) => `${index + 1}. ${button.label}`).join("\n") : "";
+        const instructions = view.sensitive ? "" : view.approval ? `\n${nativeButtons ? APPROVAL_BY_BUTTON : APPROVAL_ELSEWHERE}` : buttons.length ? nativeButtons ? "\n可点击选项，或直接回复选项名称/编号。" : "\n请回复选项名称或编号。" : "\n请直接回复答案；多个问题请用 JSON 按问题填写。";
+        const text = question + choices + instructions;
+        noticeId = core.notice(input, text, `question:${call.id}`, { text, ...(nativeButtons ? { buttons } : {}) });
+      }
       const kind = cardKind(call, Boolean(view.sensitive)), deadline = Date.parse(call.deadlineAt);
       const card = cardBody({ cardId, agentId: this.agentId, turnId: binding.taskId, claimId: binding.claimId, call, text: question,
         choices: view.choices.map((choice) => choice.label), kind, ...(origin ? { origin } : {}) });
       const event = ledger.append(sessionKey, { kind: "card", role: "assistant", senderType: "agent", senderId: this.agentId, turnId: binding.taskId,
         idempotencyKey: `card:${cardId}`, body: { card } }).event;
       ledger.addCard({ cardId, callId: call.id, runId: call.runId, claimId: binding.claimId, turnId: binding.taskId, sessionKey, eventId: event.eventId,
-        kind, deadlineAt: Number.isFinite(deadline) ? deadline : null });
+        kind, deadlineAt: Number.isFinite(deadline) ? deadline : null, route: input?.id });
       buttons.forEach((button, index) => ledger.addCardToken(button.token, cardId, String(index), view.choices[index]!.result));
       if (noticeId) ledger.attachDelivery(noticeId, event.eventId);
     });
@@ -484,19 +481,23 @@ export class HostWorker {
     const core = this.communication;
     return core?.isOwnerInput(input) ? core.ownerPersonId ?? null : core?.persons?.(input.connectionId, input.source.sender) ?? null;
   }
+  private async deliverChannelAnswer(input: ChannelInput, card: CardRecord) {
+    const core = this.communication!;
+    if (card.status === "pending") {
+      await this.host.resolve(card.runId, card.callId, card.result);
+      core.ledger.atomic(() => {
+        if (this.control) this.control.commit(card, card.result);
+        else core.ledger.cardStatus(card.cardId, "answered", { summary: card.summary });
+      });
+    }
+    core.notice(input, "已收到回答，继续执行。", "answer");
+    return true;
+  }
   async handleInput(input: ChannelInput): Promise<boolean> {
     const core = this.communication; if (!core) return false;
-    const text = input.source.text.trim();
-    const receipt = this.store.get<{ runId: string; callId: string; result: unknown; complete: boolean }>("communication_control_receipts", input.id);
-    if (receipt) {
-      if (!receipt.complete) { await this.host.resolve(receipt.runId, receipt.callId, receipt.result); this.store.set("communication_control_receipts", input.id, { ...receipt, complete: true }); }
-      const question = this.store.get<any>("communication_questions", receipt.callId);
-      if (question) this.store.set("communication_questions", receipt.callId, { ...question, closed: true });
-      this.ledger((ledger) => this.control ? this.control.commitChat({ runId: receipt.runId, id: receipt.callId }, { by: this.answerer(input), result: receipt.result })
-        : ledger.cardStatus(HostWorker.card({ runId: receipt.runId, id: receipt.callId } as HostCall), "answered"));
-      core.notice(input, "已收到回答，继续执行。", "answer");
-      return true;
-    }
+    const ledger = core.ledger, text = input.source.text.trim(), answerKey = `channel:${input.id}`;
+    const receipt = ledger.cardByAnswer(answerKey);
+    if (receipt && typeof receipt.route === "string") return this.deliverChannelAnswer(input, receipt);
     const active = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value).reverse().find((item) => this.sessionOf(item.contextId) === input.conversationId && item.phase === "running");
     if (STOP_COMMAND.test(text)) {
       const task = active?.taskId ?? this.work.list().find((item) => this.sessionOf(item.contextId) === input.conversationId)?.id;
@@ -512,40 +513,35 @@ export class HostWorker {
       else { try { await this.host.steer(active.runId, text.replace(/^\/steer\s+/i, "")); core.notice(input, "补充内容已交给当前运行。", "steer"); } catch { core.notice(input, "所选执行内核不支持即时补充；请停止后继续对话。", "steer-unavailable"); } }
       return true;
     }
-    let action: { callId: string; result: unknown } | undefined;
-    if (input.source.action) action = this.store.get("communication_actions", input.source.action.token);
-    const candidates = this.store.entries<any>("communication_questions").map(({ value }) => value).filter((item) =>
-      !item.closed && this.sessionOf(item.conversationId) === input.conversationId && (item.connectionId === input.connectionId && item.source.sender === input.source.sender || core.isOwnerInput(input) && core.isOwnerTask(item.conversationId, item.taskId)) &&
-      (!input.source.quoted?.messageId || AgentLedger.open(this.store).delivery(item.noticeId)?.platformMessageId?.split(",").includes(input.source.quoted.messageId)) &&
-      (!action || item.call.id === action.callId) && Date.parse(item.call.deadlineAt) > Date.now() &&
-      // Text never answers an approval: while only approvals wait, a message is an ordinary message.
-      (action || !interaction(item.call).approval));
-    if (!candidates.length) return false;
+    if (!active?.runId) return false;
+    const action = input.source.action ? ledger.cardToken(input.source.action.token) : undefined;
+    if (input.source.action && !action) return false;
+    const quote = input.source.quoted?.messageId;
+    const cards = ledger.openCards({ sessionKey: input.conversationId }).filter(card => {
+      if (card.runId !== active.runId || typeof card.route !== "string" || (card.deadlineAt !== null && card.deadlineAt <= Date.now())) return false;
+      if (action ? card.cardId !== action.card_id : card.kind === "approval" || card.kind === "connector_approval") return false;
+      const original = core.inputById(card.route);
+      if (!original || !(original.connectionId === input.connectionId && original.source.sender === input.source.sender ||
+        core.isOwnerInput(input) && core.isOwnerInput(original))) return false;
+      return !quote || ledger.deliveriesFor(card.eventId).some(delivery => delivery.connectionId === input.connectionId && delivery.platformMessageId?.split(",").includes(quote));
+    });
+    if (!cards.length) return false;
+    const pending = await this.host.calls(active.runId);
+    const candidates = cards.flatMap(card => {
+      const call = pending.find(item => item.runId === card.runId && item.id === card.callId && item.status === "pending");
+      return call && (action || !interaction(call).approval) ? [{ card, call }] : [];
+    });
+    if (!candidates.length) return Boolean(action);
     if (candidates.length !== 1) { core.notice(input, "有多个问题等待回答，请点击对应问题的选项。", "ambiguous-question"); return true; }
-    const question = candidates[0], call: HostCall = question.call;
-    if (!active?.runId || active.runId !== call.runId) return false;
-    const live = (await this.host.calls(call.runId)).find((item) => item.id === call.id && item.status === "pending");
-    if (!live) { this.store.set("communication_questions", call.id, { ...question, closed: true }); return Boolean(input.source.action); }
-    if (interaction(call).sensitive) { core.notice(input, "请在 Host 原生交互入口完成敏感输入。", "native-sensitive-input"); return true; }
+    const { card, call } = candidates[0]!, view = interaction(call);
+    if (view.sensitive) { core.notice(input, "请在 Host 原生交互入口完成敏感输入。", "native-sensitive-input"); return true; }
     let result;
-    try { result = action ? action.result : interaction(call).answer(text.replace(/^\/answer\s+/i, "")); }
+    try { result = action ? JSON.parse(String(action.result)) : view.answer(text.replace(/^\/answer\s+/i, "")); }
     catch { core.notice(input, "答案格式不正确，请根据问题中的选项或填写说明重试。", "invalid-answer"); return true; }
-    const by = this.answerer(input);
-    const summary = action ? interaction(call).choices.find((choice) => JSON.stringify(choice.result) === JSON.stringify(result))?.label ?? "" : Array.from(text).slice(0, 140).join("");
-    // The first answer from any surface wins (ADR 16.1): a card answered in the web or run view makes this one stale.
-    let gate: string | undefined;
-    this.ledger(() => { gate = this.control?.planChat(call, { inputId: input.id, by, result, summary }); });
-    if (gate === "stale") {
-      this.store.set("communication_questions", call.id, { ...question, closed: true });
-      core.notice(input, "这个问题已在其他入口回答。", "answer-stale"); return true;
-    }
-    const planned = { runId: call.runId, callId: call.id, result, complete: false };
-    this.store.set("communication_control_receipts", input.id, planned);
-    await this.host.resolve(call.runId, call.id, result);
-    this.store.set("communication_control_receipts", input.id, { ...planned, complete: true });
-    this.store.set("communication_questions", call.id, { ...question, closed: true });
-    this.ledger((ledger) => this.control ? this.control.commitChat(call, { by, result, summary }) : ledger.cardStatus(HostWorker.card(call), "answered", { summary }));
-    core.notice(input, "已收到回答，继续执行。", "answer"); return true;
+    const summary = action ? view.choices[Number(action.choice_id)]?.label ?? "" : Array.from(text).slice(0, 140).join("");
+    const gate = ledger.atomic(() => ledger.planAnswer(card.cardId, { key: answerKey, by: this.answerer(input), result, summary, surface: "channel" }));
+    if (gate === "taken" || gate === "closed") { core.notice(input, "这个问题已在其他入口回答。", "answer-stale"); return true; }
+    return this.deliverChannelAnswer(input, ledger.cardRecord(card.cardId)!);
   }
   status() { return { instanceId: this.instanceId, runtimeId: this.runtimeId, error: this.lastError || null,
     runs: this.store.entries<RunBinding>("communication_runs").slice(-100).map(({ value }) => ({ claimId: value.claimId, taskId: value.taskId,

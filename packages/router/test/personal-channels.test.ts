@@ -38,7 +38,7 @@ const route: ReplyRoute = { connectionId: "channel", target: "chat", messageId: 
 
 describe("official channel contracts", () => {
   it("admits Feishu group mentions from the owner anywhere and from listed senders in listed groups only", async () => {
-    const store = new DurableStore(":memory:", "agent"), work = new CliWork(store, () => "allow");
+    const store = new DurableStore(":memory:", "agent"), work = new CliWork(store);
     const core = new CommunicationCore("agent", store, work);
     const channel = new FeishuChannel({ appId: "fixture", appSecret: "fixture" });
     vi.spyOn(channel.channel.rawClient, "request").mockResolvedValue({ code: 0, bot: { open_id: "bot", app_name: "Test" } });

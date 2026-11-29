@@ -53,6 +53,7 @@ export class JsonRpcRequestFailure extends Error {
     readonly kind: JsonRpcRequestFailureKind,
     readonly method: string,
     message: string,
+    readonly code?: number,
   ) {
     super(message);
     this.name = "JsonRpcRequestFailure";
@@ -342,6 +343,7 @@ export class StdioJsonRpcClient {
           "remote",
           pending.method,
           `${response.error.message || `${pending.method} failed`}${data}`,
+          response.error.code,
         ),
       );
       return;

@@ -47,7 +47,6 @@ export interface AcpRunRequest {
   config?: JsonObject;
   additionalDirectories?: string[];
   signal?: AbortSignal;
-  bindingFingerprint?: string;
   bindings?: BindingStore;
   onRequest?(
     request: Parameters<JsonRpcRequestHandler>[0],
@@ -60,6 +59,7 @@ export interface AcpRunRequest {
 }
 export interface AcpAgentOptions {
   command: string;
+  onSessionNotification?: import("../agent.js").SessionNotificationHandler;
   args?: string[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;
@@ -71,11 +71,9 @@ export interface AcpAgentOptions {
   controlRequestTimeoutMs?: number;
   initializationTimeoutMs?: number;
   cancellationGraceMs?: number;
-  promptPayload?: "prompt" | "content-and-prompt";
   resumeSessions?: boolean;
   /** Caller-owned tool transport. Keep its native MCP descriptor stable when the harness freezes session configuration. */
   toolBridgeProvider?: AcpHostToolBridgeProvider;
-  setModelFailure?: "ignore" | "error";
   /** Select the native compaction implementation; no substitute conversation is created. */
   compaction?: "opencode" | "kimi";
 }
@@ -90,16 +88,12 @@ export class AcpAgent {
     StdioJsonRpcClient,
     Set<string>
   >();
-  /** Native sessions in this process that already received the stable instructions. */
-  private readonly instructedSessions = new WeakMap<
-    StdioJsonRpcClient,
-    Set<string>
-  >();
   private readonly capabilities = new WeakMap<StdioJsonRpcClient, JsonObject>();
   private readonly initialization = new WeakMap<
     StdioJsonRpcClient,
     JsonObject
   >();
+  private readonly modes = new WeakMap<StdioJsonRpcClient, Map<string, JsonObject>>();
   private readonly commands = new WeakMap<
     StdioJsonRpcClient,
     Map<string, JsonObject[]>
@@ -120,8 +114,19 @@ export class AcpAgent {
   private readonly catalogSession = new WeakMap<StdioJsonRpcClient, string>();
   private readonly catalogRead = new WeakMap<StdioJsonRpcClient, Promise<void>>();
   private readonly catalogUpdated = new WeakMap<StdioJsonRpcClient, number>();
+  // ACP states a model's reasoning levels only while a session has that model selected.
+  // `null`: the harness was asked and stated none of its own for the model.
+  private readonly efforts = new WeakMap<StdioJsonRpcClient, Map<string, string[] | null>>();
   private readonly leases = new Map<StdioJsonRpcClient, number>();
   private readonly retired = new Set<StdioJsonRpcClient>();
+  private readonly steering = new Map<string, (text: string) => Promise<JsonValue | undefined>>();
+
+  async steer(sessionId: string, text: string) {
+    const send = this.steering.get(sessionId);
+    if (!send) throw new Error("no_active_turn");
+    return send(text);
+  }
+
   private readonly active = new Map<string, AbortController>();
   private readonly bridge: AcpHostToolBridgeProvider;
   get sessions(): SessionManager {
@@ -159,6 +164,7 @@ export class AcpAgent {
           // Native ACP load replays its transcript. A separate process keeps that replay out of active turns.
           const reader = new AcpAgent({
             ...this.options,
+            onSessionNotification: undefined,
             bindings: new MemoryBindingStore(),
             toolBridgeProvider: this.bridge,
           });
@@ -246,10 +252,11 @@ export class AcpAgent {
       });
       this.client = client;
       this.openedSessions.set(client, new Set());
-      this.instructedSessions.set(client, new Set());
       // Configuration/commands may arrive before session/new returns or while idle.
       client.addNotificationHandler((notification) => {
         const params = object(notification.params);
+        const root = notification.method === "opencode/session/child_update" ? params.rootSessionId : params.sessionId;
+        if (typeof root === "string") this.options.onSessionNotification?.(root, notification.method, params);
         if (typeof params.sessionId !== "string") return;
         const update = object(params.update);
         if (update.sessionUpdate === "config_option_update")
@@ -278,7 +285,7 @@ export class AcpAgent {
                 fs: { readTextFile: false, writeTextFile: false },
                 terminal: false,
                 session: { compaction: {} },
-                _meta: { "opencode/child-session-updates": true },
+                ...(this.options.compaction === "opencode" ? { _meta: { "opencode/child-session-updates": true } } : {}),
                 ...(this.options.elicitation
                   ? { elicitation: this.options.elicitation }
                   : {}),
@@ -323,7 +330,10 @@ export class AcpAgent {
   }
   /** Discover the model menu without submitting a prompt. */
   async modelOptions(client: StdioJsonRpcClient, cwd: string) {
-    const latest = () => [...(this.selectors.get(client)?.values() ?? [])].at(-1)?.options ?? [];
+    const latest = () => ([...(this.selectors.get(client)?.values() ?? [])].at(-1)?.options ?? []).map(option => {
+      const efforts = this.efforts.get(client)?.get(option.id);
+      return efforts ? { ...option, efforts } : option;
+    });
     if (Date.now() - (this.catalogUpdated.get(client) ?? 0) < 60_000) return latest();
     let pending = this.catalogRead.get(client);
     if (!pending) {
@@ -331,15 +341,31 @@ export class AcpAgent {
         const sessionId = this.catalogSession.get(client);
         const caps = this.getCapabilities(client);
         const sessions = object(caps.sessionCapabilities);
-        const method = sessionId && sessions.resume != null ? "session/resume"
-          : sessionId && caps.loadSession === true ? "session/load" : "session/new";
+        const resume = sessions.resume != null ? "session/resume" : caps.loadSession === true ? "session/load" : undefined;
+        // A kernel with no lifecycle controls can keep one inspection session for this connection.
+        if (sessionId && !resume && !sessions.close && !sessions.delete) {
+          await this.readEfforts(client, sessionId);
+          this.catalogUpdated.set(client, Date.now());
+          return;
+        }
+        const method = sessionId && resume ? resume : "session/new";
+        const timeout = { timeoutMs: this.options.controlRequestTimeoutMs ?? 30_000 };
         const response = object(await client.request(method, {
           cwd, mcpServers: [], ...(method === "session/new" ? {} : { sessionId }),
-        }, { timeoutMs: this.options.controlRequestTimeoutMs ?? 30_000 }));
+        }, timeout));
         const id = method === "session/new" ? response.sessionId : sessionId;
         if (typeof id !== "string" || !id) throw new Error("native_session_id_missing");
         this.catalogSession.set(client, id);
-        this.rememberModels(client, id, response);
+        try {
+          this.rememberModels(client, id, response);
+          await this.readEfforts(client, id);
+        } finally {
+          const release = sessions.close ? "session/close" : sessions.delete ? "session/delete" : undefined;
+          if (release) {
+            await client.request(release, { sessionId: id }, timeout);
+            if (release === "session/delete" || !resume) this.catalogSession.delete(client);
+          }
+        }
         this.catalogUpdated.set(client, Date.now());
       };
       pending = read().finally(() => this.catalogRead.delete(client));
@@ -347,6 +373,39 @@ export class AcpAgent {
     }
     await pending;
     return latest();
+  }
+  /**
+   * Select each model the harness has not yet described on the inspection session and keep the reasoning
+   * levels it then offers. The session carries no prompt, and its first selection is put back.
+   */
+  private async readEfforts(client: StdioJsonRpcClient, sessionId: string) {
+    const selector = this.selectors.get(client)?.get(sessionId);
+    if (!selector?.configId) return;
+    const first = this.configuration.get(client)?.get(sessionId)?.find(option => option.id === selector.configId)?.currentValue;
+    const select = async (value: string) => {
+      try {
+        this.rememberModels(client, sessionId, object(await client.request(
+          "session/set_config_option", { sessionId, configId: selector.configId!, value },
+          { timeoutMs: this.options.controlRequestTimeoutMs ?? 15_000 },
+        )));
+        return true;
+      } catch (error) {
+        if (error instanceof JsonRpcRequestFailure && error.kind !== "remote") throw error;
+        return false;
+      }
+    };
+    const deadline = Date.now() + 10_000;
+    let moved = false;
+    for (const { id } of selector.options) {
+      const known = this.efforts.get(client) ?? new Map<string, string[] | null>();
+      this.efforts.set(client, known);
+      if (known.has(id)) continue;
+      if (Date.now() >= deadline) break;
+      moved = true;
+      // A harness that answers without restating the selection is not asked again on this connection.
+      if (await select(id) && !known.has(id)) known.set(id, null);
+    }
+    if (moved && typeof first === "string") await select(first);
   }
   /** The native identity, authentication methods and negotiated capabilities. */
   getInitialization(client: StdioJsonRpcClient): JsonObject {
@@ -373,6 +432,11 @@ export class AcpAgent {
     };
   }
   /** Native commands are an extension surface, not Host-defined model prompts. */
+  async sessionCommands(id: string) {
+    const binding = await this.bindings.get(id);
+    if (!binding || !this.client || !this.commands.get(this.client)?.has(binding.threadId)) throw new Error("native_commands_unavailable");
+    return this.getSessionCommands(this.client, binding.threadId);
+  }
   getSessionCommands(
     client: StdioJsonRpcClient,
     sessionId: string,
@@ -520,12 +584,10 @@ export class AcpAgent {
       this.leases.set(client, (this.leases.get(client) ?? 0) + 1);
       signal.throwIfAborted();
       const fingerprint =
-        request.bindingFingerprint ??
         createHash("sha256")
           .update(
             JSON.stringify({
               cwd: resolve(request.cwd),
-              instructions: request.instructions,
               tools: request.tools?.map(({ execute: _, ...spec }) => spec),
               mcpServers: request.mcpServers,
               additionalDirectories: request.additionalDirectories,
@@ -556,8 +618,12 @@ export class AcpAgent {
         toolBinding.activate(bridge);
       }
       const opened = this.openedSessions.get(client)!;
-      // Native sessions in this process that already received the stable instructions.
-      const instructed = this.instructedSessions.get(client) ?? new Set<string>();
+      const instructionsHash = createHash("sha256").update(request.instructions ?? "").digest("hex");
+      const dutyChanged = binding?.instructionsHash !== instructionsHash;
+      const antigravity = object(object(this.getCapabilities(client)._meta).antigravity);
+      const usesSystemPrompt = object(antigravity.systemPrompt).append === true;
+      const systemMeta = usesSystemPrompt
+        ? { _meta: { antigravity: { systemPrompt: { append: request.instructions ?? "" } } } } : {};
       let threadId = binding?.threadId;
       if (
         request.additionalDirectories?.length &&
@@ -565,7 +631,7 @@ export class AcpAgent {
           .additionalDirectories == null
       )
         throw new Error("native_additional_directories_unsupported");
-      if (threadId && !opened.has(threadId)) {
+      if (threadId && (!opened.has(threadId) || (usesSystemPrompt && dutyChanged))) {
         if (this.options.resumeSessions === false)
           throw new Error("native_resume_disabled");
         const canResume =
@@ -580,6 +646,7 @@ export class AcpAgent {
               sessionId: threadId,
               cwd: request.cwd,
               mcpServers,
+              ...systemMeta,
               ...(request.additionalDirectories
                 ? { additionalDirectories: request.additionalDirectories }
                 : {}),
@@ -600,10 +667,11 @@ export class AcpAgent {
             {
               cwd: request.cwd,
               mcpServers,
+              ...systemMeta,
               ...(request.additionalDirectories
                 ? { additionalDirectories: request.additionalDirectories }
                 : {}),
-              ...(request.model ? { model: request.model } : {}),
+              ...(request.model && object(this.getInitialization(client).agentInfo).name !== "hermes-agent" ? { model: request.model } : {}),
             },
             {
               signal,
@@ -618,13 +686,8 @@ export class AcpAgent {
       }
       context.threadId = threadId;
       opened.add(threadId);
-      await bindingStore.set(request.sessionId, {
-        threadId,
-        fingerprint,
-        ...(binding?.configurationSessionId
-          ? { configurationSessionId: binding.configurationSessionId }
-          : {}),
-      });
+      const currentBinding = { ...binding, threadId, fingerprint };
+      await bindingStore.set(request.sessionId, currentBinding);
       await this.setModel(client, threadId, request.model, signal);
       const config = { ...request.config };
       if (request.effort) {
@@ -637,9 +700,15 @@ export class AcpAgent {
         config[selector.id] = request.effort;
       }
       for (const [configId, value] of Object.entries(config)) {
+        const options = this.getSessionConfiguration(client, threadId);
+        if (object(this.getInitialization(client).agentInfo).name === "hermes-agent"
+          && configId !== "mode" && !options.some(option => option.id === configId))
+          throw new Error(`native_config_option_unavailable:${configId}`);
+        const nativeMode = configId === "mode" && this.modes.get(client)?.has(threadId)
+          && !options.some(item => item.id === configId);
         const result = await client.request(
-          "session/set_config_option",
-          { sessionId: threadId, configId, value },
+          nativeMode ? "session/set_mode" : "session/set_config_option",
+          nativeMode ? { sessionId: threadId, modeId: value } : { sessionId: threadId, configId, value },
           { signal, timeoutMs: this.options.controlRequestTimeoutMs ?? 15_000 },
         );
         this.rememberModels(client, threadId, object(result));
@@ -650,7 +719,9 @@ export class AcpAgent {
         threadId,
         resumed: !!binding,
         configuration: [...this.getSessionConfiguration(client, threadId)],
+        commands: [...this.getSessionCommands(client, threadId)],
       });
+      const children = new Set<string>();
       // Replayed updates from session/load are deliberately excluded from the new turn.
       cleanup.push(
         client.addNotificationHandler((notification) => {
@@ -660,6 +731,7 @@ export class AcpAgent {
             params.rootSessionId === threadId;
           if (params.sessionId !== threadId && !childUpdate) return;
           const update = object(params.update);
+          if (childUpdate && typeof params.childSessionId === "string") children.add(params.childSessionId);
           queue.push({
             type: "native.notification",
             runId,
@@ -688,7 +760,7 @@ export class AcpAgent {
       cleanup.push(
         client.addRequestHandler(async (rpc) => {
           const params = object(rpc.params);
-          if (params.sessionId !== threadId) return undefined;
+          if (params.sessionId !== threadId && !(typeof params.sessionId === "string" && children.has(params.sessionId))) return undefined;
           const fallback =
             rpc.method === "elicitation/create"
               ? { action: "cancel" }
@@ -701,7 +773,7 @@ export class AcpAgent {
           if (signal.aborted) return fallback;
           return (
             (await abortable(
-              routeInteraction(request, rpc, context),
+              routeInteraction(request, rpc, { ...context, threadId: params.sessionId as string }),
               signal,
             ).catch(() => undefined)) ?? fallback
           );
@@ -735,10 +807,14 @@ export class AcpAgent {
                 signal: compactSignal,
                 timeoutMs: this.options.requestTimeoutMs,
               });
+        if (result.ok && result.compacted) {
+          const { instructionsHash: _, ...compactedBinding } = currentBinding;
+          await bindingStore.set(request.sessionId, compactedBinding);
+        }
         outcome =
           result.ok && result.compacted
             ? // The summary replaces the conversation: the next turn states the instructions again.
-              (instructed.delete(threadId), { status: "completed" })
+              { status: "completed" }
             : {
                 status: "failed",
                 error: result.error ?? "compaction_not_confirmed",
@@ -762,14 +838,10 @@ export class AcpAgent {
         signal.removeEventListener("abort", cancel);
         if (grace) clearTimeout(grace);
       });
-      // ACP keeps the conversation: the stable instructions reach the native session once, when this process opens
-      // it — a new session, or a resume after a Host restart. Per-turn context still precedes every prompt.
-      const prefix = [
-        instructed.has(threadId) ? undefined : request.instructions,
-        request.context,
-      ]
-        .filter(Boolean)
-        .join("\n\n");
+      const duty = dutyChanged && !usesSystemPrompt
+        ? request.instructions || (binding?.instructionsHash ? "The previous role instructions have been withdrawn." : undefined)
+        : undefined;
+      const prefix = [duty, request.context].filter(Boolean).join("\n\n");
       const input =
         typeof request.input === "string"
           ? [{ type: "text", text: request.input }]
@@ -798,8 +870,10 @@ export class AcpAgent {
         )
       )
         throw new Error("native_blob_resource_unsupported");
-      const prompt = [
-        ...(prefix
+      const first = input[0];
+      const slash = first?.type === "text" && typeof first.text === "string" && /^\/[\w-]+(?:\s|$)/.test(first.text);
+      const prompt: JsonObject[] = [
+        ...(prefix && (!slash || this.isOpenCodeV2(client))
           ? [
               {
                 type: "text",
@@ -812,15 +886,30 @@ export class AcpAgent {
           : []),
         ...input,
       ];
+      if (prefix && !slash && first?.type === "text" && typeof first.text === "string"
+          && object(this.getInitialization(client).agentInfo).name === "deepseek-harness-acp") {
+        prompt.splice(0, 2, { ...first, text: prefix + "\n\n" + first.text });
+      }
+      const extensionSteer = object(object(this.getCapabilities(client)._meta).steering).supported === true;
+      const agySteer = object(this.getInitialization(client).agentInfo).name === "Antigravity ACP Server";
+      if (extensionSteer || agySteer) {
+        const transport = client;
+        const sessionId = threadId;
+        this.steering.set(request.sessionId, async text => {
+          signal.throwIfAborted();
+          const response = await transport.request(extensionSteer ? "_session/steering" : "session/prompt",
+            { sessionId, prompt: [{ type: "text", text }] }, { signal, timeoutMs: this.options.controlRequestTimeoutMs ?? 30_000 });
+          if (extensionSteer && object(response).outcome !== "injected") throw new Error("steer_not_applied");
+          return response;
+        });
+        cleanup.push(() => this.steering.delete(request.sessionId));
+      }
       sent = true;
       const response = await client.request(
         "session/prompt",
         {
           sessionId: threadId,
           prompt,
-          ...(this.options.promptPayload === "content-and-prompt"
-            ? { content: prompt }
-            : {}),
         },
         {
           signal: promptController.signal,
@@ -829,7 +918,8 @@ export class AcpAgent {
       );
       queue.push({ type: "native.response", runId, response });
       // The prompt reached the native session: from here the instructions are part of its conversation.
-      instructed.add(threadId);
+      if (dutyChanged && (usesSystemPrompt || !slash || this.isOpenCodeV2(client)) && object(response).stopReason === "end_turn")
+        await bindingStore.set(request.sessionId, { ...currentBinding, instructionsHash });
       const usage = object(object(response).usage);
       if (Object.keys(usage).length) {
         const counts = Object.fromEntries(
@@ -868,15 +958,12 @@ export class AcpAgent {
           outcomeUnknown: true,
         };
     } catch (error) {
-      if (
-        client &&
-        (sent ||
-          (error instanceof JsonRpcRequestFailure &&
-            ["timeout", "aborted", "transport", "closed"].includes(error.kind)))
-      )
+      const remoteReply = error instanceof JsonRpcRequestFailure && error.kind === "remote" && error.method === "session/prompt";
+      const cancelled = signal.aborted && (!sent || (remoteReply && error.code === -32800));
+      if (client && !remoteReply && (sent || error instanceof JsonRpcRequestFailure && error.kind !== "remote"))
         this.retire(client);
       outcome =
-        signal.aborted && !sent
+        cancelled
           ? { status: "cancelled" }
           : {
               status: "failed",
@@ -904,6 +991,11 @@ export class AcpAgent {
     sessionId: string,
     setup: JsonObject,
   ) {
+    if (setup.modes && typeof setup.modes === "object") {
+      const modes = this.modes.get(client) ?? new Map<string, JsonObject>();
+      modes.set(sessionId, object(setup.modes));
+      this.modes.set(client, modes);
+    }
     if (Array.isArray(setup.configOptions)) {
       const sessions = this.configuration.get(client) ?? new Map();
       sessions.set(sessionId, setup.configOptions.map(object));
@@ -922,12 +1014,25 @@ export class AcpAgent {
         option.type === "select" &&
         (option.category === "model" || option.id === "model"),
     );
-    const values = Array.isArray(selector?.options)
-      ? selector.options.flatMap((value) => {
-          const option = object(value);
-          return Array.isArray(option.options) ? option.options : [option];
+    const choices = (option: JsonObject | undefined) => Array.isArray(option?.options)
+      ? option.options.flatMap((value) => {
+          const choice = object(value);
+          return Array.isArray(choice.options) ? choice.options : [choice];
         })
       : [];
+    const values = choices(selector);
+    if (selector && typeof selector.currentValue === "string" && Array.isArray(setup.configOptions)) {
+      const levels = setup.configOptions.map(object).find(
+        (option) => option.type === "select" && option.category === "thought_level",
+      );
+      const known = this.efforts.get(client) ?? new Map<string, string[] | null>();
+      // An empty value is a harness's "provider default" row, not a level a caller can name.
+      known.set(selector.currentValue, choices(levels).flatMap((value) => {
+        const level = object(value).value;
+        return typeof level === "string" && level ? [level] : [];
+      }));
+      this.efforts.set(client, known);
+    }
     const options = (
       selector
         ? values
@@ -966,23 +1071,14 @@ export class AcpAgent {
       named.length !== 1
         ? model
         : named[0]!.id;
-    try {
-      const result = await client.request(
-        selector?.configId ? "session/set_config_option" : "session/set_model",
-        selector?.configId
-          ? { sessionId, configId: selector.configId, value: modelId }
-          : { sessionId, modelId },
-        { signal, timeoutMs: this.options.controlRequestTimeoutMs ?? 15_000 },
-      );
-      this.rememberModels(client, sessionId, object(result));
-    } catch (error) {
-      if (
-        this.options.setModelFailure !== "ignore" ||
-        signal.aborted ||
-        (error instanceof JsonRpcRequestFailure && error.kind !== "remote")
-      )
-        throw error;
-    }
+    const result = await client.request(
+      selector?.configId ? "session/set_config_option" : "session/set_model",
+      selector?.configId
+        ? { sessionId, configId: selector.configId, value: modelId }
+        : { sessionId, modelId },
+      { signal, timeoutMs: this.options.controlRequestTimeoutMs ?? 15_000 },
+    );
+    this.rememberModels(client, sessionId, object(result));
   }
 }
 function object(value: unknown): JsonObject {
