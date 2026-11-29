@@ -92,7 +92,8 @@ async function handle({ id, method, params }) {
     const active = pending.get(params.sessionId);
     if (active && !active.ignore) {
       pending.delete(params.sessionId);
-      reply(active.id, { stopReason: "cancelled" });
+      if (active.cancelError) send({ id: active.id, error: { code: -32800, message: "Request cancelled" } });
+      else reply(active.id, { stopReason: "cancelled" });
     }
     return;
   }
@@ -102,6 +103,7 @@ async function handle({ id, method, params }) {
       pending.set(params.sessionId, {
         id,
         ignore: text.includes("ignore-cancel"),
+        cancelError: text.includes("error-cancel"),
       });
       update(params.sessionId, "waiting");
       return;

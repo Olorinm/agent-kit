@@ -1,12 +1,11 @@
 import { join } from "node:path";
-import { OWNER_HUB_V2 } from "./schema.js";
 import { DurableStore } from "../communication/store.js";
 import { digest } from "../execution/protocol.js";
 import type { RunBinding } from "../execution/host-worker.js";
 import { WorkError } from "../execution/work.js";
 import { cardSource, conversationKey, legacySession, ulid, type AgentLedger, type LedgerEvent, type LedgerSession } from "./ledger.js";
 import { WEB_CONNECTION, webAccount, webTarget } from "./surfaces.js";
-import { OWNER_HUB_V1 } from "./schema.js";
+import { OWNER_HUB_SCHEMA } from "./schema.js";
 import { HubRooms, isRoomChat } from "./rooms.js";
 
 export interface Actor { type: "person" | "agent" | "system" | "external"; id: string; name: string }
@@ -67,8 +66,7 @@ export class OwnerHub {
   readonly rooms: HubRooms;
   constructor(readonly ownerId: string, path: string, private readonly directory: HubDirectory) {
     this.store = new DurableStore(path, ownerId);
-    this.store.migrate(1, OWNER_HUB_V1);
-    this.store.migrate(2, OWNER_HUB_V2);
+    this.store.transaction(() => this.store.db.exec(OWNER_HUB_SCHEMA));
     this.rooms = new HubRooms(this, directory);
   }
   chatId(agentId: string, session: Pick<LedgerSession, "kind" | "sessionKey"> & Partial<Pick<LedgerSession, "roomId">>) {

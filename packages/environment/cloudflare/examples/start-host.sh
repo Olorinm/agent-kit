@@ -7,10 +7,10 @@ set -eu
 umask 022
 base=/opt/agent-environment
 host_dir=/home/user/.agent-host-service
-export PATH="/opt/agy-1.5.15/bin:/opt/dsh/node_modules/.bin:/opt/agent-host/node_modules/.bin:/opt/codex/node_modules/.bin:$PATH"
+export PATH="/opt/agy-1.5.20/bin:/opt/dsh/node_modules/.bin:/opt/agent-host/node_modules/.bin:/opt/codex/node_modules/.bin:$PATH"
 export HOME=/home/user
 
-if [ ! -f "$base/host-installed" ]; then
+if ! cmp -s "$base/agent-host.sha256" "$base/host-installed"; then
   # Native Rust clients require the system CA bundle; Node's bundled trust
   # store alone does not provide HTTPS verification for the native CLI.
   apt-get update -qq
@@ -20,14 +20,15 @@ if [ ! -f "$base/host-installed" ]; then
   npm install --prefix /opt/agent-host --omit=dev "$base/agent-host.tgz"
   id user >/dev/null 2>&1 || useradd --create-home --uid 1001 user
   mkdir -p /home/user/workspace "$host_dir"
-  touch "$base/host-installed"
+  cp "$base/agent-host.sha256" "$base/host-installed.tmp"
+  mv "$base/host-installed.tmp" "$base/host-installed"
 fi
 
-# A restored sandbox may have a previously installed Codex under the same prefix.
-codex_version=0.171.0
-if [ "$(node -p 'require("/opt/codex/node_modules/@openai/codex/package.json").version' 2>/dev/null || true)" != "$codex_version" ]; then
-  npm install --prefix /opt/codex "@openai/codex@$codex_version"
+if ! (command -v python3 && command -v curl && command -v rg && command -v file) >/dev/null; then
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends python3 curl ripgrep file
 fi
+
 
 # GH_TOKEN is a placeholder installed by the gateway on creation and snapshot restore.
 if [ "${GH_TOKEN:-}" = gateway-managed ] && ! command -v gh >/dev/null 2>&1; then
@@ -80,14 +81,19 @@ uses_kernel() {
   node -e 'const profile = require(process.argv[1]); process.exit(profile.runtimes.some(r => r.kernel === process.argv[2]) ? 0 : 1)' "$host_dir/host.json" "$1"
 }
 
+codex_version=0.172.0
+if uses_kernel codex && [ "$(node -p 'require("/opt/codex/node_modules/@openai/codex/package.json").version' 2>/dev/null || true)" != "$codex_version" ]; then
+  npm install --prefix /opt/codex "@openai/codex@$codex_version"
+fi
+
 # Google publishes the release paths and SHA-512 digests in its platform-specific CLI manifests.
-if uses_kernel agy && [ ! -x /opt/agy-1.5.15/bin/agy ]; then
+if uses_kernel agy && [ ! -x /opt/agy-1.5.20/bin/agy ]; then
   case "$(dpkg --print-architecture)" in
-    amd64) payload=linux-x64/cli_linux_x64.tar.gz; digest=af3f0be58b8475940d79f9abea19e762ecc3d265ea9f56cff8dd805e27ba299b44a305a79504a7ffe6ebdfa29a294c56edc4caed1875990bfaf2fef1508ec8b0 ;;
+    amd64) payload=linux-x64/cli_linux_x64.tar.gz; digest=18f3e9fde2aa605762b1b0950915fa6675ec19c2fbc207119ef20b1e8ff02ff6a85e5c7b90e3db44004127dc32bd0b5da717284624d339b7c559a143a30f2f4c ;;
     arm64) payload=linux-arm/cli_linux_arm64.tar.gz; digest=d64ad759781b50dfacfa7d9826c0ad469959d01bdf5a170acd4c83472eba31c677baf0052ac8ab48eef40f0d3f0e26057e752aabd24331c79f4c881d4b872125 ;;
     *) echo "Unsupported Antigravity architecture" >&2; exit 1 ;;
   esac
-  package_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.15-5514532022517760/$payload"
+  package_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/$payload"
   staging=$(mktemp -d)
   trap 'rm -rf "$staging"' EXIT
   node --input-type=module - "$package_url" "$staging/agy.tgz" <<'DOWNLOAD'
@@ -99,10 +105,10 @@ await pipeline(response.body, createWriteStream(process.argv[3]));
 DOWNLOAD
   echo "$digest  $staging/agy.tgz" | sha512sum -c -
   tar -xzf "$staging/agy.tgz" -C "$staging" antigravity
-  install -d /opt/agy-1.5.15/bin
-  install -m 755 "$staging/antigravity" /opt/agy-1.5.15/bin/agy.new
-  /opt/agy-1.5.15/bin/agy.new --version
-  mv /opt/agy-1.5.15/bin/agy.new /opt/agy-1.5.15/bin/agy
+  install -d /opt/agy-1.5.20/bin
+  install -m 755 "$staging/antigravity" /opt/agy-1.5.20/bin/agy.new
+  /opt/agy-1.5.20/bin/agy.new --version
+  mv /opt/agy-1.5.20/bin/agy.new /opt/agy-1.5.20/bin/agy
   rm -rf "$staging"
   trap - EXIT
 fi
@@ -115,7 +121,7 @@ if uses_kernel dsh; then
   fi
 fi
 # Mau supplies the pinned offline skill bundle before publishing this start script.
-skills_digest=981a6270ea6059085354b99565f9033813c2d4998284fc3bb7f0c2aa76e70273
+skills_digest=67efc21170af746ec52cf4c3dad608c3b26ae4d7c4e11c7c3e3b77357ea24657
 skills_store=/opt/agent-environment-skills
 skills_path="$skills_store/$skills_digest"
 if [ -f "$base/official-skills.tgz" ] && [ ! -d "$skills_path" ]; then

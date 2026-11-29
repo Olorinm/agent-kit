@@ -28,7 +28,7 @@ import { HermesAgent } from "../dist/hermes/index.js";
 import { OpenClawAgent } from "../dist/openclaw/index.js";
 import { InMemorySessionStore } from "@anthropic-ai/claude-agent-sdk";
 import { createClaudeQueryFixture } from "./fixtures/claude-query.mjs";
-import { fixture, model } from "./fixtures/pi-stream.mjs";
+import { modelRuntime, fixture, model } from "./fixtures/pi-stream.mjs";
 import { startOpenClawFixture } from "./fixtures/openclaw-gateway.mjs";
 const context = {
   sessionId: "s",
@@ -491,7 +491,7 @@ test("Codex/ACP/Hermes/OpenClaw native session RPCs preserve history and fork id
 
 test("Pi native durable history/list/fork and policy callback use the shared interfaces", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "agent-host-pi-common-"));
-  const agent = new PiAgent({ cwd, model, streamFn: fixture([]) });
+  const agent = new PiAgent({ cwd, model, modelRuntime, streamFn: fixture([]) });
   t.after(() => agent.close());
   let called = 0,
     approvals = 0;
@@ -918,7 +918,7 @@ test("new Codex permission grants keep the requested scope and payload visible",
 test("Pi HTTP native no-op compaction completes with an explicit unchanged receipt", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "agent-host-pi-compact-"));
   const runtime = createNativeRuntime(
-    { id: "pi", kernel: "pi", cwd, options: { model, streamFn: fixture([]) } },
+    { id: "pi", kernel: "pi", cwd, options: { model, modelRuntime, streamFn: fixture([]) } },
     cwd,
   );
   t.after(() => runtime.close());
@@ -1122,7 +1122,7 @@ test("Claude native helpers use an explicitly configured native home without cha
   assert.equal(process.env.CLAUDE_CONFIG_DIR, previous);
 });
 
-test("OpenClaw steering follows the replacement native run and buffers its early frames", async (t) => {
+test("OpenClaw delivers steering while continuing to observe the original native run", async (t) => {
   const gateway = await startOpenClawFixture();
   const agent = new OpenClawAgent({ ...gateway, waitSliceMs: 20 });
   t.after(async () => {
@@ -1151,13 +1151,14 @@ test("OpenClaw steering follows the replacement native run and buffers its early
     "NEW INSTRUCTION",
   );
   assert.ok(
-    gateway.calls.some(
-      (c) => c.method === "agent.wait" && c.params.runId === result.runId,
-    ),
+    gateway.calls.some(c => c.method === "chat.send" && c.params.queueMode === "steer"),
+  );
+  assert.ok(
+    gateway.calls.filter(c => c.method === "agent.wait").every(c => c.params.runId !== result.runId),
   );
 });
 
-test("trusted Pi runtime hooks and caller thinking selection reach the native durable engine", async (t) => {
+test("Pi SDK extension policy and caller thinking selection reach the native session", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "agent-host-pi-settings-"));
   let models = 0,
     policies = 0,
@@ -1169,16 +1170,16 @@ test("trusted Pi runtime hooks and caller thinking selection reach the native du
       id: "pi",
       kernel: "pi",
       cwd,
-      options: { model, streamFn: fixture([]) },
+      options: { model, modelRuntime, streamFn: fixture([]) },
       allowedSettings: { thinkingLevel: { values: ["off"] } },
       runOptions: {
-        onBeforeTool: async () => {
-          policies++;
-          return { block: "owner policy" };
-        },
-        onModelRequest: () => {
-          models++;
-        },
+        extensions: [pi => {
+          pi.on("tool_call", () => {
+            policies++;
+            return { block: true, reason: "owner policy" };
+          });
+          pi.on("before_agent_start", () => { models++; });
+        }],
         onNativeEvent: () => {
           events++;
         },

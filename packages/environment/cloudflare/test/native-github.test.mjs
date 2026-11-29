@@ -32,7 +32,7 @@ test("native Git clone, push, fetch and gh api through a local gateway fixture",
     try {
       const api = incoming.headers.host === "api.github.com";
       const url = new URL(incoming.url, api ? "https://api.github.com" : "https://github.com");
-      assert.ok(allowEgress(url.href, incoming.method, [], { github: "fixture" }));
+      assert.ok(allowEgress(url.href, incoming.method, { github: "fixture" }));
       const request = new Request(url, { method: incoming.method, headers: incoming.headers });
       assert.doesNotMatch(request.headers.get("authorization") ?? "", /outside-only/);
       const injected = injectServiceAuth(request, "github", credential);

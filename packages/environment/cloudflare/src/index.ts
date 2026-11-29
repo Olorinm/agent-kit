@@ -1,6 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { UUID, equalSecret, signAccess, verifyAccess, createSpec, lifetime, strings, codexAuthUsers } from "./security.mjs";
-import { allowEgress, githubDestination, githubDownload, anthropicEndpoint, accountRefusal, modelServices, modelAccounts, modelCredentials, MODEL_SERVICES } from "./egress.mjs";
+import { allowEgress, githubDestination, githubDownload, anthropicEndpoint, accountRefusal, modelAccounts, modelCredentials, MODEL_SERVICES } from "./egress.mjs";
 import { CREDENTIAL_ID, GOOGLE_API_HOST, parseModelCredential, credentialView, needsRefresh, refreshOpenAiToken, injectOpenAiAuth, injectGoogleAuth, injectServiceAuth, placeholderAuth, installGuestAuth } from "./credentials.mjs";
 import { installAge, archiveAgent } from "./backup";
 
@@ -28,7 +28,6 @@ interface RecordData {
   snapshot?: { id: string; size: number; createdAt: number };
   maintenance?: boolean;
   /** Model endpoints this environment may reach, chosen by the product. Absent means the default. */
-  modelServices?: string[];
   /** Per model service, the accounts this environment's requests must belong to. Absent means any account. */
   modelAccounts?: Record<string, string[]>;
   /** Per model service, the gateway-held credential ID injected on outbound requests. Absent means guest credentials. */
@@ -201,7 +200,7 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 /** This policy executes outside the guest. Guest root cannot change it. */
-export class AgentEgress extends WorkerEntrypoint<Env, { modelServices?: readonly string[]; modelAccounts?: Record<string, string[]>; modelCredentials?: Record<string, string>; modelEndpoints?: Record<string, string> }> {
+export class AgentEgress extends WorkerEntrypoint<Env, { modelAccounts?: Record<string, string[]>; modelCredentials?: Record<string, string>; modelEndpoints?: Record<string, string> }> {
   async fetch(request: Request) {
     const credentials = this.ctx.props.modelCredentials, endpoints = this.ctx.props.modelEndpoints;
     const target = new URL(request.url), host = target.hostname;
@@ -210,7 +209,7 @@ export class AgentEgress extends WorkerEntrypoint<Env, { modelServices?: readonl
       console.log(JSON.stringify({ event: "egress_refused", error, method: request.method, host, path: target.pathname.slice(0, 200) }));
       return json({ error }, status);
     };
-    if (!allowEgress(request.url, request.method, MODEL_SERVICES, credentials, endpoints))
+    if (!allowEgress(request.url, request.method, credentials, endpoints))
       return refuse("destination_not_allowed");
     // Every request, a WebSocket upgrade included, is checked before anything is sent upstream.
     if (credentials && Object.hasOwn(credentials, "openai") && (host === "chatgpt.com" || host === "api.openai.com")) {
@@ -404,13 +403,10 @@ export class AgentSandbox extends DurableObject<Env> {
       enableInternet: false,
       instance: { vcpu: 2, memoryMib: 6144, diskMb: 10000 },
       env: {...r.env,
-        ...(r.modelCredentials?.anthropic ? { ANTHROPIC_API_KEY: "gateway-managed" } : {}),
-        ...(endpoint ? { ANTHROPIC_BASE_URL: endpoint } : {}),
         ...(r.modelCredentials?.github ? { GH_TOKEN: "gateway-managed" } : {}),
-        ...(r.modelCredentials?.deepseek ? { DEEPSEEK_API_KEY: "gateway-managed" } : {}),
         NODE_EXTRA_CA_CERTS:"/etc/cloudflare/certs/cloudflare-containers-ca.crt"},
     });
-    const egress = this.ctx.exports.AgentEgress({props:{modelServices:MODEL_SERVICES,...(r.modelAccounts?{modelAccounts:r.modelAccounts}:{}),...(r.modelCredentials?{modelCredentials:r.modelCredentials}:{}),...(endpoint?{modelEndpoints:{anthropic:endpoint}}:{})}});
+    const egress = this.ctx.exports.AgentEgress({props:{...(r.modelAccounts?{modelAccounts:r.modelAccounts}:{}),...(r.modelCredentials?{modelCredentials:r.modelCredentials}:{}),...(endpoint?{modelEndpoints:{anthropic:endpoint}}:{})}});
     await this.container.interceptAllOutboundHttp(egress);
     await this.container.interceptOutboundHttps("*",egress);
     await this.container.setInactivityTimeout(6 * 3600000);
@@ -586,8 +582,7 @@ export class AgentSandbox extends DurableObject<Env> {
       if (url.pathname === "/resume" && request.method === "POST") {
         return await this.change(async () => {
           const r = await this.record(), b = await body(request);
-          let services, accounts, credentials;
-          try { services = modelServices(b.modelServices); } catch { throw new ApiError("invalid_model_services", 400); }
+          let accounts, credentials;
           try { accounts = modelAccounts(b.modelAccounts); } catch { throw new ApiError("invalid_model_accounts", 400); }
           try { credentials = modelCredentials(b.modelCredentials); } catch { throw new ApiError("invalid_model_credentials", 400); }
           if (credentials && await credentialMismatch(this.env.CATALOG.getByName("credentials"), credentials))
@@ -602,7 +597,6 @@ export class AgentSandbox extends DurableObject<Env> {
             throw new ApiError("credential_migration_requires_pause");
           if (users) r.codexAuthUsers = users;
           r.expires = Date.now() + lifetime(b.timeoutSeconds ?? 600) * 1000;
-          if (services) r.modelServices = services;
           if (accounts && Object.keys(accounts).length) r.modelAccounts = accounts;
           else if (accounts) delete r.modelAccounts;
           if (credentials && Object.keys(credentials).length) r.modelCredentials = credentials;
@@ -614,7 +608,7 @@ export class AgentSandbox extends DurableObject<Env> {
           }
           if (r.status !== "paused") throw new ApiError("resume_requires_paused");
           // Commit the selection before the restored container starts.
-          if (services || accounts || credentials || users) await this.ctx.storage.put("record", r);
+          if (accounts || credentials || users) await this.ctx.storage.put("record", r);
           return json(await this.start(r, true));
         });
       }

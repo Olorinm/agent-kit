@@ -18,6 +18,10 @@ export const toolSchema = z
     name: z.string().min(1).max(160),
     description: z.string().max(20_000),
     inputSchema: z.json(),
+    annotations: z.object({
+      title: z.string().optional(), readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional(),
+      idempotentHint: z.boolean().optional(), openWorldHint: z.boolean().optional(),
+    }).strict().optional(),
     namespace: z.string().min(1).max(160).optional(),
     deferLoading: z.boolean().optional(),
     timeoutMs: z.number().int().min(50).max(3_600_000).default(120_000),
@@ -167,9 +171,23 @@ export interface EventPage {
   /** Transient streaming events before the cursor are gone; completed items supersede them. */
   liveGap: boolean;
 }
+/**
+ * One model of a harness's own menu. `efforts`: the reasoning levels the harness states for the model, in its own
+ * words; left out when it states nothing, and empty when it states that the model has none.
+ */
+export interface ModelOption {
+  id: string;
+  displayName?: string;
+  efforts?: string[];
+  defaultEffort?: string;
+}
 export interface RuntimeDescription {
   /** Model choices reported by the native harness for this runtime and provider configuration. */
   modelCatalog?: string[];
+  /** The same models with the reasoning levels the harness states for each. */
+  modelOptions?: ModelOption[];
+  /** The key of `settings` that takes one of a model's `efforts` on this harness. */
+  effortSetting?: string;
   allowedSettings?: import("../settings.js").AllowedSettings;
   id: string;
   kernel: string;

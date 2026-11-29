@@ -179,23 +179,26 @@ export function getKernelCapabilities(
     f["controls.steer"] = supported();
     f["controls.compact"] = supported();
     f["sessions.fork"] = supported(
-      "PiAgent.forkSession uses the native fork operation.",
+      "Branches the native Pi session file.",
     );
     f["sessions.delete"] = {
       status: "unsupported",
       reason: "native_not_supported",
       details:
-        "The pinned Pi 1.2 durable API has no supported native delete operation.",
+        "The coding-agent SessionManager has no public session delete operation.",
     };
     f["interactions.approval"] = conditional(
       "configuration_required",
-      "Pi beforeTool policy callback; HTTP profiles opt in with toolApproval. No built-in permission dialog is invented.",
+      "The native tool_call hook asks the product when the HTTP profile enables toolApproval.",
+    );
+    f["interactions.questions"] = conditional(
+      "configuration_required", "Pi extension dialogs use the product question handler.",
     );
   } else if (acpKernels.includes(kernel)) {
     if (kernel === "opencode")
       f["tools.product"] = conditional(
         "native_negotiation_required",
-        "Native ACP MCP tools; OpenCode 2.0.29 can omit newly registered tools from the first prompt while its tool catalog refreshes. ACP exposes no catalog-ready barrier; Host does not add hidden model turns or sleeps.",
+        "Native ACP MCP tools; OpenCode can omit newly registered tools from the first prompt while its tool catalog refreshes. ACP exposes no catalog-ready barrier; Host does not add hidden model turns or sleeps.",
       );
     f["input.images"] = conditional(
       "native_negotiation_required",
@@ -216,6 +219,8 @@ export function getKernelCapabilities(
         "configuration_required",
         "Requires a native elicitation request and a configured product handler; embedded clients must advertise supported elicitation modes.",
       );
+    if (kernel === "agy" || kernel === "opencode")
+      f["controls.steer"] = conditional("native_negotiation_required", "The connected ACP server must accept steering during an active prompt.");
     if (kernel === "opencode" || kernel === "kimi")
       f["controls.compact"] = conditional(
         "configuration_required",
@@ -238,7 +243,7 @@ export function getKernelCapabilities(
     );
     f["tools.product"] = conditional(
       "configuration_required",
-      "Requires an exclusively owned persistent HERMES_HOME profile for MCP registration.",
+      "Registered as the MCP entry `agent-host` in Hermes's home; embedded callers set exclusiveProfile for a home they own.",
     );
     f["interactions.approval"] = supported();
     f["interactions.questions"] = supported();
@@ -258,7 +263,7 @@ export function getKernelCapabilities(
     f["controls.compact"] = supported("Requires a native compaction receipt.");
     f["controls.steer"] = conditional(
       "native_negotiation_required",
-      "Gateway chat.send with queueMode: 'interrupt' interrupts and replaces the active native run; Host follows the returned run ID.",
+      "Gateway chat.send delivers input with queueMode 'steer' while Host observes the original run.",
     );
     f["interactions.approval"] = conditional(
       "configuration_required",
@@ -268,7 +273,7 @@ export function getKernelCapabilities(
       status: "unsupported",
       reason: "native_not_supported",
       details:
-        "The tested Gateway has no structured question request/response API. Product tools can ask their own questions.",
+        "Host declares no-question-input. The Gateway asks in ordinary chat text.",
     };
   }
   if (acpKernels.includes(kernel))
@@ -319,7 +324,7 @@ export function getKernelCapabilities(
     f["input.documents"] = conditional(
       "native_negotiation_required",
       kernel === "kimi"
-        ? "ACP embeddedContext accepts text resources. Kimi 2.2 drops binary blobs, so Host rejects them explicitly; the original file remains available in the workspace."
+        ? "ACP embeddedContext accepts text resources. Kimi drops binary blobs, so Host rejects them explicitly; the original file remains available in the workspace."
         : "ACP promptCapabilities.embeddedContext preserves embedded resource bytes.",
     );
   }
@@ -340,10 +345,8 @@ export function getKernelCapabilities(
         : "Inline image data URIs are MCP image content. External URLs remain explicit resource links; they are not fetched.",
     );
   const nativeUnavailable: Partial<Record<Kernel, Array<CapabilityName>>> = {
-    pi: ["interactions.questions", "interactions.elicitation"],
-    opencode: ["controls.steer"],
+    pi: ["interactions.elicitation"],
     kimi: ["controls.steer"],
-    agy: ["controls.steer"],
     dsh: [
       "controls.steer", "controls.compact", "sessions.history", "sessions.fork",
       "sessions.delete", "interactions.questions", "interactions.elicitation",

@@ -282,6 +282,7 @@ for (const kernel of ["hermes", "openclaw"]) {
         id: kernel,
         kernel,
         cwd,
+        ...(kernel === "hermes" ? { transport: "stdio" } : {}),
         fastMode: defaults,
         allowedSettings: { fastMode: { values: [selected, "ultrafast"] } },
         options: gateway
@@ -334,7 +335,7 @@ for (const kernel of ["hermes", "openclaw"]) {
       );
       const actual = gateway
         ? gateway.calls
-            .filter((r) => r.method === "chat.send")
+            .filter((r) => r.method === "sessions.patch" && r.params.fastMode !== undefined)
             .map((r) => r.params.fastMode)
         : (await readFile(join(home, "methods.jsonl"), "utf8"))
             .trim()
@@ -352,15 +353,16 @@ for (const kernel of ["hermes", "openclaw"]) {
 
 test("Hermes transport selection keeps canonical ACP distinct from TUI settings and controls", async (t) => {
   const cwd = await workspace(t);
-  const agent = createAgent({ kernel: "hermes", transport: "acp" });
+  const agent = createAgent({ kernel: "hermes" });
   assert.ok(agent instanceof HermesGatewayAgent);
   await agent.close();
-  const legacy = createAgent({
+  const stdio = createAgent({
     kernel: "hermes",
+    transport: "stdio",
     options: { command: "hermes" },
   });
-  assert.ok(legacy instanceof HermesAgent);
-  await legacy.close();
+  assert.ok(stdio instanceof HermesAgent);
+  await stdio.close();
   const config = configSchema.parse({
     runtimes: [{ id: "canonical", kernel: "hermes", transport: "acp", cwd }],
   });
@@ -377,15 +379,9 @@ test("Hermes transport selection keeps canonical ACP distinct from TUI settings 
   } finally {
     await runtime.close();
   }
-  for (const key of ["provider", "effort", "fastMode"])
-    assert.equal(
-      configSchema.safeParse({
-        runtimes: [
-          { id: "bad", kernel: "hermes", transport: "acp", cwd, [key]: "auto" },
-        ],
-      }).success,
-      false,
-    );
+  const profile = { id: "canonical", kernel: "hermes", transport: "acp", cwd };
+  assert.ok(configSchema.safeParse({ runtimes: [{ ...profile, effort: "high", fastMode: "fast", config: { mode: "default" } }] }).success);
+  assert.equal(configSchema.safeParse({ runtimes: [{ ...profile, provider: "unbound" }] }).success, false);
   assert.throws(
     () =>
       createNativeRuntime(
@@ -394,7 +390,7 @@ test("Hermes transport selection keeps canonical ACP distinct from TUI settings 
           kernel: "hermes",
           transport: "acp",
           cwd,
-          allowedSettings: { fastMode: { values: ["auto"] } },
+          allowedSettings: { provider: { values: ["auto"] } },
         },
         cwd,
       ),
@@ -412,7 +408,7 @@ for (const [kernel, fastMode] of [
       kernel,
       cwd: process.cwd(),
       ...(kernel === "hermes"
-        ? { command: "hermes" }
+        ? { command: "hermes", transport: "stdio" }
         : { gatewayUrl: "ws://localhost:9999" }),
     };
     assert.equal(configSchema.safeParse({ runtimes: [profile] }).success, true);

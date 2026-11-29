@@ -1,5 +1,7 @@
-/** Host-specific OpenClaw configuration is replaced by explicit Router configuration. */
-export const loadConfigBotAgent = () => "AgentRouter/0.7.0-alpha.2";
+import { createRequire } from "node:module";
+
+const { version } = createRequire(import.meta.url)("../../../package.json") as { version: string };
+export const loadConfigBotAgent = () => `AgentRouter/${version}`;
 export const loadConfigRouteTag = (): undefined => undefined;
 export const listIndexedWeixinAccountIds = (): string[] => [];
 export const loadWeixinAccount = (_id: string): undefined => undefined;

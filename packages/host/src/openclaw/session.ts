@@ -23,6 +23,7 @@ import {
 } from "./client.js";
 
 export interface OpenClawAgentOptions extends OpenClawGatewayConnection {
+  onSessionNotification?: import("../agent.js").SessionNotificationHandler;
   bindings?: BindingStore;
   client?: OpenClawGatewayClient;
   waitSliceMs?: number;
@@ -49,7 +50,6 @@ export interface OpenClawRunRequest {
   tools?: ProductTool[];
   toolBridge?: HostToolBridge;
   bindings?: BindingStore;
-  bindingFingerprint?: string;
   signal?: AbortSignal;
   /** Native agent RPC places stable instructions in extraSystemPrompt. */
   method?: "chat.send" | "agent";
@@ -127,12 +127,18 @@ export class OpenClawAgent {
     return send(input);
   }
   private sessionManager?: SessionManager;
+  private readonly removeSessionListener?: () => void;
   constructor(private readonly options: OpenClawAgentOptions) {
     this.client = options.client ?? new OpenClawGatewayClient(options);
     this.bindings = options.bindings ?? new MemoryBindingStore();
+    if (options.onSessionNotification) this.removeSessionListener = this.client.addEventListener(frame => {
+      const params = object(frame.payload);
+      if (typeof params.sessionKey === "string") options.onSessionNotification!(params.sessionKey, frame.event, params);
+    });
   }
   close() {
     this.closed = true;
+    this.removeSessionListener?.();
     for (const controller of this.active.values())
       controller.abort(new Error("agent_closed"));
     this.client.close();
@@ -189,8 +195,7 @@ export class OpenClawAgent {
     let toolsBound = false;
     queue.push({ type: "turn.started", runId });
     try {
-      if (request.fastMode !== undefined && request.method === "agent")
-        throw new Error("openclaw_fast_mode_requires_chat_send");
+      const method = request.method ?? "agent";
       this.sessionManager?.assertIdle(request.sessionId);
       if (this.closed) throw new Error("agent_closed");
       if (this.active.has(lockKey)) throw new Error("session_busy");
@@ -212,13 +217,11 @@ export class OpenClawAgent {
           .update(binding?.configurationSessionId ?? request.sessionId)
           .digest("hex")}`;
       const fingerprint =
-        request.bindingFingerprint ??
         createHash("sha256")
           .update(
             JSON.stringify({
               gateway: this.options.url,
               sessionKey: configurationKey,
-              instructions: request.instructions,
               tools: request.tools?.map(({ execute: _, ...spec }) => spec),
               descriptors: request.toolBridge?.descriptors,
             }),
@@ -248,6 +251,11 @@ export class OpenClawAgent {
         : undefined;
       if (typeof selectedModel?.sessionKey === "string")
         sessionKey = selectedModel.sessionKey;
+      if (request.fastMode !== undefined && method === "agent") {
+        const patch = object(await this.client.request("sessions.patch", { key: sessionKey, fastMode: request.fastMode }, { timeoutMs: 15_000, signal: context.signal }));
+        if (object(patch.entry).fastMode !== request.fastMode)
+          throw new Error("openclaw_gateway_fast_mode_mismatch");
+      }
       context.threadId = sessionKey;
       const toolBridge =
         request.toolBridge ??
@@ -504,7 +512,6 @@ export class OpenClawAgent {
       context.signal.throwIfAborted();
       // Mark admission before sending. Lost acknowledgements never mean the task did not run.
       sent = true;
-      const method = request.method ?? "chat.send";
       const reply = object(
         await this.client.request(
           method,
@@ -518,7 +525,7 @@ export class OpenClawAgent {
               .filter(Boolean)
               .join("\n\n"),
             ...(request.thinking ? { thinking: request.thinking } : {}),
-            ...(request.fastMode !== undefined
+            ...(request.fastMode !== undefined && method === "chat.send"
               ? { fastMode: request.fastMode }
               : {}),
             deliver: false,
@@ -550,69 +557,23 @@ export class OpenClawAgent {
       accepted.add(nativeRunId);
       acknowledged = true;
       for (const frame of early.splice(0)) project(frame);
-      let steeringPending: Promise<JsonObject> | undefined;
-      let steeringFailure: unknown;
-      this.steering.set(request.sessionId, (input) => {
+      let steeringPending = false;
+      this.steering.set(request.sessionId, async input => {
         if (steeringPending) throw new Error("steer_busy");
         if (settled || context.signal.aborted) throw new Error("run_not_found");
-        acknowledged = false;
-        const pending = (async () => {
-          try {
-            const result = object(
-              await this.client.request(
-                "chat.send",
-                {
-                  sessionKey,
-                  message: input,
-                  queueMode: "interrupt",
-                  deliver: false,
-                  idempotencyKey: randomUUID(),
-                },
-                { timeoutMs: 30_000, signal: context.signal },
-              ),
-            );
-            if (typeof result.runId !== "string" || !result.runId)
-              throw new Error("openclaw_steer_run_id_missing");
-            nativeRunId = result.runId;
-            context.turnId = nativeRunId;
-            accepted.clear();
-            accepted.add(nativeRunId);
-            agentText = "";
-            chatText = "";
-            text = "";
-            finalChatText = undefined;
-            streamingSource = undefined;
-            terminalError = "";
-            for (const c of approvals.values())
-              c.abort(new Error("native_turn_replaced"));
-            approvals.clear();
-            if (context.signal.aborted) abort();
-            return result;
-          } catch (error) {
-            steeringFailure = new Error("openclaw_steer_outcome_unknown", {
-              cause: error,
-            });
-            controller.abort(steeringFailure);
-            throw steeringFailure;
-          } finally {
-            acknowledged = true;
-            for (const frame of early.splice(0)) project(frame);
-          }
-        })();
-        steeringPending = pending;
-        void pending
-          .finally(() => {
-            if (steeringPending === pending) steeringPending = undefined;
-          })
-          .catch(() => undefined);
-        return pending;
+        steeringPending = true;
+        try {
+          // The message has its own delivery receipt. The active run retains its tools, approvals and output.
+          return object(await this.client.request("chat.send", {
+            sessionKey, message: input, queueMode: "steer", deliver: false, idempotencyKey: randomUUID(),
+          }, { timeoutMs: 30_000, signal: context.signal }));
+        } finally { steeringPending = false; }
       });
       cleanup.push(() => this.steering.delete(request.sessionId));
       if (context.signal.aborted) abort();
       const slice = this.options.waitSliceMs ?? 30_000;
       let status = "";
       while (true) {
-        if (steeringPending) await steeringPending;
         const waitedRunId = nativeRunId;
         const receipt = object(
           await this.client.request(
@@ -621,9 +582,6 @@ export class OpenClawAgent {
             { timeoutMs: slice + 5_000, signal: waitController.signal },
           ),
         );
-        if (steeringPending) await steeringPending;
-        if (steeringFailure) throw steeringFailure;
-        if (waitedRunId !== nativeRunId) continue;
         status = String(receipt.status ?? "").toLowerCase();
         if (!["timeout", "pending", "running", "working"].includes(status))
           break;

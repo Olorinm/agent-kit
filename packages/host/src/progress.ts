@@ -135,20 +135,12 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
             ? "finished"
             : "updated",
       );
-    if (native.type === "message_update" && Array.isArray(native.changes))
-      for (const change of native.changes)
-        if (obj(change).type === "thinking_delta") reason(obj(change).delta);
-    if (native.type === "message_end") {
-      const model = obj(native.entry).model;
-      if (Array.isArray(model))
-        for (const message of model)
-          if (obj(message).role === "assistant")
-            usage(obj(obj(message).usage), "response", {
-              inputTokens: "input",
-              outputTokens: "output",
-              cachedInputTokens: "cacheRead",
-            });
-    }
+    if (native.type === "message_update" && obj(native.assistantMessageEvent).type === "thinking_delta")
+      reason(obj(native.assistantMessageEvent).delta);
+    if (native.type === "message_end" && obj(native.message).role === "assistant")
+      usage(obj(obj(native.message).usage), "response", {
+        inputTokens: "input", outputTokens: "output", cachedInputTokens: "cacheRead",
+      });
   }
   if (method === "session/update") {
     const update = obj(p.update);

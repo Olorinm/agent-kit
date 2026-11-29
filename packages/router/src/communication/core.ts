@@ -268,7 +268,7 @@ export class CommunicationCore {
     const pairing = !adapter.ledgerDelivery && !source.event && !source.action && !source.attachments?.length ? this.identity?.pair(connectionId, source) : undefined;
     if (pairing) return this.receivePairing(connectionId, id, hash, source, pairing.reply);
     const owner = this.isOwner(connectionId, source);
-    if (owner && !definition.ownerAddresses.includes(source.sender)) { try { this.identity?.seen?.(connectionId, source); } catch { /* Bookkeeping only. */ } }
+    if (owner) { try { this.identity?.seen?.(connectionId, source); } catch { /* Bookkeeping only. */ } }
     // An owner addressing this agent (or everyone) in a group starts work without a group allowlist.
     const addressed = source.scope === "group" && owner && Boolean(source.mentions?.self || source.mentions?.all);
     const allowed = source.scope === "direct" ? owner || Boolean(definition.peerAddresses?.includes(source.sender)) :
@@ -325,13 +325,9 @@ export class CommunicationCore {
         route: { ...record.replyRoute, channel: this.kindOf(connectionId) }, purpose: "notice", text: reply });
     });
   }
-  /**
-   * Owner check (ADR 0005 18.1): the sender resolves to the agent owner's person. Configured `ownerAddresses` are
-   * still honored directly for one release; they are also seeded as `config` identities.
-   */
   isOwner(connectionId: string, source: ChannelMessage): boolean {
-    if (this.connections.get(connectionId)?.definition.ownerAddresses.includes(source.sender)) return true;
-    return Boolean(this.identity && this.ownerPersonId && this.identity.person(connectionId, source) === this.ownerPersonId);
+    if (this.identity) return Boolean(this.ownerPersonId && this.identity.person(connectionId, source) === this.ownerPersonId);
+    return this.connections.get(connectionId)?.definition.ownerAddresses.includes(source.sender) ?? false;
   }
   /** Dispatch (ADR 0005 6.2): pending inputs in receipt order become turns, or are consumed by a control command. */
   async dispatch(): Promise<void> {
@@ -591,10 +587,7 @@ export class CommunicationCore {
   isOwnerInput(input: ChannelInput) {
     if (input.source.scope !== "direct") return false;
     const ownerMain = input.conversationId === `c-${digest(key(this.agentId, "owner-main")).slice(0, 40)}`;
-    const connection = this.connections.get(input.connectionId);
-    if (!connection) return ownerMain;
-    if (connection.definition.ownerAddresses.includes(input.source.sender)) return true;
-    return ownerMain && this.isOwner(input.connectionId, input.source);
+    return ownerMain && (!this.connected(input.connectionId) || this.isOwner(input.connectionId, input.source));
   }
   /** The record of a content send: its delivery row, or its event on a connection where the event is the delivery. */
   private contentSent(input: ChannelInput, id: string, eventKey = `content:${id}`): { row: Delivery } | { eventId: string } | undefined {

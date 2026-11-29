@@ -32,6 +32,8 @@ export interface RuntimeTurn {
 export interface ServiceRuntime {
   id: string;
   kernel: string;
+  /** The adapter applies new developer instructions on the next turn of the same native session. */
+  mutableInstructions?: boolean;
   cwd: string;
   model?: string;
   /** Must change when native runtime configuration changes. Contains no credentials. */
@@ -39,6 +41,8 @@ export interface ServiceRuntime {
   /** Omission means unknown support, even if kernel matches a built-in name. */
   capabilities?: AgentCapabilities;
   run(request: RuntimeTurn): AsyncIterable<ServiceEvent | AgentEvent>;
+  setSessionNotificationHandler?(handler: import("../agent.js").SessionNotificationHandler): void;
+  commands?(sessionId: string): Promise<readonly import("../types.js").JsonObject[]>;
   steer?(sessionId: string, input: string): Promise<unknown>;
   supportsCompaction?: boolean;
   maxConcurrentRuns?: number;
@@ -49,7 +53,7 @@ export interface ServiceRuntime {
   inputItems?: boolean;
   allowedSettings?: AllowedSettings;
   validateSettings?(settings: SettingsSelection): void | Promise<void>;
-  discover?(): Promise<{ capabilities: AgentCapabilities; native?: JsonValue; modelCatalog?: string[]; allowedSettings?: AllowedSettings }>;
+  discover?(): Promise<{ capabilities: AgentCapabilities; native?: JsonValue; modelCatalog?: string[]; modelOptions?: import("./protocol.js").ModelOption[]; effortSetting?: string; allowedSettings?: AllowedSettings }>;
   inspect?(): Promise<Pick<RuntimeDescription, "available" | "reason">>;
   close(): void | Promise<void>;
 }

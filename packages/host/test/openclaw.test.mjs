@@ -84,7 +84,7 @@ test("OpenClaw rejects mismatched handshakes and preserves native structured ref
   });
 });
 
-test("OpenClaw keeps native fast-mode values including false and refuses a transport that cannot carry them", async (t) => {
+test("OpenClaw uses the session fast-mode setting and sends the workspace through agent", async (t) => {
   const gateway = await startOpenClawFixture();
   const agent = new OpenClawAgent(gateway);
   t.after(async () => {
@@ -97,18 +97,14 @@ test("OpenClaw keeps native fast-mode values including false and refuses a trans
   }
   assert.deepEqual(
     gateway.calls
-      .filter((c) => c.method === "chat.send")
+      .filter((c) => c.method === "sessions.patch" && "fastMode" in c.params)
       .map((c) => c.params.fastMode),
     [true, false, "auto", "ultrafast"],
   );
-  const rejected = await Array.fromAsync(
-    agent.run({ ...request, method: "agent", fastMode: false }),
-  );
-  assert.match(rejected.at(-1).outcome.error, /fast_mode_requires_chat_send/);
-  assert.equal(
-    gateway.calls.some((c) => c.method === "agent"),
-    false,
-  );
+  const turns = gateway.calls.filter(c => c.method === "agent");
+  assert.equal(turns.length, 4);
+  for (const turn of turns) assert.equal(turn.params.extraSystemPrompt, request.instructions);
+
 });
 test("OpenClaw native forks survive restart and retain configuration checks across nested forks", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "openclaw-fork-bindings-"));
@@ -150,8 +146,8 @@ test("OpenClaw native forks survive restart and retain configuration checks acro
     (await run({ sessionId: "grandchild" })).binding.threadId,
     grandchild.nativeSessionId,
   );
+  assert.equal((await run({ sessionId: "child", instructions: "Changed" })).binding.threadId, child.nativeSessionId);
   for (const changed of [
-    { instructions: "Changed" },
     { sessionKey: "another-key" },
   ]) {
     assert.equal(
@@ -306,7 +302,7 @@ test("OpenClaw unknown cancellation blocks another turn on the same native produ
     const retry = await Array.fromAsync(agent.run(request));
     assert.match(retry.at(-1).outcome.error, /outcome_unresolved/);
     assert.equal(
-      gateway.calls.filter((c) => c.method === "chat.send").length,
+      gateway.calls.filter((c) => c.method === "agent").length,
       1,
     );
   } finally {
@@ -332,7 +328,7 @@ test("OpenClaw product tools fail explicitly without the native plugin", async (
     );
     assert.equal(events.at(-1).outcome.status, "failed");
     assert.equal(
-      gateway.calls.some((c) => c.method === "chat.send"),
+      gateway.calls.some((c) => c.method === "agent"),
       false,
     );
   } finally {
@@ -369,7 +365,7 @@ test("OpenClaw persists the canonical native key and refuses to recreate deleted
     assert.equal(
       gateway.calls
         .slice(before)
-        .some((c) => ["sessions.patch", "chat.send"].includes(c.method)),
+        .some((c) => ["sessions.patch", "chat.send", "agent"].includes(c.method)),
       false,
     );
   } finally {

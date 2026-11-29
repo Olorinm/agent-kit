@@ -23,7 +23,13 @@ const profileSchema = z
     ]),
     cwd: z.string().min(1),
     model: z.string().optional(),
-    nativeModels: z.boolean().optional(),
+    limits: z
+      .object({
+        model: z.array(z.string().min(1)).optional(),
+        effort: z.array(z.string().min(1)).optional(),
+      })
+      .strict()
+      .optional(),
     transport: z.enum(["stdio", "acp"]).optional(),
     command: z.string().min(1).optional(),
     args: z.array(z.string()).optional(),
@@ -43,6 +49,7 @@ const profileSchema = z
     ]).optional(),
     initialization: z.record(z.string(), z.json()).optional(),
     gatewayUrl: z.url().optional(),
+    sessionKey: z.string().min(1).optional(),
     gatewayTokenEnv: z.string().optional(),
     provider: z.string().optional(),
     effort: z.string().optional(),
@@ -65,10 +72,10 @@ const profileSchema = z
       )
       .optional(),
     toolApproval: z.boolean().optional(),
-    shell: z.boolean().optional(),
+    additionalDirectories: z.array(z.string().min(1)).optional(),
     skillsDirectory: z.string().min(1).optional(),
     thinkingLevel: z
-      .enum(["off", "minimal", "low", "medium", "high", "xhigh"])
+      .enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"])
       .optional(),
     config: z.record(z.string(), z.json()).optional(),
   })
@@ -77,14 +84,14 @@ const profileSchema = z
     const allowed = {
       codex: ["command", "args", "env", "thread", "turn", "nativeAccess", "endpoint", "initialization"],
       claude: ["command", "env", "native"],
-      opencode: ["command", "args", "env", "effort", "config"],
-      kimi: ["command", "args", "env", "effort", "config"],
-      agy: ["command", "args", "env", "effort", "config"],
-      dsh: ["command", "args", "env", "effort", "config"],
-      pi: ["thinkingLevel", "toolApproval", "shell", "skillsDirectory"],
+      opencode: ["command", "args", "env", "effort", "config", "additionalDirectories"],
+      kimi: ["command", "args", "env", "effort", "config", "additionalDirectories"],
+      agy: ["command", "args", "env", "effort", "config", "additionalDirectories"],
+      dsh: ["command", "args", "env", "effort", "config", "additionalDirectories"],
+      pi: ["thinkingLevel", "toolApproval", "skillsDirectory"],
       hermes:
-        profile.transport === "acp"
-          ? ["command", "args", "env", "transport"]
+        profile.transport !== "stdio"
+          ? ["command", "args", "env", "transport", "effort", "fastMode", "config"]
           : [
               "command",
               "args",
@@ -94,7 +101,7 @@ const profileSchema = z
               "fastMode",
               "transport",
             ],
-      openclaw: ["gatewayUrl", "gatewayTokenEnv", "fastMode"],
+      openclaw: ["gatewayUrl", "gatewayTokenEnv", "sessionKey", "fastMode"],
     }[profile.kernel];
     for (const key of Object.keys(profile))
       if (
@@ -104,7 +111,7 @@ const profileSchema = z
           "cwd",
           "model",
           "allowedSettings",
-          "nativeModels",
+          "limits",
           ...allowed,
         ].includes(key)
       )
@@ -114,7 +121,7 @@ const profileSchema = z
         });
     if (
       profile.kernel === "hermes" &&
-      profile.transport !== "acp" &&
+      profile.transport === "stdio" &&
       !profile.command
     )
       ctx.addIssue({
@@ -136,8 +143,6 @@ const profileSchema = z
         code: "custom",
         message: "Configured Gateway token environment variable is empty",
       });
-    if (profile.kernel === "pi" && !profile.model)
-      ctx.addIssue({ code: "custom", message: "Pi requires provider/model" });
     if (
       profile.fastMode !== undefined &&
       ((profile.kernel === "hermes" && typeof profile.fastMode !== "string") ||
@@ -176,7 +181,7 @@ export function createConfiguredRuntimes(
       kernel: profile.kernel,
       cwd: resolve(dirname(filename), profile.cwd),
       model: profile.model,
-      nativeModels: profile.nativeModels,
+      limits: profile.limits,
       allowedSettings: profile.allowedSettings,
     };
     const options = {
@@ -216,7 +221,7 @@ export function createConfiguredRuntimes(
           kernel: profile.kernel,
           options,
           effort: profile.effort,
-          runOptions: { config: profile.config },
+          runOptions: { config: profile.config, additionalDirectories: profile.additionalDirectories?.map(path => resolve(dirname(filename), path)) },
         };
         break;
       case "pi":
@@ -224,19 +229,21 @@ export function createConfiguredRuntimes(
           ...base,
           kernel: "pi",
           toolApproval: profile.toolApproval,
-          shell: profile.shell,
           skillsDirectory: profile.skillsDirectory,
           runOptions: { thinkingLevel: profile.thinkingLevel },
         };
         break;
       case "hermes":
-        if (profile.transport === "acp") {
-          native = { ...base, kernel: "hermes", transport: "acp", options };
+        if (profile.transport !== "stdio") {
+          native = { ...base, kernel: "hermes", transport: "acp", options,
+            reasoningEffort: profile.effort, fastMode: profile.fastMode as HermesRunRequest["fastMode"],
+            runOptions: { config: profile.config } };
           break;
         }
         native = {
           ...base,
           kernel: "hermes",
+          transport: "stdio",
           options: { ...options, command: profile.command! },
           provider: profile.provider,
           reasoningEffort: profile.effort,
@@ -250,6 +257,7 @@ export function createConfiguredRuntimes(
           fastMode: profile.fastMode as OpenClawRunRequest["fastMode"],
           options: {
             url: profile.gatewayUrl!,
+            sessionKey: profile.sessionKey,
             token: profile.gatewayTokenEnv
               ? process.env[profile.gatewayTokenEnv]
               : undefined,

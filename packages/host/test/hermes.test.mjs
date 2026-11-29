@@ -1,7 +1,7 @@
 import test from "node:test";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HermesAgent } from "../dist/hermes/index.js";
@@ -218,14 +218,13 @@ test("Hermes pre-abort starts nothing; cancellation settles or retires the produ
 });
 test("Hermes failed native restore never creates a replacement conversation", async () => {
   const { agent, options, home } = await setup();
-  await options.bindings.set(request.sessionId, {
-    threadId: "missing",
-    fingerprint: "known",
-  });
   try {
-    const events = await Array.fromAsync(
-      agent.run({ ...request, bindingFingerprint: "known" }),
-    );
+    const started = await Array.fromAsync(agent.run(request));
+    assert.equal(started.at(-1).outcome.status, "completed");
+    const original = await options.bindings.get(request.sessionId);
+    await options.bindings.set(request.sessionId, { ...original, threadId: "missing" });
+    await writeFile(join(home, "methods.jsonl"), "");
+    const events = await Array.fromAsync(agent.run(request));
     assert.equal(events.at(-1).outcome.status, "failed");
     assert.doesNotMatch(
       await readFile(join(home, "methods.jsonl"), "utf8"),

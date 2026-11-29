@@ -69,7 +69,7 @@ node dist/cli.js create --config providers.json --provider local --template node
 
 **只用于在自己的机器上试用，不要用于生产：**
 
-- **不限制出网。** `modelServices` 和 `modelAccounts` 会被接受，但不起作用。本地环境能访问整个互联网，
+- **不限制出网。** 本地提供程序忽略 `modelAccounts`。本地环境能访问整个互联网，
   以及你这台机器能访问的网络。
 - **除 Docker 本身外没有隔离。** 命令在容器里以 root 运行，不限 CPU 和内存。能使用 Docker 的人都能进入环境。
   `env` 的值作为 `docker` 参数传入：本机其他用户能在进程列表里看到，`create` 传入的还能用 `docker inspect` 看到。
@@ -95,7 +95,7 @@ node dist/cli.js create --config providers.json --provider local --template node
 
 - `pause()` 只确认请求已受理；查询到 `paused` 后再恢复。到期会保存文件系统快照并停止计算，不恢复进程内存。
 - 恢复使用原来的环境 ID；环境丢失会报错，不会偷偷新建。
-- 每个 Cloudflare 环境都能访问同一组[已审查的模型接口](cloudflare/README.md#managed-secrets-network-restrictions-and-independent-backups)。创建和恢复时仍可传入旧版的 `modelServices`，包括空列表 `[]`，网关对这些环境也采用统一的规则。账号和凭证依然按环境配置。
+- 每个 Cloudflare 环境都能访问同一组[已审查的模型接口](cloudflare/README.md#managed-secrets-network-restrictions-and-independent-backups)。创建和恢复环境时，网关都采用这组规则。账号和凭证依然按环境配置。
 - 断线不会被当成“环境不存在”或“命令成功”。没有确认退出的命令会标记为执行结果不确定，核对后再暂停或重试。
 - 上层需要按环境串行处理生命周期变更和工作，并持久化环境归属；创建请求丢失响应时，用自己记录的操作标识核对后再决定是否重试。metadata 筛选不是用户隔离措施。
 

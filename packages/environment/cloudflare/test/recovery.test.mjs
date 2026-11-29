@@ -40,7 +40,7 @@ test("Git, gh, DSH and Claude use the credential of their respective upstream se
   });
   const credentials = { github: "github", deepseek: "deepseek", anthropic: "anthropic" };
   const dispatch = (url, method, selection = credentials) => Object.assign(new AgentEgress(),
-    { ctx: { props: { modelServices: ["deepseek", "anthropic"], modelCredentials: selection } }, env }).fetch(new Request(url, {
+    { ctx: { props: { modelCredentials: selection } }, env }).fetch(new Request(url, {
       method, headers: { Authorization: "Bearer gateway-managed", Cookie: "should-not-travel", "X-Api-Key": "gateway-managed" },
       ...(method === "POST" ? { body: "test body" } : {}),
     }));
@@ -207,90 +207,12 @@ const security = async f => (await (await f.sandbox.fetch(new Request("https://i
 test("an environment without a selection starts with the default model services", async () => {
   const f = fixture({ status: "paused" });
   assert.equal((await f.request({ timeoutSeconds: 600 }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress, [{ props: { modelServices: defaultServices } }]);
+  assert.deepEqual(f.egress, [{ props: {} }]);
   assert.equal("modelServices" in f.records.get("record"), false);
   assert.deepEqual(await security(f), defaultServices);
   const recovered = fixture();
   assert.equal((await recovered.request()).status, 200);
-  assert.deepEqual(recovered.egress, [{ props: { modelServices: defaultServices } }]);
-});
-
-test("create accepts legacy selections and starts the container with all reviewed services", async () => {
-  const create = async body => {
-    const f = fixture(); f.records.delete("record");
-    const response = await f.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", ...body }) }));
-    assert.equal(response.status, 200);
-    return f;
-  };
-  const plain = await create({});
-  assert.deepEqual(plain.egress, [{ props: { modelServices: defaultServices } }]);
-  assert.equal("modelServices" in plain.records.get("record"), false);
-  const selected = await create({ modelServices: ["openai", "anthropic"] });
-  assert.deepEqual(selected.egress, [{ props: { modelServices: defaultServices } }]);
-  assert.deepEqual(selected.records.get("record").modelServices, ["openai", "anthropic"]);
-  assert.deepEqual(await security(selected), defaultServices);
-  for (const selected of ["google", "google-account"]) {
-    const restored = fixture({ status: "paused", modelServices: [selected] });
-    assert.equal((await restored.request({ timeoutSeconds: 600 }, control, "resume")).status, 200);
-    assert.deepEqual(restored.egress, [{ props: { modelServices: defaultServices } }]);
-    assert.deepEqual(await security(restored), defaultServices);
-  }
-  const legacyEmpty = await create({ modelServices: [] });
-  assert.deepEqual(legacyEmpty.egress, [{ props: { modelServices: defaultServices } }]);
-  assert.deepEqual(await security(legacyEmpty), defaultServices);
-  const invalid = fixture(); invalid.records.delete("record");
-  const response = await invalid.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", modelServices: ["unknown"] }) }));
-  assert.equal(response.ok, false); assert.equal(invalid.starts.length, 0); assert.equal(invalid.records.has("record"), false);
-});
-
-test("resume stores a new selection before the restored container starts and later resumes keep it", async () => {
-  const f = fixture({ status: "paused" });
-  const response = await f.request({ timeoutSeconds: 600, modelServices: ["openai", "anthropic"] }, control, "resume");
-  assert.equal(response.status, 200);
-  assert.deepEqual(f.starts[0].containerSnapshot, { id: "original-snapshot" });
-  assert.deepEqual(f.egress, [{ props: { modelServices: defaultServices } }]);
-  assert.deepEqual(f.records.get("record").modelServices, ["openai", "anthropic"]);
-  f.records.set("backup", { version: 2, createdAt: Date.now() });
-  assert.equal((await f.request({}, control, "pause")).status, 200);
-  assert.equal((await f.request({ timeoutSeconds: 600 }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[1], { props: { modelServices: defaultServices } });
-  assert.deepEqual(await security(f), defaultServices);
-  // The selection is durable even when the start itself is refused.
-  const exhausted = fixture({ status: "paused" });
-  exhausted.records.set("runtime", { day: new Date().toISOString().slice(0, 10), usedMs: 240 * 60000, startedAt: 0 });
-  const refused = await exhausted.request({ modelServices: ["anthropic"] }, control, "resume");
-  assert.equal(refused.status, 429); assert.equal(exhausted.starts.length, 0);
-  assert.deepEqual(exhausted.records.get("record").modelServices, ["anthropic"]);
-});
-
-test("resume of a running environment accepts a legacy selection without changing the common policy or restarting the container", async () => {
-  const f = fixture({ modelServices: ["openai"] }, true);
-  const response = await f.request({ modelServices: ["anthropic"] }, control, "resume");
-  assert.equal(response.status, 200); assert.equal((await response.json()).state, "running");
-  assert.equal(f.starts.length, 0); assert.deepEqual(f.egress, []);
-  assert.deepEqual(f.policy.filter(p => p[0] !== "idle"), []);
-  assert.deepEqual(f.records.get("record").modelServices, ["anthropic"]);
-  assert.equal((await f.request({ timeoutSeconds: 600 }, control, "resume")).status, 200);
-  assert.deepEqual(f.records.get("record").modelServices, ["anthropic"]);
-  f.records.set("backup", { version: 2, createdAt: Date.now() });
-  assert.equal((await f.request({}, control, "pause")).status, 200);
-  assert.equal((await f.request({}, control, "resume")).status, 200);
-  assert.deepEqual(f.egress, [{ props: { modelServices: defaultServices } }]);
-});
-
-test("resume rejects an invalid model service selection without changing the environment", async () => {
-  for (const modelServices of [null, "anthropic", ["unknown"], ["openai", "openai"], [1], Array(9).fill("openai")]) for (const running of [false, true]) {
-    const f = fixture({ status: running ? "running" : "paused" }, running);
-    const response = await f.request({ timeoutSeconds: 600, modelServices }, control, "resume");
-    assert.equal(response.status, 400, JSON.stringify(modelServices));
-    assert.equal((await response.json()).error, "invalid_model_services");
-    assert.equal(f.starts.length, 0); assert.deepEqual(f.egress, []);
-    assert.deepEqual(f.records.get("record"), f.record);
-  }
-  const stopped = fixture({ status: "running" });
-  const response = await stopped.request({ modelServices: ["anthropic"] }, control, "resume");
-  assert.equal(response.status, 409); assert.equal((await response.json()).error, "resume_requires_paused");
-  assert.deepEqual(stopped.records.get("record"), stopped.record);
+  assert.deepEqual(recovered.egress, [{ props: {} }]);
 });
 
 test("the egress entrypoint applies the common policy to old, empty and omitted model selections", async t => {
@@ -298,17 +220,13 @@ test("the egress entrypoint applies the common policy to old, empty and omitted 
   t.mock.method(globalThis, "fetch", async (request, options) => { forwarded.push([request.url, options]); return new Response("upstream"); });
   const call = (props, url) => Object.assign(new AgentEgress(), { ctx: { props } }).fetch(new Request(url, { method: "POST", body: "{}" }));
   const openai = "https://api.openai.com/v1/responses", anthropic = "https://api.anthropic.com/v1/messages";
-  for (const [props, url, allowed] of [
-    [{}, openai, true], [{}, anthropic, true],
-    [{ modelServices: ["openai"] }, anthropic, true], [{ modelServices: ["anthropic"] }, openai, true],
-    [{ modelServices: [] }, openai, true], [{ modelServices: [] }, anthropic, true],
-    [{ modelServices: [] }, "https://api.deepseek.com/anthropic/v1/messages", true],
-    [{ modelServices: [] }, "https://generativelanguage.googleapis.com/v1beta/models/m:streamGenerateContent", true],
-    [{ modelServices: [] }, "https://oauth2.googleapis.com/token", true],
-    [{ modelServices: [] }, "https://example.test/unreviewed", false],
+  for (const [url, allowed] of [
+    [openai, true], [anthropic, true], ["https://api.deepseek.com/anthropic/v1/messages", true],
+    ["https://generativelanguage.googleapis.com/v1beta/models/m:streamGenerateContent", true],
+    ["https://oauth2.googleapis.com/token", true], ["https://example.test/unreviewed", false],
   ]) {
     forwarded.length = 0;
-    const response = await call(props, url);
+    const response = await call({}, url);
     if (allowed) { assert.equal(await response.text(), "upstream"); assert.deepEqual(forwarded, [[url, { redirect: "manual" }]]); }
     else { assert.equal(response.status, 403); assert.deepEqual(await response.json(), { error: "destination_not_allowed" }); assert.deepEqual(forwarded, []); }
   }
@@ -320,24 +238,24 @@ test("model accounts are stored with the environment, reach the egress entrypoin
   const f = fixture({ status: "paused" });
   f.records.set("backup", { version: 2, createdAt: Date.now() });
   assert.equal((await f.request({ timeoutSeconds: 600, modelAccounts: { openai: ["account-1"] } }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress, [{ props: { modelServices: defaultServices, modelAccounts: { openai: ["account-1"] } } }]);
+  assert.deepEqual(f.egress, [{ props: { modelAccounts: { openai: ["account-1"] } } }]);
   assert.deepEqual(f.records.get("record").modelAccounts, { openai: ["account-1"] });
   assert.deepEqual((await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelAccounts, { openai: ["account-1"] });
   // A resume without the field keeps it; one for a running environment stores the change for the next start.
   assert.equal((await f.request({}, control, "pause")).status, 200);
   assert.equal((await f.request({ timeoutSeconds: 600 }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[1], { props: { modelServices: defaultServices, modelAccounts: { openai: ["account-1"] } } });
+  assert.deepEqual(f.egress[1], { props: { modelAccounts: { openai: ["account-1"] } } });
   assert.equal((await f.request({ modelAccounts: { openai: ["account-2"] } }, control, "resume")).status, 200);
   assert.equal(f.egress.length, 2);
   assert.deepEqual(f.records.get("record").modelAccounts, { openai: ["account-2"] });
   assert.equal((await f.request({}, control, "pause")).status, 200);
   assert.equal((await f.request({ modelAccounts: {} }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[2], { props: { modelServices: defaultServices } });
+  assert.deepEqual(f.egress[2], { props: {} });
   assert.equal("modelAccounts" in f.records.get("record"), false);
   assert.equal((await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelAccounts, null);
   const created = fixture(); created.records.delete("record");
   assert.equal((await created.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", modelAccounts: { openai: ["account-1"] } }) }))).status, 200);
-  assert.deepEqual(created.egress, [{ props: { modelServices: defaultServices, modelAccounts: { openai: ["account-1"] } } }]);
+  assert.deepEqual(created.egress, [{ props: { modelAccounts: { openai: ["account-1"] } } }]);
   for (const modelAccounts of [null, ["account-1"], { openai: [] }, { anthropic: ["account-1"] }]) {
     const invalid = fixture({ status: "paused" });
     const response = await invalid.request({ timeoutSeconds: 600, modelAccounts }, control, "resume");
@@ -411,7 +329,7 @@ test("gateway stores OpenAI credentials outside sandboxes, injects live headers,
     return codexAttempts === 1 ? new Response("unauthorized", { status: 401 }) : new Response("ok-after-refresh", { status: 200 });
   });
   const egress = Object.assign(new AgentEgress(), {
-    ctx: { props: { modelServices: ["openai"], modelAccounts: { openai: ["account-1"] }, modelCredentials: { openai: "codex-main" } } },
+    ctx: { props: { modelAccounts: { openai: ["account-1"] }, modelCredentials: { openai: "codex-main" } } },
     env,
   });
   // Guest calling auth.openai.com directly is refused.
@@ -443,11 +361,11 @@ test("gateway stores OpenAI credentials outside sandboxes, injects live headers,
   const f = fixture({ status: "paused" });
   f.records.set("backup", { version: 2, createdAt: Date.now() });
   assert.equal((await f.request({ timeoutSeconds: 600, modelCredentials: { openai: "codex-main" } }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[0], { props: { modelServices: defaultServices, modelCredentials: { openai: "codex-main" } } });
+  assert.deepEqual(f.egress[0], { props: { modelCredentials: { openai: "codex-main" } } });
   assert.deepEqual((await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelCredentials, { openai: "codex-main" });
   assert.equal((await f.request({}, control, "pause")).status, 200);
   assert.equal((await f.request({ modelCredentials: {} }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[1], { props: { modelServices: defaultServices } });
+  assert.deepEqual(f.egress[1], { props: {} });
   assert.equal((await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelCredentials, null);
 });
 
@@ -477,7 +395,7 @@ test("the gateway holds a Gemini API key, sends it in place of whatever the gues
     upstream.push({ url: req.url, method: req.method, key: req.headers.get("x-goog-api-key"), auth: req.headers.get("authorization"), body: await req.text() });
     return new Response("upstream");
   });
-  const egress = selection => Object.assign(new AgentEgress(), { ctx: { props: { modelServices: ["openai", "google"], modelCredentials: selection } }, env });
+  const egress = selection => Object.assign(new AgentEgress(), { ctx: { props: { modelCredentials: selection } }, env });
   const api = "https://generativelanguage.googleapis.com", turn = api + "/v1beta/models/gemini-fixture:streamGenerateContent?alt=sse";
   const held = egress({ google: "gemini-main" });
   const userInfo = "https://www.googleapis.com/oauth2/v2/userinfo";
@@ -539,8 +457,8 @@ test("the gateway holds a Gemini API key, sends it in place of whatever the gues
   assert.equal(wrong.status, 400); assert.deepEqual(await wrong.json(), { error: "model_credential_service_mismatch" });
   assert.equal(f.records.get("record").modelCredentials, undefined); assert.equal(f.starts.length, 0);
   const selection = { openai: "openai-key", google: "gemini-main" };
-  assert.equal((await f.request({ timeoutSeconds: 600, modelServices: ["openai", "google"], modelCredentials: selection }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[0], { props: { modelServices: defaultServices, modelCredentials: selection } });
+  assert.equal((await f.request({ timeoutSeconds: 600, modelCredentials: selection }, control, "resume")).status, 200);
+  assert.deepEqual(f.egress[0], { props: { modelCredentials: selection } });
   assert.deepEqual((await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelCredentials, selection);
 });
 
@@ -582,18 +500,18 @@ test("an Anthropic key for the operator's endpoint: the guest starts pointed at 
   // Start: the endpoint is read from the credential, set for the guest and handed to the egress entrypoint.
   const f = fixture(); f.records.delete("record");
   f.sandbox.env.CATALOG = { getByName: name => name === "credentials" ? catalog : { contains: async () => true } };
-  const created = await f.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", modelServices: ["anthropic"], modelCredentials: { anthropic: "relay" } }) }));
+  const created = await f.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", modelCredentials: { anthropic: "relay" } }) }));
   assert.equal(created.status, 200);
-  assert.equal(f.starts[0].env.ANTHROPIC_BASE_URL, "https://relay.example.test/api");
-  assert.equal(f.starts[0].env.ANTHROPIC_API_KEY, "gateway-managed");
-  assert.deepEqual(f.egress, [{ props: { modelServices: defaultServices, modelCredentials: { anthropic: "relay" }, modelEndpoints: { anthropic: "https://relay.example.test/api" } } }]);
+  assert.equal(f.starts[0].env.ANTHROPIC_BASE_URL, undefined);
+  assert.equal(f.starts[0].env.ANTHROPIC_API_KEY, undefined);
+  assert.deepEqual(f.egress, [{ props: { modelCredentials: { anthropic: "relay" }, modelEndpoints: { anthropic: "https://relay.example.test/api" } } }]);
   // A key for the official API sets neither.
   const official = fixture(); official.records.delete("record");
   entries.set("cred:official", { service: "anthropic", mode: "api_key", apiKey: "official-fixture", updatedAt: "now" });
   official.sandbox.env.CATALOG = f.sandbox.env.CATALOG;
-  await official.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", modelServices: ["anthropic"], modelCredentials: { anthropic: "official" } }) }));
+  await official.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", modelCredentials: { anthropic: "official" } }) }));
   assert.equal("ANTHROPIC_BASE_URL" in official.starts[0].env, false);
-  assert.deepEqual(official.egress, [{ props: { modelServices: defaultServices, modelCredentials: { anthropic: "official" } } }]);
+  assert.deepEqual(official.egress, [{ props: { modelCredentials: { anthropic: "official" } } }]);
 
   const requests = [], logs = [];
   t.mock.method(globalThis, "fetch", async (request, options) => { requests.push({ request, options }); return new Response("ok"); });
@@ -627,7 +545,7 @@ test("an Anthropic key for the operator's endpoint: the guest starts pointed at 
   }
   // An environment that started on the official API does not send a key that now belongs to an endpoint.
   assert.equal((await store({ service: "anthropic", mode: "api_key", apiKey: "relay-fixture", baseUrl: "https://relay.example.test/api" })).status, 200);
-  const response = await call("https://api.anthropic.com/v1/messages", { modelServices: ["anthropic"], modelCredentials: { anthropic: "relay" } });
+  const response = await call("https://api.anthropic.com/v1/messages", { modelCredentials: { anthropic: "relay" } });
   assert.equal(response.status, 403); assert.deepEqual(await response.json(), { error: "destination_not_allowed" });
   assert.equal(requests.length, 1);
   assert.equal(JSON.stringify(logs).includes("fixture"), false);
@@ -639,7 +557,7 @@ test("a download from GitHub beside Git and the API leaves without the token and
   const requests = [];
   t.mock.method(globalThis, "fetch", async (request, options) => { requests.push({ request, options }); return new Response("ok"); });
   t.mock.method(console, "log", () => {});
-  const call = (url, modelCredentials = { github: "github" }) => Object.assign(new AgentEgress(), { ctx: { props: { modelServices: [], modelCredentials } }, env: { CATALOG: { getByName: () => catalog } } })
+  const call = (url, modelCredentials = { github: "github" }) => Object.assign(new AgentEgress(), { ctx: { props: { modelCredentials } }, env: { CATALOG: { getByName: () => catalog } } })
     .fetch(new Request(url, { headers: { Authorization: "Bearer gateway-managed", Cookie: "session=1", Accept: "application/octet-stream" } }));
   for (const url of ["https://github.com/team/project/releases/download/v1/a.tgz", "https://raw.githubusercontent.com/team/project/main/a.json", "https://codeload.github.com/team/project/tar.gz/refs/heads/main",
     "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=signed", "https://productionresultssa18.blob.core.windows.net/actions-results/a/logs.txt?sig=signed"]) {

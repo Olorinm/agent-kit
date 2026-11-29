@@ -70,9 +70,9 @@ test("modelCredentials validates service-to-id mappings and blocks guest auth.op
   for (const bad of [null, "codex", [], { openai: "" }, { openai: "../bad" }, { google: "" }, { google: ["gemini-main"] }, { unknown: "a" }, JSON.parse('{"__proto__":"a"}')])
     assert.throws(() => modelCredentials(bad), { message: "invalid_model_credentials" });
   // Guest cannot contact auth.openai.com directly once the gateway owns OpenAI credentials.
-  assert.equal(allowEgress("https://auth.openai.com/oauth/token", "POST", ["openai"], undefined), true);
-  assert.equal(allowEgress("https://auth.openai.com/oauth/token", "POST", ["openai"], { openai: "codex-main" }), false);
-  assert.equal(allowEgress("https://chatgpt.com/backend-api/codex/responses", "POST", ["openai"], { openai: "codex-main" }), true);
+  assert.equal(allowEgress("https://auth.openai.com/oauth/token", "POST", undefined), true);
+  assert.equal(allowEgress("https://auth.openai.com/oauth/token", "POST", { openai: "codex-main" }), false);
+  assert.equal(allowEgress("https://chatgpt.com/backend-api/codex/responses", "POST", { openai: "codex-main" }), true);
 });
 
 test("injectOpenAiAuth replaces placeholder headers and enforces account and mode boundaries", () => {

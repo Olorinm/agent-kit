@@ -49,7 +49,7 @@ else if (compaction.status === 'conditional') console.log(compaction.details);
 
 `GET /v1/runtimes` and `POST /v1/runtimes/inspect` return the same `AgentCapabilities` schema, with `version: 1`, `kernel`, `mode` and `features`. Existing control booleans remain compatible. Capability descriptions concern implementation; `available` concerns local configuration checks. Neither confirms account access, model vision support, or successful execution.
 
-When a protocol-v1 server predates capability discovery, the client preserves its control booleans and marks undeclared features unknown. It does not infer a built-in adapter from the runtime name. Browser applications should bundle the client module and its browser-safe capability dependency, or serve its capability and interaction dependencies as the HTTP editor does.
+Browser applications should bundle the client module and its browser-safe capability dependency, or serve its capability and interaction dependencies as the HTTP editor does.
 
 | Status | Meaning |
 | --- | --- |
@@ -80,6 +80,6 @@ Capability metadata is not a live-test certificate. Consult the [support matrix]
 
 `await client.discover(runtimeId)` calls `POST /v1/runtimes/discover`. In embedded service composition use `runtime.discover()`. This opt-in operation starts the native connection and returns `discovery:'native'` and the native report when the Kernel has a read-only handshake. ACP reports actual negotiated image/audio/resource/session capabilities; Codex returns native model/account readiness information; Claude returns SDK initialization information; Hermes returns its Gateway capabilities; OpenClaw returns the connected Gateway version and methods. Account identities and credentials are not included in the built-in reports.
 
-Pi's in-process durable engine has no separate server handshake. Its HTTP response explicitly says `discovery:'static'`; use the opt-in execution probe to verify model access. A successful handshake still does not prove that a particular model can interpret a media type. `agent-host doctor --probe` executes a separate fixed test prompt. See [quickstart](quickstart.md).
+Pi reads the native model registry and available credentials in-process. An execution probe verifies that a configured provider can serve a turn.
 
 Runtime descriptions also expose owner-defined `allowedSettings`. A supported adapter option is not automatically selectable by an HTTP caller. See [settings and native extensions](common-api.md#settings-and-native-extensions).

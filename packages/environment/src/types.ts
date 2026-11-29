@@ -31,8 +31,6 @@ export interface CreateEnvironment {
   onTimeout?: "kill" | "pause";
   env?: Record<string, string>;
   metadata?: Record<string, string>;
-  /** Legacy model service selection. The Cloudflare gateway applies its shared policy to every environment. */
-  modelServices?: string[];
   /** Per model service, the accounts the environment's requests must belong to, e.g. `{ openai: ["<account id>"] }`. */
   modelAccounts?: Record<string, string[]>;
   /**
@@ -44,7 +42,7 @@ export interface CreateEnvironment {
   codexAuthUsers?: string[];
 }
 /** What a resume may change; an omitted field keeps what the provider has stored. An empty `modelAccounts` or `modelCredentials` removes it. */
-export type ResumeOptions = Pick<CreateEnvironment, "modelServices" | "modelAccounts" | "modelCredentials" | "codexAuthUsers">;
+export type ResumeOptions = Pick<CreateEnvironment, "modelAccounts" | "modelCredentials" | "codexAuthUsers">;
 export interface ExecOptions {
   cwd?: string;
   env?: Record<string, string>;

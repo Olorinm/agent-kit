@@ -78,13 +78,13 @@ await agent.sessions.bindings();
 
 HTTP equivalents are under `client.nativeSessions(runtimeId)`. `fork(source,target,entryId?)` and `history(hostSessionId)` take Host IDs for known bindings. `list()` returns native sessions, including ones that may not be bound to a Host session. `bindings()` explicitly lists Host-to-native references. Neither is confused with `client.sessions()` and the Host's run log.
 
-`SessionPage` has `source:'native'`, raw `items`, optional `native` metadata and optional `cursor`. The native shapes differ: Codex turns, Claude SDK messages, Pi durable entries, ACP replay updates or server messages, Hermes display transcript, and OpenClaw chat history. Pagination is native-specific; use a returned cursor, not an invented offset. `limit` is a native hint where the operation supports it; some native history APIs return the full transcript.
+`SessionPage` has `source:'native'`, raw `items`, optional `native` metadata and optional `cursor`. The native shapes differ: Codex turns, Claude SDK messages, Pi JSONL session entries, ACP replay updates or server messages, Hermes display transcript, and OpenClaw chat history. Pagination is native-specific; use a returned cursor, not an invented offset. `limit` is a native hint where the operation supports it; some native history APIs return the full transcript.
 
 - OpenClaw fork requires a native user-message `entryId`, obtainable from transcript metadata (`__openclaw.id` in the tested Gateway). Other adapters default to a full current fork. Codex/Claude/Pi also accept their supported native cut-point IDs.
 - ACP list/fork/delete depend on the actual handshake. OpenCode 2 and Kimi use negotiated ACP operations; history uses a separate native `session/load` reader. Replay never enters the current model turn.
 - Hermes history resolves the durable ID to a live handle, then calls the native history API. Native compression can rotate its durable storage; native history handles the lineage.
 - Claude uses SDK session helpers, with the same native configuration directory or configured session store. A store without native deletion support fails explicitly.
-- Pi 1.2 has no supported native delete API. A failed/unsupported delete leaves the Host binding intact.
+- Pi’s coding-agent SDK has no public native session deletion method. A failed/unsupported delete leaves the Host binding intact.
 
 Operations that mutate a conversation are serialized with active turns in the same adapter/service. The application remains responsible for one owner of native storage across independent processes. Native deletion happens before binding removal. HTTP keeps a tombstone so reuse of a deleted Host ID cannot silently create a new conversation. A fork uses native storage, never a Host replay of old dialogue.
 
@@ -110,7 +110,20 @@ const task = await client.session({
 
 The runtime description returns `allowedSettings`. Unknown keys, unexposed values, commands, environments and permission-policy overrides are rejected before creating a task or saving attachments. These choices are native options, not invented equivalent behavior across models. Native setting validation remains authoritative. Hermes TUI settings use session-scoped mutation receipts; Hermes canonical ACP exposes model selection only.
 
-Set `nativeModels: true` on a runtime to let callers choose from the harness menu. Host returns the IDs in `modelCatalog` on discovery and checks them before admitting a run. Pi uses its authenticated provider registry. New CLI profiles enable this setting. Cloud bootstraps may enable it for specific partner runtimes in the verified manifest (`nativeModelRuntimes`). Other settings continue to use their configured values.
+Runtime discovery returns the native model menu in `modelCatalog`. Host checks selected model IDs against this catalog on every run. Use `limits.model` and `limits.effort` to narrow the choices available to callers.
+
+With the menu come the reasoning levels the harness states for each model. Discovery returns `modelOptions` (`{id, displayName?, efforts?, defaultEffort?}`) and `effortSetting`, the key of `settings` that takes a level on this harness: `effort` for Codex, Claude and the ACP harnesses, `thinkingLevel` for Pi, `reasoningEffort` for Hermes, `thinking` for OpenClaw. `efforts` is in the harness's own words. It is left out when the harness states nothing for the model, and a level is then passed on for the harness to answer; an empty list is its statement that the model has none. A level outside a stated list is refused before a run is admitted. `allowedSettings` for that key is not consulted on such a runtime.
+
+| Harness | Where a model's levels come from |
+| --- | --- |
+| Codex | `supportedReasoningEfforts` of each `model/list` row |
+| Claude | `supportedEffortLevels` of each model the SDK lists |
+| OpenCode, Kimi Code, Antigravity, DSH | The session's `thought_level` option while the model is selected. Host selects each model once on a session that carries no prompt, and puts the first selection back |
+| Pi | `getSupportedThinkingLevels` of the model in its catalog |
+| OpenClaw | `thinkingLevels` of each `models.list` row |
+| Hermes | Its gateway lists none. A model takes every word of Hermes's own ladder unless its catalog says it does not reason, and Hermes sends the nearest level the provider has |
+
+`limits: {"model": [...], "effort": [...]}` on a runtime is a person's own narrowing of that menu. A model or level is offered when the harness offers it and the list names it; a list never adds one.
 
 Selectable keys: Codex `model`, `effort`, `serviceTier`, `outputSchema`; Claude `model`, `effort`, `thinking`, `maxTurns`, `maxBudgetUsd`, `outputFormat`; Pi `model`, `thinkingLevel`; ACP `model`, `effort`, `config`; Hermes TUI `model`, `provider`, `reasoningEffort`, `fastMode`; Hermes canonical ACP `model`; OpenClaw `model`, `thinking`, `fastMode`. Model IDs and allowed values are selected by the owner based on the native installation. Host does not guarantee provider access from a model name.
 

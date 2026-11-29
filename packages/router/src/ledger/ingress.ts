@@ -37,8 +37,7 @@ function conversationOf(ctx: ChannelFacts, record: ChannelInput, personId: strin
     ...(direct && personId ? { personId } : {}), replyRoute: record.replyRoute, at };
 }
 function referenced(ledger: AgentLedger, connectionId: string, data: Record<string, unknown>): { target: string | undefined; external: string | undefined } {
-  const relation = data["m.relates_to"] as { event_id?: unknown } | undefined;
-  const external = [data.messageId, data.message_id, data.redacts, relation?.event_id].find((value): value is string => typeof value === "string" && Boolean(value));
+  const external = typeof data.messageId === "string" && data.messageId ? data.messageId : undefined;
   return { target: external ? ledger.platformEvent(connectionId, external) : undefined, external };
 }
 
@@ -76,9 +75,8 @@ export function recordReceipt(ledger: AgentLedger, ctx: ChannelFacts, record: Ch
   let input: Pick<EventInput, "kind" | "body" | "refEventId">;
   if (type === "reaction") {
     const ref = referenced(ledger, connectionId, data);
-    const relation = data["m.relates_to"] as { key?: unknown } | undefined;
     input = { kind: "reaction", refEventId: ref.target ?? null, body: { targetEventId: ref.target ?? null, ...(ref.target ? {} : { targetExternalId: ref.external ?? null }),
-      key: String(data.emoji ?? data.reaction_type ?? relation?.key ?? source.text ?? ""), removed: data.action === "removed" } };
+      key: String(data.emoji ?? data.emojiType ?? source.text ?? ""), removed: data.action === "removed" } };
   } else if (type === "message-edit" || type === "message-redaction") {
     const ref = referenced(ledger, connectionId, data);
     input = { kind: type === "message-edit" ? "edit" : "redaction", refEventId: ref.target ?? null,

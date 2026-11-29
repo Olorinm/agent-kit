@@ -11,7 +11,7 @@ const close: Array<() => void> = [];
 afterEach(() => { close.splice(0).forEach((fn) => fn()); });
 function fixture() {
   const store = new DurableStore(":memory:", "native-test"); close.push(() => store.close());
-  const work = new CliWork(store, () => "allow"), core = new CommunicationCore("native-test", store, work);
+  const work = new CliWork(store), core = new CommunicationCore("native-test", store, work);
   const sent: ChannelContent[] = [], streamed: Array<{ text: string; final: boolean }> = [];
   const adapter: ChannelAdapter = { kind: "feishu", retrySafe: true,
     capabilities: { receive: ["text", "image"], send: ["text", "image", "file"], stream: true, buttons: true, native: [] },
@@ -31,7 +31,7 @@ function fixture() {
     calls: async () => pending,
     resolve: vi.fn(async (_id, callId, result) => { resolved.push(result); pending = pending.filter((call) => call.id !== callId); }),
     steer: vi.fn(async () => {}),
-    events: async (_id, after) => eventPages.shift() ?? { events: [], cursor: after, hasMore: false, historyTruncated: false },
+    events: async (_id, after) => eventPages.shift() ?? { events: [], cursor: after, hasMore: false, historyTruncated: false, liveGap: false },
     readFile: async () => ({ encoding: "base64", content: Buffer.from([0, 255, 1]).toString("base64") }),
   };
   const worker = new HostWorker("native-test", "worker", store, work, host, "native", "", () => {}, (id, text) => core.saveResult(id, text), undefined, core);
@@ -84,7 +84,7 @@ describe("native communication round trips", () => {
     h.host.resolve = async (...args) => { await resolve(...args); if (first) { first = false; throw new Error("response_lost"); } };
     h.receive("answer", "周五"); await expect(h.core.dispatch()).rejects.toThrow("response_lost"); await h.tick();
     expect(h.starts).toHaveLength(1); expect(h.resolved).toHaveLength(2); expect(h.resolved[0]).toEqual(h.resolved[1]);
-    expect(h.store.get<any>("communication_questions", "question")?.closed).toBe(true);
+    expect(h.core.ledger.cardByCall("run-0", "question")?.status).toBe("answered");
     expect(h.work.list(true)).toHaveLength(1);
   });
   it("passes an image-only message as real bytes to Host and caches its download", async () => {
@@ -95,15 +95,15 @@ describe("native communication round trips", () => {
   });
   it("streams event deltas and updates the same stream with the complete final result", async () => {
     const h = fixture(); await h.core.start(); h.receive("one", "开始");
-    h.events([{ events: [{ sequence: 1, event: { type: "assistant.delta", text: "你" } }], cursor: 1, hasMore: false, historyTruncated: false }]); await h.tick();
-    h.events([{ events: [{ sequence: 2, event: { type: "assistant.delta", text: "好" } }], cursor: 2, hasMore: false, historyTruncated: false }]); await h.tick();
+    h.events([{ events: [{ sequence: 1, event: { type: "assistant.delta", text: "你" } }], cursor: 1, hasMore: false, historyTruncated: false, liveGap: false }]); await h.tick();
+    h.events([{ events: [{ sequence: 2, event: { type: "assistant.delta", text: "好" } }], cursor: 2, hasMore: false, historyTruncated: false, liveGap: false }]); await h.tick();
     h.runs[0]!.status = "completed"; h.runs[0]!.answer = "你好"; await h.tick();
     expect(h.streamed).toEqual([{ text: "你", final: false }, { text: "你好", final: false }, { text: "你好", final: true }]);
     expect(h.sent).toHaveLength(0);
   });
   it("does not stitch streamed text across fragments the Host no longer has", async () => {
     const h = fixture(); await h.core.start(); h.receive("one", "开始");
-    h.events([{ events: [{ sequence: 1, event: { type: "assistant.delta", text: "你" } }], cursor: 1, hasMore: false, historyTruncated: false }]); await h.tick();
+    h.events([{ events: [{ sequence: 1, event: { type: "assistant.delta", text: "你" } }], cursor: 1, hasMore: false, historyTruncated: false, liveGap: false }]); await h.tick();
     h.events([{ events: [{ sequence: 9, event: { type: "assistant.delta", text: "吗" } }], cursor: 9, hasMore: false, historyTruncated: false, liveGap: true }]); await h.tick();
     h.runs[0]!.status = "completed"; h.runs[0]!.answer = "你好吗"; await h.tick();
     expect(h.streamed.map((item) => item.text)).not.toContain("你吗");
@@ -111,7 +111,7 @@ describe("native communication round trips", () => {
   });
   it("keeps task notices separate from the final stream update", async () => {
     const h = fixture(); await h.core.start(); h.receive("one", "开始");
-    h.events([{ events: [{ sequence: 1, event: { type: "assistant.delta", text: "正在处理" } }], cursor: 1, hasMore: false, historyTruncated: false }]); await h.tick();
+    h.events([{ events: [{ sequence: 1, event: { type: "assistant.delta", text: "正在处理" } }], cursor: 1, hasMore: false, historyTruncated: false, liveGap: false }]); await h.tick();
     const claim = h.work.inspect(h.work.list()[0]!.id);
     h.work.update(claim.claimId!, "progress", "还有一步", undefined, "worker");
     await h.core.dispatch(); await h.core.flush();
@@ -128,7 +128,7 @@ describe("native communication round trips", () => {
   it("does not let a streaming API failure stop tools or questions", async () => {
     const h = fixture(); await h.core.start(); h.receive("one", "开始"); await h.tick(); h.pending();
     h.adapter.progress = async () => { throw new Error("rate_limited"); };
-    h.events([{ events: [{ sequence: 1, event: { type: "assistant.delta", text: "你好" } }], cursor: 1, hasMore: false, historyTruncated: false }]); await h.tick();
+    h.events([{ events: [{ sequence: 1, event: { type: "assistant.delta", text: "你好" } }], cursor: 1, hasMore: false, historyTruncated: false, liveGap: false }]); await h.tick();
     expect(h.sent.some((item) => item.buttons?.length)).toBe(true);
   });
   it("sends binary Host workspace files through the channel tool and durable outbox", async () => {

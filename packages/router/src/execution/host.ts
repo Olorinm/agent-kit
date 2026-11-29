@@ -23,7 +23,7 @@ export interface HostStartInput {
   admission?: HostAdmission;
 }
 export interface NativeSessionInput {
-  runtimeId: string; action: "list" | "bindings" | "read" | "history" | "items" | "fork" | "delete" | "rename" | "archive" | "unarchive" | "adopt";
+  runtimeId: string; action: "list" | "bindings" | "read" | "history" | "items" | "fork" | "delete" | "rename" | "archive" | "unarchive" | "adopt" | "commands" | "background-events";
   sessionId?: string | undefined; targetSessionId?: string | undefined; nativeSessionId?: string | undefined; entryId?: string | undefined;
   limit?: number | undefined; cursor?: string | undefined; name?: string | undefined; turnId?: string | undefined; sortDirection?: "asc" | "desc" | undefined;
   itemsView?: "notLoaded" | "summary" | "full" | undefined; beforeEntryId?: string | undefined; archived?: boolean | undefined;
@@ -60,7 +60,7 @@ export interface HostPort {
   calls(id: string): Promise<HostCall[]>;
   resolve(id: string, callId: string, result: unknown): Promise<void>;
   /** `historyTruncated`: events were lost. `liveGap`: superseded streaming fragments are gone. */
-  events?(id: string, after: number, limit?: number): Promise<{ events: Array<{ sequence: number; event: Record<string, unknown> }>; cursor: number; hasMore: boolean; historyTruncated: boolean; liveGap?: boolean; contentTruncated?: boolean }>;
+  events?(id: string, after: number, limit?: number): Promise<{ events: Array<{ sequence: number; event: Record<string, unknown> }>; cursor: number; hasMore: boolean; historyTruncated: boolean; liveGap: boolean; contentTruncated?: boolean }>;
   steer?(id: string, input: string): Promise<void>;
   readFile?(sessionId: string, path: string): Promise<{ content: string; encoding: string }>;
   writeFile?(sessionId: string, path: string, content: string): Promise<void>;
@@ -101,7 +101,7 @@ export class HostRuns implements HostPort {
   async events(id: string, after: number, limit = 200) {
     const page = z.object({ events: z.array(z.object({ sequence: z.number().int().nonnegative(),
       event: z.record(z.string(), z.unknown()) }).passthrough()), cursor: z.number().int().nonnegative(),
-      hasMore: z.boolean(), historyTruncated: z.boolean(), liveGap: z.boolean().default(false) }).passthrough().parse(
+      hasMore: z.boolean(), historyTruncated: z.boolean(), liveGap: z.boolean() }).passthrough().parse(
         await this.http.request(`/v1/runs/${encodeURIComponent(id)}/events?after=${after}&limit=${limit}`));
     let previous = after;
     for (const item of page.events) {

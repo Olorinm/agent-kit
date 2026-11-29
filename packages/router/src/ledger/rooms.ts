@@ -5,17 +5,6 @@ import type { ChannelMessage } from "../communication/types.js";
 import type { Actor, ChatEvent, ChatSummary, EventPage, HistoryQuery, HubDirectory, HubSocket, Inflight, OwnerHub } from "./hub.js";
 import { ulid, type AgentLedger, type LedgerSession } from "./ledger.js";
 
-/**
- * Phase 5 hub schema (ADR 0005 section 17.8, `OWNER_HUB_V3`). It has its own version counter
- * (`hub_rooms_schema_version`) so it does not depend on the order in which other hub steps land.
- */
-export const HUB_ROOMS_V1 = `
-CREATE TABLE hub_room_cursors(room_id TEXT NOT NULL, agent_id TEXT NOT NULL, context_seq INTEGER NOT NULL,
-  PRIMARY KEY(room_id, agent_id));
-CREATE INDEX hub_fanout_due ON hub_fanout(next_at) WHERE status = 'queued';
-CREATE INDEX hub_room_members_agent ON hub_room_members(member_id) WHERE member_type = 'agent';
-CREATE INDEX hub_room_events_turn ON hub_room_events(room_id, turn_id) WHERE turn_id IS NOT NULL;`;
-
 /** Limits of section 17 (tunable here, as 17.10 asks). */
 export const ROOM_LIMITS = {
   roomsPerOwner: 100, agentsPerRoom: 20, titleChars: 64,
@@ -69,7 +58,6 @@ export class HubRooms {
   private dirty = new Set<string>();
   private scheduled = false;
   constructor(private readonly hub: OwnerHub, private readonly directory: HubDirectory) {
-    hub.store.migrate(1, HUB_ROOMS_V1, "hub_rooms_schema_version");
   }
   private get db() { return this.hub.store.db; }
   private row(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).get(...args) as Row | undefined; }

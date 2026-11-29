@@ -1,7 +1,7 @@
 import { routeInteraction, type InteractionHandler } from "../interactions.js";
 // Observation and callback flow adapted from OpenGrove PR #126; see NOTICE.
 // Browser-safe: no Node imports, credentials discovery, or service startup.
-import { capabilityNames, unknownCapabilities } from "../capabilities.js";
+import { capabilityNames } from "../capabilities.js";
 import type { ProductToolResult } from "../agent.js";
 import type { JsonValue } from "../types.js";
 import type {
@@ -113,6 +113,8 @@ export class AgentHostClient {
           import("../sessions.js").SessionPage
         >,
       bindings: () => request("bindings"),
+      commands: (sessionId: string) => request("commands", { sessionId }),
+      backgroundEvents: (sessionId: string, after = 0, limit = 200) => request("background-events", { sessionId, cursor: String(after), limit }),
       adopt: (sessionId: string, nativeSessionId: string, options: { instructions?: string; tools?: NonNullable<StartRunInput["tools"]> } = {}) => request("adopt", { sessionId, nativeSessionId, ...options }),
       read: (sessionId: string) => request("read", { sessionId }),
       items: (sessionId: string, options: Omit<import("../sessions.js").SessionQuery, "signal" | "cwd"> = {}) => request("items", { sessionId, ...options }),
@@ -226,11 +228,10 @@ export class AgentHostClient {
       !Array.isArray(page.events) ||
       typeof page.cursor !== "number" ||
       typeof page.hasMore !== "boolean" ||
-      typeof page.historyTruncated !== "boolean"
+      typeof page.historyTruncated !== "boolean" || typeof page.liveGap !== "boolean"
     )
       throw new Error("invalid_host_events");
-    // Hosts before liveGap only reported historyTruncated.
-    return { ...page, liveGap: page.liveGap === true } as unknown as EventPage;
+    return page as unknown as EventPage;
   }
   async calls(runId: string, signal?: AbortSignal): Promise<PendingCall[]> {
     const value = await this.request(
@@ -566,15 +567,6 @@ function parseRuntime(value: unknown): RuntimeDescription {
     typeof controls.compact !== "boolean"
   )
     throw new Error("invalid_host_runtime");
-  // Protocol v1 servers predating discovery remain usable; never infer support from a name.
-  if (runtime.capabilities === undefined) {
-    const capabilities = unknownCapabilities(runtime.kernel, "http");
-    for (const name of ["steer", "compact"] as const)
-      capabilities.features[`controls.${name}`] = controls[name]
-        ? { status: "supported" }
-        : { status: "unsupported", reason: "host_not_integrated" };
-    return { ...runtime, capabilities } as unknown as RuntimeDescription;
-  }
   const capabilities = object(runtime.capabilities);
   if (capabilities.version !== 1)
     throw new Error("unsupported_host_capability_version");

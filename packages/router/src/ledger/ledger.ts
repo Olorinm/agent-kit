@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 import type { DurableStore } from "../communication/store.js";
 import { digest, key } from "../execution/protocol.js";
-import { AGENT_LEDGER_V1, AGENT_LEDGER_V2, AGENT_LEDGER_V3, AGENT_LEDGER_V4, AGENT_LEDGER_V5, AGENT_LEDGER_V6 } from "./schema.js";
+import { AGENT_LEDGER_SCHEMA } from "./schema.js";
 
 export type SessionKind = "owner_main" | "peer" | "group" | "room" | "schedule" | "work" | "delegation";
 export type Admission = "owner" | "peer" | "group" | "schedule" | "work" | "delegation";
@@ -21,7 +21,7 @@ export interface CardRecord {
   cardId: string; callId: string; runId: string; claimId: string; turnId: string; sessionKey: string; eventId: string; kind: CardKind;
   status: CardStatus; source: CardSource; deadlineAt: number | null; answeredBy: string | null; answerKey: string | null; result: unknown;
   surface: CardSurface | null; summary: string | null; updatedAt: number;
-  /** The owner route of a card that belongs to no run (`source: "product"`); null for every card of a run. */
+  /** Product requests store an owner route. Host cards sent to a channel store the originating input ID. */
   route: unknown;
 }
 export const RETRY_CALL_PREFIX = "router-retry:";
@@ -99,8 +99,7 @@ export class AgentLedger {
   static open(store: DurableStore): AgentLedger {
     let ledger = this.ledgers.get(store);
     if (!ledger) {
-      store.migrate(1, AGENT_LEDGER_V1); store.migrate(2, AGENT_LEDGER_V2); store.migrate(3, AGENT_LEDGER_V3); store.migrate(4, AGENT_LEDGER_V4);
-      store.migrate(5, AGENT_LEDGER_V5); store.migrate(6, AGENT_LEDGER_V6);
+      store.transaction(() => store.db.exec(AGENT_LEDGER_SCHEMA));
       ledger = new AgentLedger(store); this.ledgers.set(store, ledger);
     }
     return ledger;
@@ -254,14 +253,7 @@ export class AgentLedger {
     this.run("UPDATE ledger_events SET body=? WHERE event_id=?", JSON.stringify({ text: "", redacted: true, redactedAt: new Date(at).toISOString(),
       ...(typeof event.body.channel === "string" ? { channel: event.body.channel } : {}) }), eventId);
   }
-  /** Re-sequence a session by time after history was rewritten (late backfill) and bump its generation. */
-  resequence(sessionKey: string): void {
-    const rows = this.rows("SELECT event_id FROM ledger_events WHERE session_key=? ORDER BY created_at, seq", sessionKey);
-    this.run("UPDATE ledger_events SET seq=-seq WHERE session_key=?", sessionKey);
-    rows.forEach((row, index) => this.run("UPDATE ledger_events SET seq=? WHERE event_id=?", index + 1, row.event_id!));
-    this.run("UPDATE ledger_sessions SET last_seq=?, generation=generation+1, published_seq=0 WHERE session_key=?", rows.length, sessionKey);
-    this.touch(sessionKey);
-  }
+
 
   /**
    * Durable ingress claim with the received message. Same hash: the stored claim (duplicate). Different hash: rejected.
@@ -402,7 +394,6 @@ export class AgentLedger {
     return row ? turnRow(row) : undefined;
   }
   /** Backfill only: attach an imported final message without appending turn events out of time order. */
-  linkFinal(turnId: string, eventId: string): void { this.run("UPDATE ledger_turns SET final_event_id=? WHERE turn_id=?", eventId, turnId); }
   turns(sessionKey: string): Turn[] { return this.rows("SELECT * FROM ledger_turns WHERE session_key=? ORDER BY created_at", sessionKey).map(turnRow); }
   /**
    * Move a turn and append a `turn` event once per state. A terminal turn does not move back.

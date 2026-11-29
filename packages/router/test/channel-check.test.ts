@@ -54,11 +54,11 @@ it("does not accept access to a different mailbox as proof of the configured inb
   const f = fixture(); f.wrongInbox();
   expect((await checkChannels(f.configuration)).find((c) => c.kind === "grove-mail")!.status).toBe("needs_action");
 });
-it("loads a legacy Feishu connection with personalTools and checks only the bot", async () => {
+it("loads the Feishu credential file and checks the bot", async () => {
   const f = fixture();
   writeFileSync(join(f.directory, "credentials.json"), JSON.stringify({ version: 1, appId: "app", appSecretFile: "token", domain: "feishu", ownerOpenId: "ou_owner" }));
   f.configuration.agents[0]!.connections = channelConfigSchema.parse({ agents: [{ ...f.configuration.agents[0], connections: [
-    { id: "feishu", kind: "feishu", credentialsFile: "credentials.json", personalTools: true },
+    { id: "feishu", kind: "feishu", credentialsFile: "credentials.json" },
   ] }] }).agents[0]!.connections;
   vi.spyOn(Client.prototype, "request").mockResolvedValue({ code: 0, bot: { open_id: "bot" } });
   const checks = await checkChannels(f.configuration);

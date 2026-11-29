@@ -54,7 +54,7 @@ describe("identity web API", () => {
     const listed = await t.api("/identities");
     expect(listed.status).toBe(200);
     expect(listed.data.data.map((item: any) => [item.provider, item.namespace, item.subject, item.verifiedBy, item.removable])).toEqual([
-      ["matrix", "example.test", owner, "config", false], ["grove-mail", "", "alice@example.test", "config", false]]);
+      ["account", "example.test", owner, "config", false], ["grove-mail", "", "alice@example.test", "config", false]]);
     expect(listed.data.data[0]).toMatchObject({ personId: personId(owner), fixed: "identity_from_config", lastSeenAt: null, createdAt: expect.any(String) });
     expect(await t.api(`/identities/${listed.data.data[0].identityId}`, "DELETE")).toEqual({ status: 409, data: { error: "identity_from_config" } });
     expect(await t.api("/identities/idn_missing", "DELETE")).toEqual({ status: 404, data: { error: "identity_not_found" } });
