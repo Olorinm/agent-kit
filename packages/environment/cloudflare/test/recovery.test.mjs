@@ -160,9 +160,11 @@ test("recovery fails before dispatch without operator authority, explicit confir
 });
 
 test("recovery preserves lifecycle exclusion and the daily runtime limit", async () => {
-  const busy = fixture(); busy.sandbox.busy = 1;
+  const busy = fixture({ status: "running" }, true);
+  const lease = await busy.sandbox.enter("exec");
   assert.equal((await (await busy.request()).json()).error, "environment_busy");
   assert.equal(busy.starts.length, 0);
+  lease.release();
   const exhausted = fixture();
   exhausted.records.set("runtime", { day: new Date().toISOString().slice(0, 10), usedMs: 240 * 60000, startedAt: 0 });
   const response = await exhausted.request();
@@ -652,4 +654,42 @@ test("a download from GitHub beside Git and the API leaves without the token and
   // The API still gets the token.
   await call("https://api.github.com/repos/team/project/releases/assets/1");
   assert.equal(requests.at(-1).request.headers.get("authorization"), "Bearer github-fixture");
+});
+
+
+test("a live guest response blocks pause until EOF or client disconnect", async () => {
+  for (const end of ["eof", "disconnect"]) {
+    const f = fixture({ status: "running" }, true);
+    f.records.set("backup", { version: 2, createdAt: Date.now() });
+    let source;
+    f.container.getTcpPort = () => ({ fetch: async () => new Response(new ReadableStream({ start(c) { source = c; } })) });
+    const client = new AbortController();
+    const response = await f.sandbox.fetch(new Request(`https://gateway.test/v1/app/${id}/37420/v1/health`, { signal: client.signal }));
+    assert.equal(response.status, 200);
+    const busy = await f.request({}, control, "pause");
+    assert.equal(busy.status, 409);
+    assert.equal((await busy.json()).blockers.host_health.count, 1);
+    if (end === "eof") { source.enqueue(new Uint8Array([1])); source.close(); }
+    else client.abort();
+    // No subsequent read or cancel of the downstream response is necessary.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await f.request({}, control, "pause")).status, 200);
+  }
+});
+
+test("a disconnected port request releases its slot while the guest is still returning headers", async () => {
+  const f = fixture({ status: "running" }, true);
+  let started, finish, cancelled = false;
+  const entered = new Promise(resolve => { started = resolve; });
+  f.container.getTcpPort = () => ({ fetch: () => { started(); return new Promise(resolve => { finish = resolve; }); } });
+  f.records.set("backup", { version: 2, createdAt: Date.now() });
+  const client = new AbortController();
+  const pending = f.sandbox.fetch(new Request(`https://gateway.test/v1/app/${id}/37420/v1/runtimes/discover`, { method: "POST", signal: client.signal }));
+  await entered;
+  assert.equal((await f.request({}, control, "pause")).status, 409);
+  client.abort();
+  assert.equal((await f.request({}, control, "pause")).status, 200);
+  finish(new Response(new ReadableStream({ cancel() { cancelled = true; } })));
+  await pending;
+  assert.equal(cancelled, true);
 });

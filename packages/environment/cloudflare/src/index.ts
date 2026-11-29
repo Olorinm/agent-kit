@@ -82,11 +82,11 @@ async function credentialMismatch(store: { getCredential(id: string): Promise<Mo
   return false;
 }
 class ApiError extends Error {
-  constructor(readonly code: string, readonly status = 409) { super(code); }
+  constructor(readonly code: string, readonly status = 409, readonly details?: Record<string, unknown>) { super(code); }
 }
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error: unknown) => error instanceof ApiError
-  ? json({ error: error.code }, error.status)
+  ? json({ error: error.code, ...error.details }, error.status)
   : json({ error: "provider_operation_failed" }, 502);
 const info = (r: RecordData, running: boolean) => ({
   id: r.id, template: r.template, metadata: r.metadata,
@@ -334,7 +334,7 @@ export class Catalog extends DurableObject<Env> {
 }
 
 export class AgentSandbox extends DurableObject<Env> {
-  private busy = 0;
+  private readonly active = new Set<{ operation: string; started: number }>();
   private changing = false;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -349,17 +349,27 @@ export class AgentSandbox extends DurableObject<Env> {
     if (!r || r.status === "missing") throw new ApiError("environment_missing", 404);
     return r;
   }
-  private async enter() {
+  private async enter(operation: string) {
     const r = await this.record();
     // Check and claim without an intervening await, so a lifecycle operation
     // cannot start between checking the record and starting guest I/O.
     if (this.changing || r.status !== "running" || !this.container.running)
       throw new ApiError("environment_not_running");
-    this.busy++;
-    return r;
+    const entry = { operation, started: Date.now() };
+    this.active.add(entry);
+    return { record: r, release: () => { this.active.delete(entry); } };
   }
   private async change<T>(fn: () => Promise<T>, allowBusy = false): Promise<T> {
-    if (this.changing || this.busy && !allowBusy) throw new ApiError("environment_busy");
+    if (this.changing || (this.active.size && !allowBusy)) {
+      const blockers: Record<string, { count: number; oldestMs: number }> = {};
+      for (const { operation, started } of this.active) {
+        const group = blockers[operation] ??= { count: 0, oldestMs: 0 };
+        group.count++;
+        group.oldestMs = Math.max(group.oldestMs, Date.now() - started);
+      }
+      console.info(JSON.stringify({ event: "environment_busy", lifecycle: this.changing, blockers }));
+      throw new ApiError("environment_busy", 409, { lifecycle: this.changing, blockers });
+    }
     this.changing = true;
     try { return await fn(); } finally { this.changing = false; }
   }
@@ -475,7 +485,7 @@ export class AgentSandbox extends DurableObject<Env> {
       if (r.status !== "running" || !this.container.running) return;
       const usage=await this.runtimeUsage();
       if(usage.usedMs>=Number(this.env.DAILY_RUNTIME_MINUTES)*60000)r.expires=Date.now();
-      if (Date.now() < r.expires || this.busy || this.changing) {
+      if (Date.now() < r.expires || this.active.size || this.changing) {
         await this.ctx.storage.setAlarm(Date.now() + 60000);
         return;
       }
@@ -500,31 +510,40 @@ export class AgentSandbox extends DurableObject<Env> {
       const url = new URL(request.url);
       const app = /^\/v1\/app\/[^/]+\/(\d+)(\/.*)?$/.exec(url.pathname);
       if (app) {
-        await this.enter();
-        const target = new URL(app[2] ?? "/", "http://container");
-        target.search = url.search;
-        const forwarded = new Request(target, request);
-        forwarded.headers.delete("X-Environment-Access");
-        forwarded.headers.delete("X-Environment-Control");
-        // Host Authorization survives; provider control credentials never enter the guest.
+        const path = app[2] ?? "/";
+        const operation = path === "/v1/health" ? "host_health" : path === "/v1/runtimes/inspect" ? "host_inspect"
+          : path === "/v1/runtimes/discover" ? "host_discover" : /^\/v1\/runtimes\/[^/]+\/native-events$/.test(path) ? "host_events" : "app";
+        const { release } = await this.enter(operation);
+        let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+        const finish = () => { request.signal.removeEventListener("abort", abort); release(); };
+        const abort = () => { finish(); void reader?.cancel().catch(() => {}); };
         try {
+          request.signal.throwIfAborted();
+          request.signal.addEventListener("abort", abort, { once: true });
+          const target = new URL(path, "http://container");
+          target.search = url.search;
+          const forwarded = new Request(target, request);
+          forwarded.headers.delete("X-Environment-Access");
+          forwarded.headers.delete("X-Environment-Control");
           const response = await this.container.getTcpPort(Number(app[1])).fetch(forwarded);
-          if (!response.body) { this.busy--; return response; }
-          const reader = response.body.getReader();
-          let finished = false;
-          const release = () => { if (!finished) { finished = true; this.busy--; } };
-          const stream = new ReadableStream({
-            pull: async controller => {
+          if (!response.body) { finish(); return response; }
+          reader = response.body.getReader();
+          if (request.signal.aborted) { abort(); request.signal.throwIfAborted(); }
+          // A client may consume exactly Content-Length and never pull the wrapper again.
+          // The guest stream closing or the caller disconnecting also ends this operation.
+          void reader.closed.then(finish, finish);
+          const body = reader;
+          return new Response(new ReadableStream({
+            async pull(controller) {
               try {
-                const next = await reader.read();
-                if (next.done) { release(); controller.close(); }
+                const next = await body.read();
+                if (next.done) controller.close();
                 else controller.enqueue(next.value);
-              } catch (error) { release(); controller.error(error); }
+              } catch (error) { finish(); controller.error(error); }
             },
-            cancel: async reason => { release(); await reader.cancel(reason); },
-          });
-          return new Response(stream, response);
-        } catch (error) { this.busy--; throw error; }
+            cancel(reason) { finish(); return body.cancel(reason); },
+          }), response);
+        } catch (error) { finish(); throw error; }
       }
       if (url.pathname === "/create" && request.method === "POST") {
         return await this.change(async () => {
@@ -541,9 +560,9 @@ export class AgentSandbox extends DurableObject<Env> {
         return r ? json(info(r, this.container.running)) : json({ error: "environment_missing" }, 404);
       }
       if (url.pathname === "/codex-auth" && request.method === "POST") {
-        await this.enter();
-        try { await this.prepareGuestAuth(await this.record()); return json({ ok: true }); }
-        finally { this.busy--; }
+        const { record, release } = await this.enter("codex_auth");
+        try { await this.prepareGuestAuth(record); return json({ ok: true }); }
+        finally { release(); }
       }
       if(url.pathname==="/security"&&request.method==="GET")return json({version:2,egress:"model-and-package-allowlist",...await this.ctx.storage.get<RecordData>("record").then(r=>({modelServices:MODEL_SERVICES,modelAccounts:r?.modelAccounts??null,modelCredentials:r?.modelCredentials??null})),runtime:await this.runtimeUsage(),backup:await this.ctx.storage.get("backup")??null});
       if(url.pathname==="/backup"&&request.method==="POST")return this.change(async()=>{const r=await this.record();await this.backup(r);return json({ok:true});});
@@ -645,16 +664,16 @@ export class AgentSandbox extends DurableObject<Env> {
     if (request.signal.aborted) throw new ApiError("execution_aborted", 409);
     request.signal.addEventListener("abort", cancel, { once: true });
     const timer = seconds ? setTimeout(cancel, seconds * 1000) : null;
-    let r: RecordData;
-    try { r = await this.enter(); }
+    let lease: Awaited<ReturnType<AgentSandbox["enter"]>>;
+    try { lease = await this.enter("exec"); }
     catch (error) { clearTimeout(timer); request.signal.removeEventListener("abort", cancel); throw error; }
     let process;
     try {
       process = await this.container.exec(b.argv, {
-        cwd: b.cwd, env: { ...r.env, ...extra }, signal: abort.signal,
+        cwd: b.cwd, env: { ...lease.record.env, ...extra }, signal: abort.signal,
       });
     } catch (error) {
-      this.busy--; live = false; clearTimeout(timer); request.signal.removeEventListener("abort", cancel);
+      lease.release(); live = false; clearTimeout(timer); request.signal.removeEventListener("abort", cancel);
       throw error;
     }
     const cleanup = () => { live = false; clearTimeout(timer); request.signal.removeEventListener("abort", cancel); };
@@ -676,7 +695,7 @@ export class AgentSandbox extends DurableObject<Env> {
             emit({ exitCode: await exit });
           } catch { emit({ error: "execution_uncertain" }); }
           finally {
-            cleanup(); this.busy--;
+            cleanup(); lease.release();
             if (!disconnected) controller.close();
           }
         };
@@ -711,7 +730,7 @@ if(out.length>10000)throw Object.assign(Error(),{code:'EFBIG'});}}
 let missing=false;try{await fs.stat(b.path);}catch(e){if(b.missingOk&&e.code==='ENOENT')missing=true;else throw e;}
 if(!missing)await walk(b.path);console.log(JSON.stringify(out));}
 })().catch(e=>{process.stderr.write(e.code||'file_operation_failed');process.exitCode=1;});`;
-    await this.enter();
+    const { release } = await this.enter("files");
     try {
       const input = new Blob([JSON.stringify(b)]).stream();
       const output = await (await this.container.exec(["node", "-e", helper, op], { stdin: input })).output();
@@ -723,6 +742,6 @@ if(!missing)await walk(b.path);console.log(JSON.stringify(out));}
         "Content-Type": op === "read" ? "application/octet-stream" : "application/json",
         "Cache-Control": "no-store",
       } });
-    } finally { this.busy--; }
+    } finally { release(); }
   }
 }
