@@ -1,3 +1,4 @@
+import type { CodexAppServerClient } from "../codex/client.js";
 import { defineExtension } from "@earendil-works/pi-durable";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import type { SessionManager } from "../sessions.js";
@@ -122,6 +123,21 @@ function nativeModelIds(native: JsonValue | undefined) {
   return ids;
 }
 
+async function codexModelList(client: CodexAppServerClient): Promise<JsonObject> {
+  const data: JsonValue[] = [];
+  const visited = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await client.request("model/list", { limit: 100, ...(cursor ? { cursor } : {}) }) as JsonObject;
+    if (!Array.isArray(page.data)) throw new Error("native_model_catalog_invalid");
+    data.push(...page.data);
+    cursor = typeof page.nextCursor === "string" && page.nextCursor ? page.nextCursor : undefined;
+    if (cursor && visited.has(cursor)) throw new Error("native_model_catalog_cursor_repeated");
+    if (cursor) visited.add(cursor);
+  } while (cursor);
+  return { data, nextCursor: null };
+}
+
 /** Server-owned launch configuration. No command, environment or credential is accepted from HTTP callers. */
 export function createNativeRuntime(
   config: NativeRuntimeConfig,
@@ -239,26 +255,18 @@ export function createNativeRuntime(
         });
       discover = async () => {
         const client = await agent.connect();
-        const account = await client.request("account/read", {
-          refreshToken: false,
-        });
-        const data: JsonValue[] = [];
-        const visited = new Set<string>();
-        let cursor: string | undefined;
-        do {
-          const page = await client.request("model/list", { limit: 100, ...(cursor ? { cursor } : {}) }) as JsonObject;
-          if (!Array.isArray(page.data)) throw new Error("native_model_catalog_invalid");
-          data.push(...page.data);
-          cursor = typeof page.nextCursor === "string" && page.nextCursor ? page.nextCursor : undefined;
-          if (cursor && visited.has(cursor)) throw new Error("native_model_catalog_cursor_repeated");
-          if (cursor) visited.add(cursor);
-        } while (cursor);
-        const models = { data, nextCursor: null };
+        // The app-server can list models even if its separate workspace account lookup is unavailable.
+        const account = client.request("account/read", { refreshToken: false }, config.nativeModels ? { timeoutMs: 2_000 } : {})
+          .then(value => Boolean((value as JsonObject)?.account));
+        const [models, authenticated] = await Promise.all([
+          codexModelList(client),
+          config.nativeModels ? account.catch(() => undefined) : account,
+        ]);
         return {
           capabilities: getKernelCapabilities("codex", "http"),
           native: {
-            authenticated: Boolean((account as JsonObject)?.account),
-            models: models as JsonObject,
+            ...(authenticated === undefined ? {} : { authenticated }),
+            models,
             initialize: client.initializeResponse ?? null,
             extensionAccess: config.nativeAccess ? { methods: config.nativeAccess.methods, fullDuplex: true } : null,
           },
