@@ -5,7 +5,7 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
-## [Unreleased]
+## [0.11.0-alpha.20] - 2026-11-29
 
 - Environment gateway: all environments can reach the reviewed OpenAI, Anthropic, Gemini, Google account and DeepSeek model endpoints, including those with an empty or narrower legacy service list. Model traffic still uses the credentials selected for that provider or supplied by the client.
 
