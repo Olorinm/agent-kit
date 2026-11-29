@@ -177,8 +177,8 @@ Read `src/egress.mjs` when changing native runtime dependencies; do not disable 
 verification to fix a failed request.
 
 Package fetches are always admitted. Model endpoints are grouped into named model
-services in `src/egress.mjs`, and each environment reaches only the services selected
-for it:
+services in `src/egress.mjs`. The default includes OpenAI and both Antigravity sign-in methods.
+Selecting either Google service enables both sets of endpoints below.
 
 | Service | Admits |
 | --- | --- |
@@ -190,7 +190,8 @@ for it:
 
 `google-account` is the counterpart of a Codex sign-in file in the guest: the gateway cannot tell whose token a
 request carries, and a guest that is talked into it could use someone else's. Telemetry, Drive, the consent pages and
-every other Google host stay closed. Select `google` with a held key where that matters.
+unrelated Google APIs stay closed. A gateway-held Gemini key is injected only on
+`generativelanguage.googleapis.com`. The account endpoints use the guest’s own Google login.
 
 What the `google` service admits depends on who holds the key:
 
@@ -208,11 +209,11 @@ telemetry and every other Google host are not admitted: each is a change to the 
 
 The product selects services with an optional `modelServices` array in the create
 body and in the resume body (`{"timeoutSeconds":600,"modelServices":["openai","anthropic"]}`).
-Without it, a new environment uses `["openai"]`, the same destinations as before, and
-a resume keeps the stored list. An empty array admits package fetches only. Unknown or
+Without it, a new environment uses `["openai","google","google-account"]`, and a resume keeps the stored selection.
+An explicit selection that omits both Google service names keeps Google model and login endpoints closed. An empty array admits package fetches only. Unknown or
 repeated names are refused: `invalid_create` on create, `invalid_model_services` on
-resume. The list is stored with the environment and applied when its container
-starts, including a recovery start. A running container keeps the list it started
+resume. The selection is stored with the environment. On start and recovery, either Google service name in an older
+record enables both. The security endpoint reports the effective list. A running container keeps the list it started
 with; a resume that changes the list of a running environment stores it for the
 next start. `/security` reports the effective list as `modelServices`: the stored
 selection, or the default when there is none. After such a change it is the list for
