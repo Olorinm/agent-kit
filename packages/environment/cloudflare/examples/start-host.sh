@@ -17,7 +17,11 @@ if ! cmp -s "$base/agent-host.sha256" "$base/host-installed"; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates git tini util-linux
   sha256sum -c "$base/agent-host.sha256"
-  npm install --prefix /opt/agent-host --omit=dev "$base/agent-host.tgz"
+  # npm keys local archive dependencies by path. Give each verified release its own path.
+  host_digest=$(cut -d ' ' -f 1 "$base/agent-host.sha256")
+  archive="$base/agent-host-$host_digest.tgz"
+  ln -f "$base/agent-host.tgz" "$archive"
+  npm install --prefix /opt/agent-host --omit=dev --no-audit --no-fund "$archive"
   id user >/dev/null 2>&1 || useradd --create-home --uid 1001 user
   mkdir -p /home/user/workspace "$host_dir"
   cp "$base/agent-host.sha256" "$base/host-installed.tmp"
@@ -90,7 +94,7 @@ fi
 if uses_kernel agy && [ ! -x /opt/agy-1.5.20/bin/agy ]; then
   case "$(dpkg --print-architecture)" in
     amd64) payload=linux-x64/cli_linux_x64.tar.gz; digest=18f3e9fde2aa605762b1b0950915fa6675ec19c2fbc207119ef20b1e8ff02ff6a85e5c7b90e3db44004127dc32bd0b5da717284624d339b7c559a143a30f2f4c ;;
-    arm64) payload=linux-arm/cli_linux_arm64.tar.gz; digest=d64ad759781b50dfacfa7d9826c0ad469959d01bdf5a170acd4c83472eba31c677baf0052ac8ab48eef40f0d3f0e26057e752aabd24331c79f4c881d4b872125 ;;
+    arm64) payload=linux-arm/cli_linux_arm64.tar.gz; digest=03b1ead36217ab57eb10ab7ddeb2957133da12011b8b579786419a35c51a94757a66240af2cbd0e6de20a29020f9c8447d46baf8e812330f3f351e247f3755df ;;
     *) echo "Unsupported Antigravity architecture" >&2; exit 1 ;;
   esac
   package_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/$payload"
