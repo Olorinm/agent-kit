@@ -41,7 +41,7 @@ test("the start script installs the browser and the pinned CLI without holding H
   assert.equal(spawnSync("sh", ["-n", new URL("../examples/start-host.sh", import.meta.url).pathname]).status, 0);
   const install = script.indexOf("chromium-headless-shell fonts-liberation fonts-noto-cjk fonts-noto-color-emoji");
   // In a background subshell, between the Host installation and the wait for Mau's readiness manifest.
-  assert.ok(install > script.indexOf('touch "$base/host-installed"') && install < script.indexOf('touch "$base/local-browser-installed-$agent_browser_version"\n  ) &\n'));
+  assert.ok(install > script.indexOf('mv "$base/host-installed.tmp" "$base/host-installed"') && install < script.indexOf('touch "$base/local-browser-installed-$agent_browser_version"\n  ) &\n'));
   assert.ok(script.indexOf('touch "$base/local-browser-installed-$agent_browser_version"\n  ) &\n') < script.indexOf('while [ ! -f "$host_dir/ready.json" ]'));
   // One agent-browser version for the remote browser and this one.
   const connectors = JSON.parse(fs.readFileSync(new URL("../../../connectors/package.json", import.meta.url), "utf8"));

@@ -5,6 +5,10 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.25] - 2026-11-29
+
+- Verify Antigravity CLI 1.5.20 for Linux ARM64 against Google's platform manifest. On a restored cloud environment, install the verified Host archive by its content digest so npm resolves the new release.
+
 ## [0.11.0-alpha.24] - 2026-11-29
 
 - Update the nine native adapters. Pi runs the coding-agent SDK with its native tools, sessions, extensions and model registry. Claude, Codex, ACP, Hermes and OpenClaw use the settings and controls reported by their harnesses.
