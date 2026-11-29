@@ -47,6 +47,18 @@ test("Codex follows native model cursors, keeps selectable model identifiers and
   await check(runtime, ["fixture", "native/second"]);
 });
 
+for (const failure of ["error", "pending"]) {
+  test(`Codex model selection survives ${failure} account metadata`, async (t) => {
+    const runtime = await setup(t, () => ({ kernel: "codex", options: {
+      ...command("codex-server"), env: { FIXTURE_ACCOUNT_UNAVAILABLE: failure },
+    } }));
+    const view = await runtime.discover();
+    assert.deepEqual(view.modelCatalog, ["fixture", "native/second"]);
+    assert.equal(Object.hasOwn(view.native, "authenticated"), false);
+    await runtime.validateSettings({ model: "native/second" });
+  });
+}
+
 test("Claude refreshes its SDK menu and removes a model that disappeared", async (t) => {
   let ids = ["first", "second"];
   const runtime = await setup(t, () => ({ kernel: "claude", options: { query: () => ({
