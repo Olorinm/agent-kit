@@ -1,6 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { UUID, equalSecret, signAccess, verifyAccess, createSpec, lifetime, strings, codexAuthUsers } from "./security.mjs";
-import { allowEgress, githubDestination, githubDownload, anthropicEndpoint, accountRefusal, modelServices, modelAccounts, modelCredentials, DEFAULT_MODEL_SERVICES } from "./egress.mjs";
+import { allowEgress, githubDestination, githubDownload, anthropicEndpoint, accountRefusal, modelServices, modelAccounts, modelCredentials, effectiveModelServices } from "./egress.mjs";
 import { CREDENTIAL_ID, GOOGLE_API_HOST, parseModelCredential, credentialView, needsRefresh, refreshOpenAiToken, injectOpenAiAuth, injectGoogleAuth, injectServiceAuth, placeholderAuth, installGuestAuth } from "./credentials.mjs";
 import { installAge, archiveAgent } from "./backup";
 
@@ -210,7 +210,7 @@ export class AgentEgress extends WorkerEntrypoint<Env, { modelServices?: readonl
       console.log(JSON.stringify({ event: "egress_refused", error, method: request.method, host, path: target.pathname.slice(0, 200) }));
       return json({ error }, status);
     };
-    if (!allowEgress(request.url, request.method, this.ctx.props.modelServices ?? DEFAULT_MODEL_SERVICES, credentials, endpoints))
+    if (!allowEgress(request.url, request.method, this.ctx.props.modelServices, credentials, endpoints))
       return refuse("destination_not_allowed");
     // Every request, a WebSocket upgrade included, is checked before anything is sent upstream.
     if (credentials && Object.hasOwn(credentials, "openai") && (host === "chatgpt.com" || host === "api.openai.com")) {
@@ -400,7 +400,7 @@ export class AgentSandbox extends DurableObject<Env> {
         ...(r.modelCredentials?.deepseek ? { DEEPSEEK_API_KEY: "gateway-managed" } : {}),
         NODE_EXTRA_CA_CERTS:"/etc/cloudflare/certs/cloudflare-containers-ca.crt"},
     });
-    const egress = this.ctx.exports.AgentEgress({props:{modelServices:r.modelServices??DEFAULT_MODEL_SERVICES,...(r.modelAccounts?{modelAccounts:r.modelAccounts}:{}),...(r.modelCredentials?{modelCredentials:r.modelCredentials}:{}),...(endpoint?{modelEndpoints:{anthropic:endpoint}}:{})}});
+    const egress = this.ctx.exports.AgentEgress({props:{modelServices:effectiveModelServices(r.modelServices),...(r.modelAccounts?{modelAccounts:r.modelAccounts}:{}),...(r.modelCredentials?{modelCredentials:r.modelCredentials}:{}),...(endpoint?{modelEndpoints:{anthropic:endpoint}}:{})}});
     await this.container.interceptAllOutboundHttp(egress);
     await this.container.interceptOutboundHttps("*",egress);
     await this.container.setInactivityTimeout(6 * 3600000);
@@ -545,7 +545,7 @@ export class AgentSandbox extends DurableObject<Env> {
         try { await this.prepareGuestAuth(await this.record()); return json({ ok: true }); }
         finally { this.busy--; }
       }
-      if(url.pathname==="/security"&&request.method==="GET")return json({version:2,egress:"model-and-package-allowlist",...await this.ctx.storage.get<RecordData>("record").then(r=>({modelServices:r?.modelServices??DEFAULT_MODEL_SERVICES,modelAccounts:r?.modelAccounts??null,modelCredentials:r?.modelCredentials??null})),runtime:await this.runtimeUsage(),backup:await this.ctx.storage.get("backup")??null});
+      if(url.pathname==="/security"&&request.method==="GET")return json({version:2,egress:"model-and-package-allowlist",...await this.ctx.storage.get<RecordData>("record").then(r=>({modelServices:effectiveModelServices(r?.modelServices),modelAccounts:r?.modelAccounts??null,modelCredentials:r?.modelCredentials??null})),runtime:await this.runtimeUsage(),backup:await this.ctx.storage.get("backup")??null});
       if(url.pathname==="/backup"&&request.method==="POST")return this.change(async()=>{const r=await this.record();await this.backup(r);return json({ok:true});});
       if(url.pathname==="/maintenance"&&request.method==="POST")return this.change(async()=>{
         const r=await this.record();if(r.status!=="paused")return json({skipped:true});

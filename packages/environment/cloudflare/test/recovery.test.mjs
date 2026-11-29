@@ -199,17 +199,18 @@ test("maintenance expiry pauses instead of deleting an environment whose normal 
   assert.deepEqual(saved.env, f.record.env);
 });
 
+const defaultServices = ["openai", "google", "google-account"];
 const security = async f => (await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelServices;
 
 test("an environment without a selection starts with the default model services", async () => {
   const f = fixture({ status: "paused" });
   assert.equal((await f.request({ timeoutSeconds: 600 }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress, [{ props: { modelServices: ["openai"] } }]);
+  assert.deepEqual(f.egress, [{ props: { modelServices: defaultServices } }]);
   assert.equal("modelServices" in f.records.get("record"), false);
-  assert.deepEqual(await security(f), ["openai"]);
+  assert.deepEqual(await security(f), defaultServices);
   const recovered = fixture();
   assert.equal((await recovered.request()).status, 200);
-  assert.deepEqual(recovered.egress, [{ props: { modelServices: ["openai"] } }]);
+  assert.deepEqual(recovered.egress, [{ props: { modelServices: defaultServices } }]);
 });
 
 test("create stores the product's model services and starts the container with them", async () => {
@@ -220,12 +221,18 @@ test("create stores the product's model services and starts the container with t
     return f;
   };
   const plain = await create({});
-  assert.deepEqual(plain.egress, [{ props: { modelServices: ["openai"] } }]);
+  assert.deepEqual(plain.egress, [{ props: { modelServices: defaultServices } }]);
   assert.equal("modelServices" in plain.records.get("record"), false);
   const selected = await create({ modelServices: ["openai", "anthropic"] });
   assert.deepEqual(selected.egress, [{ props: { modelServices: ["openai", "anthropic"] } }]);
   assert.deepEqual(selected.records.get("record").modelServices, ["openai", "anthropic"]);
   assert.deepEqual(await security(selected), ["openai", "anthropic"]);
+  for (const [selected, companion] of [["google", "google-account"], ["google-account", "google"]]) {
+    const restored = fixture({ status: "paused", modelServices: [selected] });
+    assert.equal((await restored.request({ timeoutSeconds: 600 }, control, "resume")).status, 200);
+    assert.deepEqual(restored.egress, [{ props: { modelServices: [selected, companion] } }]);
+    assert.deepEqual(await security(restored), [selected, companion]);
+  }
   const packagesOnly = await create({ modelServices: [] });
   assert.deepEqual(packagesOnly.egress, [{ props: { modelServices: [] } }]);
   assert.deepEqual(await security(packagesOnly), []);
@@ -309,24 +316,24 @@ test("model accounts are stored with the environment, reach the egress entrypoin
   const f = fixture({ status: "paused" });
   f.records.set("backup", { version: 2, createdAt: Date.now() });
   assert.equal((await f.request({ timeoutSeconds: 600, modelAccounts: { openai: ["account-1"] } }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress, [{ props: { modelServices: ["openai"], modelAccounts: { openai: ["account-1"] } } }]);
+  assert.deepEqual(f.egress, [{ props: { modelServices: defaultServices, modelAccounts: { openai: ["account-1"] } } }]);
   assert.deepEqual(f.records.get("record").modelAccounts, { openai: ["account-1"] });
   assert.deepEqual((await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelAccounts, { openai: ["account-1"] });
   // A resume without the field keeps it; one for a running environment stores the change for the next start.
   assert.equal((await f.request({}, control, "pause")).status, 200);
   assert.equal((await f.request({ timeoutSeconds: 600 }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[1], { props: { modelServices: ["openai"], modelAccounts: { openai: ["account-1"] } } });
+  assert.deepEqual(f.egress[1], { props: { modelServices: defaultServices, modelAccounts: { openai: ["account-1"] } } });
   assert.equal((await f.request({ modelAccounts: { openai: ["account-2"] } }, control, "resume")).status, 200);
   assert.equal(f.egress.length, 2);
   assert.deepEqual(f.records.get("record").modelAccounts, { openai: ["account-2"] });
   assert.equal((await f.request({}, control, "pause")).status, 200);
   assert.equal((await f.request({ modelAccounts: {} }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[2], { props: { modelServices: ["openai"] } });
+  assert.deepEqual(f.egress[2], { props: { modelServices: defaultServices } });
   assert.equal("modelAccounts" in f.records.get("record"), false);
   assert.equal((await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelAccounts, null);
   const created = fixture(); created.records.delete("record");
   assert.equal((await created.sandbox.fetch(new Request("https://internal/create", { method: "POST", body: JSON.stringify({ id, template: "node24", modelAccounts: { openai: ["account-1"] } }) }))).status, 200);
-  assert.deepEqual(created.egress, [{ props: { modelServices: ["openai"], modelAccounts: { openai: ["account-1"] } } }]);
+  assert.deepEqual(created.egress, [{ props: { modelServices: defaultServices, modelAccounts: { openai: ["account-1"] } } }]);
   for (const modelAccounts of [null, ["account-1"], { openai: [] }, { anthropic: ["account-1"] }]) {
     const invalid = fixture({ status: "paused" });
     const response = await invalid.request({ timeoutSeconds: 600, modelAccounts }, control, "resume");
@@ -432,11 +439,11 @@ test("gateway stores OpenAI credentials outside sandboxes, injects live headers,
   const f = fixture({ status: "paused" });
   f.records.set("backup", { version: 2, createdAt: Date.now() });
   assert.equal((await f.request({ timeoutSeconds: 600, modelCredentials: { openai: "codex-main" } }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[0], { props: { modelServices: ["openai"], modelCredentials: { openai: "codex-main" } } });
+  assert.deepEqual(f.egress[0], { props: { modelServices: defaultServices, modelCredentials: { openai: "codex-main" } } });
   assert.deepEqual((await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelCredentials, { openai: "codex-main" });
   assert.equal((await f.request({}, control, "pause")).status, 200);
   assert.equal((await f.request({ modelCredentials: {} }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[1], { props: { modelServices: ["openai"] } });
+  assert.deepEqual(f.egress[1], { props: { modelServices: defaultServices } });
   assert.equal((await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelCredentials, null);
 });
 
@@ -469,6 +476,10 @@ test("the gateway holds a Gemini API key, sends it in place of whatever the gues
   const egress = selection => Object.assign(new AgentEgress(), { ctx: { props: { modelServices: ["openai", "google"], modelCredentials: selection } }, env });
   const api = "https://generativelanguage.googleapis.com", turn = api + "/v1beta/models/gemini-fixture:streamGenerateContent?alt=sse";
   const held = egress({ google: "gemini-main" });
+  const userInfo = "https://www.googleapis.com/oauth2/v2/userinfo";
+  const response = await held.fetch(new Request(userInfo, { headers: { Authorization: "Bearer fixture-account" } }));
+  assert.equal(await response.text(), "upstream");
+  assert.deepEqual(upstream, [{ url: userInfo, method: "GET", key: null, auth: "Bearer fixture-account", body: "" }]);
   // What agy sends from a managed guest, then each credential a guest could try to send instead.
   for (const [url, headers] of [
     [turn, { "X-Goog-Api-Key": "gateway-managed" }],
@@ -525,7 +536,7 @@ test("the gateway holds a Gemini API key, sends it in place of whatever the gues
   assert.equal(f.records.get("record").modelCredentials, undefined); assert.equal(f.starts.length, 0);
   const selection = { openai: "openai-key", google: "gemini-main" };
   assert.equal((await f.request({ timeoutSeconds: 600, modelServices: ["openai", "google"], modelCredentials: selection }, control, "resume")).status, 200);
-  assert.deepEqual(f.egress[0], { props: { modelServices: ["openai", "google"], modelCredentials: selection } });
+  assert.deepEqual(f.egress[0], { props: { modelServices: ["openai", "google", "google-account"], modelCredentials: selection } });
   assert.deepEqual((await (await f.sandbox.fetch(new Request("https://internal/security"))).json()).modelCredentials, selection);
 });
 

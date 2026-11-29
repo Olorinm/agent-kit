@@ -26,8 +26,6 @@ const rules=new Map([
   // Gemini API key (`modelProvider: "gemini"`). The gateway cannot tell whose key a request carries, so a guest that
   // is talked into it could use someone else's key; with files, caches or tuning admitted it could put the owner's
   // files into that person's project. Model listing and every other method stay closed for the same reason.
-  // In both cases its Google sign-in (the Cloud Code backend, OAuth) is another service, `google-account`, and no
-  // other Google host is admitted.
   return method==='POST'&&/^\/v1beta\/models\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}:streamGenerateContent$/.test(u.pathname);
  }],
  ['deepseek',(u,method,held)=>{
@@ -49,7 +47,14 @@ const rules=new Map([
  }],
 ]);
 export const MODEL_SERVICES=Object.freeze([...rules.keys()]);
-export const DEFAULT_MODEL_SERVICES=Object.freeze(['openai']);
+export const DEFAULT_MODEL_SERVICES=Object.freeze(['openai','google','google-account']);
+/** Both Google sign-in methods belong to Antigravity. Older clients and stored selections can name either one.
+ * @param {readonly string[]} [selected] */
+export function effectiveModelServices(selected = DEFAULT_MODEL_SERVICES) {
+ const gemini = selected.includes('google'), account = selected.includes('google-account');
+ if (gemini === account) return selected;
+ return [...selected, gemini ? 'google-account' : 'google'];
+}
 /** @returns {string[] | undefined} */
 export function modelServices(value) {
  if(value===undefined)return undefined;
@@ -182,7 +187,7 @@ export function allowEgress(url, method, services = DEFAULT_MODEL_SERVICES, cred
  }
  // When the gateway holds and refreshes OpenAI credentials itself, the guest has no reason to call auth.openai.com.
  if(credentials&&Object.hasOwn(credentials,'openai')&&u.hostname==='auth.openai.com')return false;
- if(services.some(name=>rules.get(name)?.(u,method,Boolean(credentials&&Object.hasOwn(credentials,name)))))return true;
+ if(effectiveModelServices(services).some(name=>rules.get(name)?.(u,method,Boolean(credentials&&Object.hasOwn(credentials,name)))))return true;
  // Bootstrap package fetches. Publishing and arbitrary destinations remain denied.
  if (u.hostname === 'storage.googleapis.com' && ['GET', 'HEAD'].includes(method) && !u.search)
   return ['/antigravity-public/antigravity-cli/1.5.15-5514532022517760/linux-x64/cli_linux_x64.tar.gz',

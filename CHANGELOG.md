@@ -5,6 +5,10 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [Unreleased]
+
+- Environment gateway: allow the reviewed Gemini and Google account endpoints together by default and whenever an environment selects either Antigravity service. Existing selections that explicitly exclude Google still apply.
+
 ## [0.11.0-alpha.19] - 2026-11-29
 
 - Environment gateway: admit the metadata request of a scoped npm package (`/@scope%2fname`). `npm install` of a scoped package without a lockfile was refused, which also stopped the example start script from installing Host.
