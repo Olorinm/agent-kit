@@ -15,7 +15,11 @@ async function setup(t, config) {
     allowedSettings: { model: { values: ["stale-from-config"] } },
     ...await config(cwd),
   }, cwd);
-  t.after(async () => { await runtime.close(); await rm(cwd, { recursive: true, force: true }); });
+  t.after(async () => {
+    await runtime.close();
+    // Windows can retain the child process working directory briefly after close().
+    await rm(cwd, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 });
+  });
   return runtime;
 }
 
