@@ -241,8 +241,22 @@ test("native approval accept/reject and structured questions return to the same 
     answers: { color: { answers: ["Blue"] } },
   });
 });
-test("cancellation unblocks an unanswered interaction and signals the product", async (t) => {
+test("a failed server request carries a JSON-RPC error code, so Codex does not keep waiting for an answer", async (t) => {
   const agent = await agentTest(t);
+  const events = await Array.fromAsync(
+    agent.run({
+      ...base,
+      input: "approval",
+      onRequest: async () => {
+        throw new Error("No one answered this request before it expired.");
+      },
+    }),
+  );
+  const answer = JSON.parse(response(events));
+  assert.equal(answer.code, -32603);
+  assert.match(answer.message, /No one answered/);
+});
+test("cancellation unblocks an unanswered interaction and signals the product", async (t) => {  const agent = await agentTest(t);
   const controller = new AbortController();
   let productSignal;
   const events = await Array.fromAsync(
