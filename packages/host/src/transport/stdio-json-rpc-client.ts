@@ -1,6 +1,6 @@
 import { diagnosticObserver } from "../diagnostic.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import spawn from "cross-spawn";
+import { spawn } from "cross-spawn";
 import {
   createInterface,
   type Interface as ReadlineInterface,
