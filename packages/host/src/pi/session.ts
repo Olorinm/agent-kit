@@ -12,7 +12,12 @@ import { AsyncEventQueue } from "../async-event-queue.js";
 import { FileBindingStore } from "../file-bindings.js";
 import { inlineImage } from "../image-content.js";
 import { projectProgress } from "../progress.js";
-import { routeInteraction, type InteractionHandler } from "../interactions.js";
+import {
+  routeInteraction,
+  unlessUnanswered,
+  UNANSWERED,
+  type InteractionHandler,
+} from "../interactions.js";
 import { MemoryBindingStore, type AgentEvent, type BindingStore, type InteractionContext,
   type ProductTool, type ProductToolResult, type TurnOutcome } from "../agent.js";
 import type { JsonValue } from "../types.js";
@@ -134,7 +139,10 @@ export class PiAgent {
     const extensions = [createCodemodeExtension(), createToolSearchExtension(), createMcpExtension(), ...(request?.extensions ?? [])];
     if (request && ctx && request.toolApproval !== false && (request.onRequest || request.onInteraction)) extensions.push(pi => {
       pi.on("tool_call", async event => {
-        const reply = await routeInteraction(request, { method: "pi/toolApproval", params: json({ name: event.toolName, input: event.input }) }, ctx);
+        const reply = await unlessUnanswered(
+          routeInteraction(request, { method: "pi/toolApproval", params: json({ name: event.toolName, input: event.input }) }, ctx),
+          { block: UNANSWERED },
+        );
         if (reply && typeof reply === "object" && "block" in reply) return { block: true, reason: String(reply.block) };
       });
     });

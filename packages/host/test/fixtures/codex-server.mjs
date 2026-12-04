@@ -23,7 +23,7 @@ const ask = (method, params) =>
 createInterface({ input: process.stdin }).on("line", async (line) => {
   const m = JSON.parse(line);
   if (!m.method) {
-    requests.get(m.id)?.(m.result);
+    requests.get(m.id)?.(m.error ?? m.result);
     requests.delete(m.id);
     return;
   }
