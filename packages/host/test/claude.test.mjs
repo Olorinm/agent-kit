@@ -157,10 +157,8 @@ test("an approval nobody answered is denied in Claude's own terms and the turn g
     },
   });
   assert.equal(terminal(events).status, "completed");
-  assert.match(
-    events.find((event) => event.type === "model.response").text,
-    new RegExp(UNANSWERED.replace(/\./g, "\\.")),
-  );
+  const reply = events.find((event) => event.type === "model.response").text;
+  assert.ok(reply.includes(UNANSWERED), reply);
 });
 test("Claude cancellation releases a pending native interaction even if the UI never responds", async (t) => {  const controller = new AbortController();
   const events = await run(agent(t), {
