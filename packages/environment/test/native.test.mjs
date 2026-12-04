@@ -40,6 +40,7 @@ const answer = async (provider, id, path = "/") => {
   }
 };
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const linkedProvider = root => createNativeProvider({ id: "linked", root, command: [process.execPath, "-e", "setInterval(() => {}, 1000)"], stopTimeoutMs: 2000 });
 const gone = async pid => { for (let i = 0; i < 100 && alive(pid); i++) await sleep(50); return !alive(pid); };
 async function output(stream) {
   let stdout = "", stderr = "";
@@ -112,6 +113,21 @@ test("a command that cannot be started is the creation's error and leaves nothin
   assert.deepEqual(existsSync(root) ? (await import("node:fs")).readdirSync(root) : [], []);
   for (const options of [{ root: "relative" }, { command: [] }, { ports: [0] }])
     assert.throws(() => createNativeProvider({ id: "native", root: "/tmp/x", command: ["true"], ...options }), { code: "invalid_argument" });
+});
+
+test("a root reached through a link is still the environment's directory", async t => {
+  const { base, provider, create, made } = await fixture(t);
+  // macOS reaches /var through /private/var, and a home can be a link too: the root itself may not be canonical.
+  const link = join(base, "linked-root");
+  await mkdir(join(base, "environments"), { recursive: true });
+  await symlink(join(base, "environments"), link);
+  const linked = linkedProvider(link);
+  const id = await create({}, linked);
+  made.push([linked, id]);
+  const { directory } = await linked.info(id);
+  await linked.writeFile(id, join(directory, "inside.txt"), "kept");
+  assert.equal(Buffer.from(await linked.readFile(id, join(directory, "inside.txt"))).toString(), "kept");
+  assert.equal(await code(linked.writeFile(id, join(directory, "..", "environment.json"), "x")), "path_outside_environment");
 });
 
 test("file operations stay in the environment's directory", async t => {
