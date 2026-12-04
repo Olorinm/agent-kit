@@ -167,8 +167,12 @@ test("an unanswered approval closes after interactionTimeoutMs, which host.json 
   const { body: run } = await router.request("POST", "/v1/runs", { sessionId: "expire", runtimeId: "linked", input: "approval" });
   const { calls } = await until(async () => (await router.request("GET", `/v1/runs/${run.id}/calls`)).body, (value) => value.calls[0]?.status === "timed_out");
   assert.equal((await router.request("POST", `/v1/runs/${run.id}/calls/${calls[0].id}/result`, { result: { decision: "accept" } })).status, 409);
+  // Nobody answered: the kernel is told so in its own terms and the turn goes on instead of failing.
+  const ended = await finished(router, run.id);
+  assert.equal(ended.status, "completed");
+  assert.match(ended.answer, /decline/);
   const profile = { runtimes: [{ id: "codex", kernel: "codex", cwd: "." }] };
-  assert.equal(configSchema.parse(profile).interactionTimeoutMs, 120_000);
+  assert.equal(configSchema.parse(profile).interactionTimeoutMs, 1_800_000);
   assert.equal(configSchema.parse({ ...profile, interactionTimeoutMs: 1_800_000 }).interactionTimeoutMs, 1_800_000);
   for (const invalid of [999, 86_400_001, 1.5, "600000"]) assert.throws(() => configSchema.parse({ ...profile, interactionTimeoutMs: invalid }));
   await assert.rejects(startAgentHostServer({ runtimes: [], stateDirectory: tmpdir(), token, interactionTimeoutMs: 0 }), /invalid_interaction_timeout/);
