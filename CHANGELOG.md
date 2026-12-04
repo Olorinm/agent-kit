@@ -5,6 +5,11 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.27] - 2026-12-05
+
+- Agent Environment's `native` provider runs each environment as one command on the machine that runs the provider, in a directory of its own, with no container and no isolation: creation and resume start the workload, pause and destroy stop it, a workload that ended by itself is `unknown`, and files stay inside the environment's directory. `EnvironmentInfo` reports that `directory`.
+- Host reports the kernels this machine can actually run: `availableKernels()` starts each runtime's `inspect()` once and keeps the ones that report available, so SDK-backed Claude and embedded Pi count without a command.
+
 ## [0.11.0-alpha.26] - 2026-11-29
 
 - Route Claude fallback dialogs to the product and convert HEIC, HEIF, TIFF and BMP input locally.
