@@ -4,10 +4,12 @@
 
 Create and manage execution environments for any agent, through one TypeScript API and CLI.
 
-The package ships two providers. **Cloudflare** is backed by an operator gateway over Cloudflare's
+The package ships three providers. **Cloudflare** is backed by an operator gateway over Cloudflare's
 native Durable Object Container API; the gateway source is in [cloudflare/](cloudflare/README.md),
 together with independent encrypted recovery backups. **Docker** runs environments as containers on
 your own machine, for trying things out without a cloud account; see [Docker (local)](#docker-local).
+**Native** runs each environment on this machine directly, without a container: the provider starts
+a workload command; see [Native (local processes)](#native-local-processes).
 
 ```text
 Your product
@@ -15,8 +17,10 @@ Your product
 Agent Environment
         ├── Cloudflare gateway (cloudflare/)
         │           └── container with your tools and agent runtime
-        └── local Docker daemon
-                    └── container with your tools and agent runtime
+        ├── local Docker daemon
+        │           └── container with your tools and agent runtime
+        └── this machine, directly
+                    └── your workload command, as your user
 ```
 
 ## What it does
@@ -108,6 +112,42 @@ Everything else follows the Cloudflare gateway, so a caller needs no changes:
   with `environment_busy`.
 
 `AGENT_ENVIRONMENT_DOCKER_TEST=1 npm test` adds a test of the whole lifecycle against the local daemon.
+
+## Native (local processes)
+
+Kind `native` runs each environment as one command on this machine, in a directory of its own, without a container.
+It is for a product that wants the machine's own programs: the workload has the files, credentials and network of
+the user who runs the provider, and nothing separates it from them.
+
+```json
+{ "providers": [{ "id": "here", "kind": "native", "root": "environments",
+  "command": ["node", "/opt/workload/dist/cli.js", "serve", "--config", "host.json", "--port", "{port}"] }] }
+```
+
+```sh
+node dist/cli.js create --config providers.json --provider here --template native
+```
+
+`root` is the private directory that holds one directory per environment, resolved against the configuration file.
+Every environment's workload is that `command`, with `{port}` replaced by a free loopback port chosen at each start;
+`httpEndpoint()` answers with it. Optional: `ports` (default `[37420]`, the only accepted targets) and
+`stopTimeoutMs` (default 15000, between the stop signal and the kill).
+
+- The workload starts when the environment is created or resumed, with the directory as its working directory and
+  the environment's `env` on top of the provider's environment. Its output goes to `workload.log` in the
+  environment's directory. `pause()` asks it to stop (`SIGTERM`, then `SIGKILL` after `stopTimeoutMs`) and keeps its
+  files; `destroy()` removes the directory.
+- `running` means the workload process is alive. A workload that exited by itself is `unknown` until the environment
+  is resumed; asking for its endpoint then fails with `workload_ended` and the last line the workload wrote. A
+  provider that starts again takes over the environments that were not paused: it starts each workload again, first
+  stopping the one the previous process left behind (only if its process ID still carries the same command line).
+- `exec()` runs on this machine as the user who runs the provider, in the environment's directory unless `cwd` names
+  another; `node` is the provider's own executable. A command without a confirmed exit is uncertain, as with Docker.
+- File operations reach the environment's directory, named by the `directory` field of `EnvironmentInfo`, and
+  nothing else: `..`, a relative path and a link that points out of it are refused, and writes replace the name, not
+  what a link points to. An environment that is not running accepts no files.
+- No lifetime: `timeoutSeconds`, `onTimeout` and `setTimeout()` are checked and not enforced. No isolation, no
+  egress restrictions, no backups, no snapshot recovery.
 
 ## Semantics that matter
 

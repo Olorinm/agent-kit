@@ -4,9 +4,10 @@
 
 用一套 TypeScript API 和 CLI，为任意 Agent 创建和管理执行环境。
 
-目前提供两个供应商。**Cloudflare** 通过运维网关调用 Cloudflare 原生的 Durable Object
+目前提供三个供应商。**Cloudflare** 通过运维网关调用 Cloudflare 原生的 Durable Object
 Container API；网关源码和独立的加密恢复备份在 [cloudflare/](cloudflare/README.md)。**Docker**
 把环境跑成本机的容器，不需要云账号，用来在自己的电脑上试用，见 [Docker（本地）](#docker本地)。
+**Native** 不使用容器，直接在本机上把每个环境跑成一条命令，见 [Native（本机进程）](#native本机进程)。
 
 ```text
 上层服务
@@ -14,8 +15,10 @@ Container API；网关源码和独立的加密恢复备份在 [cloudflare/](clou
 Agent Environment
         ├── Cloudflare 网关（cloudflare/）
         │           └── 容器：工具、Agent 运行时
-        └── 本机 Docker
-                    └── 容器：工具、Agent 运行时
+        ├── 本机 Docker
+        │           └── 容器：工具、Agent 运行时
+        └── 本机，直接运行
+                    └── 你的工作负载命令，以你的用户身份
 ```
 
 ## 提供什么
@@ -90,6 +93,37 @@ node dist/cli.js create --config providers.json --provider local --template node
   `pause`、`resume`、`destroy` 会以 `environment_busy` 拒绝。
 
 `AGENT_ENVIRONMENT_DOCKER_TEST=1 npm test` 会多跑一个针对本机 Docker 的完整生命周期测试。
+
+## Native（本机进程）
+
+`kind` 为 `native` 时，每个环境就是本机上的一个目录和一条命令，没有容器。它面向要使用本机已有程序的产品：
+工作负载拥有运行供应商的用户的文件、凭证和网络，与用户之间没有任何隔离。
+
+```json
+{ "providers": [{ "id": "here", "kind": "native", "root": "environments",
+  "command": ["node", "/opt/workload/dist/cli.js", "serve", "--config", "host.json", "--port", "{port}"] }] }
+```
+
+```sh
+node dist/cli.js create --config providers.json --provider here --template native
+```
+
+`root` 存放每个环境自己的目录，相对于配置文件解析。每个环境的工作负载都是这条 `command`，参数里的
+`{port}` 每次启动时替换为一个空闲的回环端口，`httpEndpoint()` 返回的也是它。可选配置：`ports`（默认
+`[37420]`，只接受这些目标端口）和 `stopTimeoutMs`（默认 15000，发出停止信号到强制结束之间的等待）。
+
+- 创建或恢复环境时启动工作负载，工作目录就是环境目录，环境的 `env` 叠加在供应商自己的环境变量上。输出写入
+  环境目录里的 `workload.log`。`pause()` 让它停止（先 `SIGTERM`，`stopTimeoutMs` 后 `SIGKILL`），保留文件；
+  `destroy()` 删除整个目录。
+- `running` 表示工作负载进程还活着。自己退出的工作负载在恢复前是 `unknown`，这时请求它的地址会失败并给出
+  `workload_ended` 和它最后写出的一行。供应商重启后会接管没被暂停的环境：先停掉上一个进程留下的工作负载
+  （只有进程 ID 上仍然是同一条命令行时才停），再重新启动。
+- `exec()` 以运行供应商的用户身份在本机执行，默认在环境目录里，`cwd` 可以指定其他绝对路径；`node` 指向供应商
+  自己的可执行文件。没有确认退出的命令标记为执行结果不确定，与 Docker 相同。
+- 文件操作只能到达环境自己的目录，也就是 `EnvironmentInfo` 的 `directory`：`..`、相对路径和指向目录外的链接都会
+  被拒绝，写入替换的是文件名，不会顺着链接写到别处。没有运行的环境不接受文件。
+- 不设期限：`timeoutSeconds`、`onTimeout` 和 `setTimeout()` 只做校验，不生效。没有隔离、没有出网限制、没有备份、
+  没有快照恢复。
 
 ## 需要注意的行为
 

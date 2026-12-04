@@ -17,6 +17,7 @@ export type {
 
 export { diagnoseRuntime, type DiagnosticReport } from "./diagnostics.js";
 export { configSchema, createConfiguredRuntimes } from "./config.js";
+export { availableKernels } from "./available.js";
 export {
   enrollHostLink,
   readHostLink,

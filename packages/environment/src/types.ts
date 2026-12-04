@@ -5,6 +5,11 @@ export interface EnvironmentInfo extends EnvironmentRef {
   state: EnvironmentState;
   template?: string;
   metadata: Record<string, string>;
+  /**
+   * The environment's own directory, when the provider's environments are on the machine it runs on and have no
+   * filesystem of their own. The provider's file operations stay in it.
+   */
+  directory?: string;
 }
 export type ModelCredentialInput =
   | { service: "openai"; mode: "chatgpt"; accessToken: string; refreshToken?: string; accountId?: string; clientId?: string }
