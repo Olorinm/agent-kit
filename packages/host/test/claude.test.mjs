@@ -4,6 +4,7 @@ import { ClaudeAgent, createClaudeMcpServer } from "../dist/claude/index.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { MemoryBindingStore } from "../dist/index.js";
+import { InteractionUnanswered, UNANSWERED } from "../dist/interactions.js";
 import { createClaudeQueryFixture } from "./fixtures/claude-query.mjs";
 const base = {
   sessionId: "document",
@@ -148,8 +149,20 @@ test("Claude native permissions and elicitation remain separate callbacks", asyn
     );
   }
 });
-test("Claude cancellation releases a pending native interaction even if the UI never responds", async (t) => {
-  const controller = new AbortController();
+test("an approval nobody answered is denied in Claude's own terms and the turn goes on", async (t) => {
+  const events = await run(agent(t), {
+    input: "fixture permission",
+    onInteraction: async () => {
+      throw new InteractionUnanswered();
+    },
+  });
+  assert.equal(terminal(events).status, "completed");
+  assert.match(
+    events.find((event) => event.type === "model.response").text,
+    new RegExp(UNANSWERED.replace(/\./g, "\\.")),
+  );
+});
+test("Claude cancellation releases a pending native interaction even if the UI never responds", async (t) => {  const controller = new AbortController();
   const events = await run(agent(t), {
     input: "fixture permission",
     signal: controller.signal,
