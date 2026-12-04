@@ -278,12 +278,16 @@ class NativeProvider implements EnvironmentProvider {
   private inside(id: string, path: string) {
     if (this.existing(id).paused) throw new EnvironmentError("environment_not_running", "Environment is not running.");
     if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0")) throw new EnvironmentError("invalid_path", "An absolute path is required.");
+    // The root can be reached through a link itself (macOS /var, a linked home), so both sides are compared by their
+    // canonical form, and the nearest existing ancestor decides where a path that does not exist yet would land.
     const directory = realpathSync(this.directory(id)), target = resolve(path);
-    let present = target === directory ? directory : dirname(target);
-    while (!existsSync(present)) present = dirname(present);
-    const real = realpathSync(present);
-    if (target !== directory && !target.startsWith(directory + sep) || real !== directory && !real.startsWith(directory + sep))
-      throw new EnvironmentError("path_outside_environment", "The path is outside the environment's directory.");
+    if (!(existsSync(target) && realpathSync(target) === directory)) {
+      let present = dirname(target);
+      while (!existsSync(present)) present = dirname(present);
+      const real = realpathSync(present);
+      if (real !== directory && !real.startsWith(directory + sep))
+        throw new EnvironmentError("path_outside_environment", "The path is outside the environment's directory.");
+    }
     return target;
   }
   async readFile(id: string, path: string) {
@@ -314,7 +318,8 @@ class NativeProvider implements EnvironmentProvider {
   }
   async removeFile(id: string, path: string) {
     const target = this.inside(id, path);
-    if (target === realpathSync(this.directory(id))) throw new EnvironmentError("invalid_path", "The environment's directory itself is removed by destroy.");
+    if (existsSync(target) && realpathSync(target) === realpathSync(this.directory(id)))
+      throw new EnvironmentError("invalid_path", "The environment's directory itself is removed by destroy.");
     await rm(target, { recursive: true, force: true });
   }
   async listFiles(id: string, path: string, missingOk = false): Promise<FileEntry[]> {
