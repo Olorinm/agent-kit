@@ -1,5 +1,5 @@
 // Adapted from OpenGrove PR #126, src/server/client-tool-calls.ts; see NOTICE.
-import { describeInteraction, answerInteraction } from "../interactions.js";
+import { describeInteraction, answerInteraction, InteractionUnanswered } from "../interactions.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { InteractionContext, ProductTool } from "../agent.js";
@@ -65,7 +65,7 @@ export class CallBroker {
     try {
       return await this.request("interaction", request.method, request.params ?? null, context, this.interactionTimeoutMs);
     } catch (error) {
-      if (!(error instanceof CallDeadline)) throw error;
+      if (!(error instanceof CallDeadline) && !(error instanceof InteractionUnanswered)) throw error;
       const interaction = describeInteraction(request);
       if (interaction.kind === "native") throw error;
       if (request.method === "claude/refusal_fallback_prompt") return { behavior: "cancelled" };
@@ -139,19 +139,18 @@ export class CallBroker {
     };
     this.store.saveCall(call);
     return new Promise((resolve, reject) => {
-      const settle = (result?: JsonValue, error?: Error) => {
+      const settle = (
+        result?: JsonValue,
+        error?: Error,
+        status: "timed_out" | "cancelled" = "cancelled",
+      ) => {
         if (!this.pending.delete(call.id)) return;
         clearTimeout(timer);
         this.signal.removeEventListener("abort", abort);
         context.signal.removeEventListener("abort", abort);
         if (error) {
           try {
-            this.store.saveCall({
-              ...call,
-              status: error instanceof CallDeadline
-                ? "timed_out"
-                : "cancelled",
-            });
+            this.store.saveCall({ ...call, status });
           } catch (storageError) {
             reject(storageError);
             return;
@@ -161,8 +160,16 @@ export class CallBroker {
       };
       const abort = () =>
         settle(undefined, new Error("call_outcome_unknown:cancelled"));
+      // A product tool that ran out of time may have had its effect. A question nobody answered had none.
       const timer = setTimeout(
-        () => settle(undefined, new CallDeadline("call_outcome_unknown:deadline")),
+        () =>
+          settle(
+            undefined,
+            kind === "interaction"
+              ? new InteractionUnanswered()
+              : new CallDeadline("call_outcome_unknown:deadline"),
+            "timed_out",
+          ),
         timeoutMs,
       );
       timer.unref();
