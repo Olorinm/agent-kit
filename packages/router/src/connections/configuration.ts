@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
@@ -238,6 +239,7 @@ export class ConnectionConfiguration {
               if (resetExecution) runtime.store.transaction(() => {
                 savedExecution = executionCollections.map(collection => ({ collection, rows: runtime.store.entries(collection) }));
                 for (const { collection, rows } of savedExecution) for (const { id } of rows) runtime.store.delete(collection, id);
+                runtime.store.set("communication_host", "session_generation", randomUUID());
               });
               else if (!hasRuns) runtime.store.delete("communication_host", "scope");
               this.pending.set(agentId, config);
