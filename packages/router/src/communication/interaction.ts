@@ -1,6 +1,8 @@
 import type { HostCall } from "../execution/host.js";
+export type ApprovalOutcome = "approved" | "rejected" | "answered";
+export interface InteractionChoice { label: string; result: unknown; choiceId?: string; outcome?: ApprovalOutcome }
 export interface InteractionView {
-  text: string; choices: Array<{ label: string; result: unknown }>; sensitive?: boolean;
+  text: string; choices: InteractionChoice[]; sensitive?: boolean;
   /** A permission or approval decision: answered only by one of `choices` (a button or the card answer route), never by text. */
   approval?: boolean;
   answer(text: string): unknown;
@@ -16,9 +18,9 @@ export function interaction(call: HostCall): InteractionView {
   if (call.name === "claude/refusal_fallback_prompt") return {
     text: [p.servedNotice?.text, p.guidanceText, `使用 ${p.fallbackModel} 重试？`].filter(s => typeof s === "string").join("\n"),
     approval: true, answer: byChoice, choices: [
-      { label: "换模型重试", result: { behavior: "completed", result: "retry_fallback" } },
-      { label: "编辑提示", result: { behavior: "completed", result: "edit_prompt" } },
-      { label: "取消", result: { behavior: "cancelled" } },
+      { label: "换模型重试", outcome: "approved", result: { behavior: "completed", result: "retry_fallback" } },
+      { label: "编辑提示", outcome: "rejected", result: { behavior: "completed", result: "edit_prompt" } },
+      { label: "取消", outcome: "rejected", result: { behavior: "cancelled" } },
     ],
   };
   let questionText = Array.isArray(questions) ? questions.map((q: any) => [`${q.id ?? q.qid ?? q.question ?? q.header}: ${q.question ?? q.header}`, ...(q.options ?? []).map((o: any, i: number) => `${i + 1}. ${o.label}${o.description ? `：${o.description}` : ""}`)].join("\n")).join("\n\n") :
@@ -26,20 +28,44 @@ export function interaction(call: HostCall): InteractionView {
   const details = [p.command, p.toolCall?.rawInput, p.input, p.permissions, p.changes].filter((value) => value !== undefined);
   if (details.length && (call.name === "permission" || /requestApproval$/.test(call.name) || call.name === "session/request_permission" || call.name === "approval")) questionText += "\n" + details.map((value) => typeof value === "string" ? value : JSON.stringify(value)).join("\n");
   if (call.name === "session/request_permission") {
-    const choices = (p.options ?? []).map((option: any) => ({ label: option.name ?? option.kind, result: { outcome: { outcome: "selected", optionId: option.optionId } } }));
+    const choices = (p.options ?? []).map((option: any) => ({ label: option.name ?? option.kind, outcome: String(option.kind).startsWith("allow") ? "approved" : String(option.kind).startsWith("reject") ? "rejected" : "answered", result: { outcome: { outcome: "selected", optionId: option.optionId } } }));
     return { text: String(questionText), choices, approval: true, answer: byChoice };
   }
   if (call.name === "approval") {
-    const choices = [{ label: "允许一次", result: { choice: "once" } }, { label: "拒绝", result: { choice: "deny" } }];
-    return { text: String(questionText), choices, approval: true, answer: byChoice };
+    const offered = Array.isArray(p.choices) ? p.choices : ["once", "deny"];
+    const choices = [
+      { id: "once", choiceId: "0", label: "允许一次", outcome: "approved" },
+      { id: "deny", choiceId: "1", label: "拒绝", outcome: "rejected" },
+      { id: "session", choiceId: "session", label: "本次会话允许", outcome: "approved" },
+      { id: "always", choiceId: "always", label: "始终允许", outcome: "approved" },
+    ] as const;
+    return { text: String(questionText), approval: true, answer: byChoice,
+      choices: choices.filter(({ id }) => offered.includes(id)).map(({ id, ...choice }) => ({ ...choice, result: { choice: id } })) };
+  }
+  if (call.name === "item/permissions/requestApproval") {
+    const permissions = p.permissions ?? {};
+    return { text: String(questionText), approval: true, answer: byChoice, choices: [
+      { choiceId: "0", label: "本轮允许", outcome: "approved", result: { permissions, scope: "turn" } },
+      { choiceId: "1", label: "拒绝", outcome: "rejected", result: { permissions: {}, scope: "turn" } },
+      { choiceId: "session", label: "本次会话允许", outcome: "approved", result: { permissions, scope: "session" } },
+    ] };
+  }
+  if (call.name === "item/commandExecution/requestApproval" || call.name === "item/fileChange/requestApproval") {
+    const offered = Array.isArray(p.availableDecisions) ? p.availableDecisions : ["accept", "decline", "acceptForSession", "cancel"];
+    const choices = [
+      { decision: "accept", choiceId: "0", label: "同意", outcome: "approved" },
+      { decision: "decline", choiceId: "1", label: "拒绝", outcome: "rejected" },
+      { decision: "acceptForSession", choiceId: "session", label: "本次会话允许", outcome: "approved" },
+      { decision: "cancel", choiceId: "cancel", label: "取消", outcome: "rejected" },
+    ] as const;
+    return { text: String(questionText), approval: true, answer: byChoice,
+      choices: choices.filter(({ decision }) => offered.includes(decision)).map(({ decision, ...choice }) => ({ ...choice, result: { decision } })) };
   }
   if (call.name === "permission" || /requestApproval$/.test(call.name)) {
-    const allow = call.name === "permission" ? { behavior: "allow", updatedInput: p.input ?? {}, toolUseID: p.toolUseID } :
-      call.name === "item/permissions/requestApproval" ? { permissions: p.permissions ?? {}, scope: "turn" } : { decision: "accept" };
-    const deny = call.name === "permission" ? { behavior: "deny", message: "User declined", toolUseID: p.toolUseID } :
-      call.name === "item/permissions/requestApproval" ? { permissions: {}, scope: "turn" } : { decision: "decline" };
-    const choices = [{ label: "同意", result: allow }, { label: "拒绝", result: deny }];
-    return { text: String(questionText), choices, approval: true, answer: byChoice };
+    const allow = call.name === "permission" ? { behavior: "allow", updatedInput: p.input ?? {}, toolUseID: p.toolUseID } : { decision: "accept" };
+    const deny = call.name === "permission" ? { behavior: "deny", message: "User declined", toolUseID: p.toolUseID } : { decision: "decline" };
+    return { text: String(questionText), approval: true, answer: byChoice,
+      choices: [{ label: "同意", result: allow }, { label: "拒绝", result: deny }] };
   }
   if (call.name === "clarify") return { text: questionText, choices: [], answer: (text) => {
     if (Array.isArray(questions)) {

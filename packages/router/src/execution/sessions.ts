@@ -6,7 +6,7 @@ import type { DurableStore } from "../communication/store.js";
 import { ChannelHttpError } from "../http.js";
 import type { HostAdmission, HostPort, HostRun, HostStartInput, NativeSessionInput } from "./host.js";
 import { runtimeWorkingDirectory } from "./host.js";
-import { DEFAULT_SETTINGS, type ExecutionSession, type RunBinding } from "./host-worker.js";
+import { DEFAULT_SETTINGS, nativeSessionId, type ExecutionSession, type RunBinding } from "./host-worker.js";
 import { digest, key } from "./protocol.js";
 import { CliWork, WorkError } from "./work.js";
 import { jsonObject, type WorkInput, type WorkSender } from "./delivery.js";
@@ -91,7 +91,7 @@ export interface WorkPendingCard {
   cardId: string;
   /** The web chat that shows the card and takes its answer: `dm:<agentId>` for the owner conversation, else `obs:<agentId>:<sessionId>`. */
   chatId: string;
-  kind: CardKind; text: string; choices: Array<{ choiceId: string; label: string }>; deadlineAt: string | null;
+  kind: CardKind; text: string; choices: CardView["choices"]; deadlineAt: string | null;
   origin?: CardOrigin;
 }
 export interface WorkEventResult {
@@ -164,7 +164,7 @@ export class WorkSessions {
     return this.communication.sessionInputs(sessionId).filter(input => this.communication.isOwnerInput(input));
   }
   private get ownerSession(): string { return legacySession(this.agentId, "owner-main"); }
-  private hostSession(contextId: string): string { return `h-${digest(key(this.agentId, this.instanceId, contextId)).slice(0, 40)}`; }
+  private hostSession(contextId: string): string { return nativeSessionId(this.store, this.agentId, this.instanceId, contextId); }
   /**
    * The agent's owner conversation: the one session every owner channel shares. It exists after this call even when
    * the owner has never written, as the session an owner message would have opened: the same ledger session (the
@@ -326,7 +326,7 @@ export class WorkSessions {
     const ledger = this.communication.ledger, chatId = ledger.session(event.sessionId)?.kind === "owner_main" ? `dm:${this.agentId}` : `obs:${this.agentId}:${event.sessionId}`;
     const pendingCards = ledger.openCards({ turnId: event.taskId }).filter(card => card.source !== "router" && !card.answerKey).map((card): WorkPendingCard => {
       const body = (ledger.event(card.eventId)?.body.card ?? {}) as Partial<CardView>;
-      return { cardId: card.cardId, chatId, kind: card.kind, text: body.text ?? "", choices: (body.choices ?? []).map(({ choiceId, label }) => ({ choiceId, label })),
+      return { cardId: card.cardId, chatId, kind: card.kind, text: body.text ?? "", choices: body.choices ?? [],
         deadlineAt: card.deadlineAt === null ? null : new Date(card.deadlineAt).toISOString(), ...(body.origin ? { origin: body.origin } : {}) };
     });
     return { eventId, taskId: event.taskId, sessionId: event.sessionId,
@@ -391,7 +391,7 @@ export class WorkSessions {
     const binding = this.binding(sessionId); identifier.parse(targetSessionId);
     if (this.store.get("execution_sessions", targetSessionId)) throw new WorkError("target_session_exists", 409);
     if (!this.host.nativeSessions) throw new WorkError("host_native_sessions_unsupported", 409);
-    const target = `h-${digest(key(this.agentId, this.instanceId, targetSessionId)).slice(0, 40)}`;
+    const target = this.hostSession(targetSessionId);
     const result = await this.forward(() => this.host.nativeSessions!({ action: "fork", runtimeId: binding.runtimeId, sessionId: binding.sessionId, targetSessionId: target, ...options }));
     this.store.transaction(() => {
       this.store.set("execution_sessions", targetSessionId, { ...binding, sessionId: target });
