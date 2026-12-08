@@ -277,9 +277,9 @@ run. Use it for a decision the product needs from the owner about something that
 elsewhere. It is an ordinary ledger card with `source: "product"`: the web API returns it as
 a `card` event and answers it through the card answer route, and an external conversation
 gets it as a message with buttons, or with numbered choices where the channel has no
-buttons. `connectionId` follows the table above. `kind: "approval"` takes exactly two
-choices, the first approving and the second rejecting, and closes the card as `approved` or
-`rejected`; the default `question` closes it as `answered`. An `approval` request is decided
+buttons. `connectionId` follows the table above. Two-choice approvals default to approving the first choice and rejecting the second.
+For a different number of choices, declare an `outcome` of `approved`, `rejected`, or `answered` on every choice.
+Questions close as `answered`. An `approval` request is decided
 only by its button or through the card answer route with `choiceId`: a typed label or number
 never answers it, and a channel without buttons gets the text with a line that says to decide
 it in the web console.

@@ -23,7 +23,7 @@ describe("card answers through the web (ADR 0005 16.1)", () => {
     await t.send({ idempotencyKey: ik(), text: "开始" });
     const cards = Object.fromEntries(await Promise.all(["q1", "q2", "a1", "p1", "u1", "e1", "n1"].map(async (id) => [id, await t.card((card) => card.callId === id)])));
     expect(cards.q1).toMatchObject({ kind: "question", source: "host", freeText: true, status: "pending", choices: [], native: { method: "clarify" } });
-    expect(cards.a1).toMatchObject({ kind: "approval", freeText: false, choices: [{ choiceId: "0", label: "同意" }, { choiceId: "1", label: "拒绝" }] });
+    expect(cards.a1).toMatchObject({ kind: "approval", freeText: false, choices: [{ choiceId: "0", label: "同意" }, { choiceId: "1", label: "拒绝" }, { choiceId: "session", label: "本次会话允许" }, { choiceId: "cancel", label: "取消" }] });
     expect(cards.u1).toMatchObject({ kind: "question", choices: [{ choiceId: "0", label: "红" }, { choiceId: "1", label: "蓝" }] });
     expect(await t.answer(cards.q2.cardId, { idempotencyKey: ik(), text: "不是 JSON" })).toEqual({ status: 422, data: { error: "invalid_answer", detail: "structured_answers_required" } });
     expect(await t.answer(cards.a1.cardId, { idempotencyKey: ik(), result: { decision: "accept" } })).toEqual({ status: 422, data: { error: "choice_or_text_required" } });

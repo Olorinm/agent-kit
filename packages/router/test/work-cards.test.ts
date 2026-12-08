@@ -15,7 +15,7 @@ describe("an approval asked by a turn that no channel message started", () => {
     const card = await t.card((item) => item.callId === "a1");
     const text = "［这一轮由 Agent「Partner B」的消息发起，不是你发起的］\nmake deploy\nmake deploy";
     expect(card).toMatchObject({ kind: "approval", source: "host", status: "pending", turnId: submitted.taskId, text, origin,
-      choices: [{ choiceId: "0", label: "同意" }, { choiceId: "1", label: "拒绝" }] });
+      choices: [{ choiceId: "0", label: "同意" }, { choiceId: "1", label: "拒绝" }, { choiceId: "session", label: "本次会话允许" }, { choiceId: "cancel", label: "取消" }] });
     expect((await t.api(`${t.chat}/cards/${enc(card.cardId)}`)).data).toMatchObject({ cardId: card.cardId, status: "pending", origin });
     // The chat index shows a turn that waits for the owner.
     expect((await until(() => t.api(t.chat), (response) => response.data.pendingCards === 1)).data).toMatchObject({ activeTurns: 1, pendingCards: 1 });

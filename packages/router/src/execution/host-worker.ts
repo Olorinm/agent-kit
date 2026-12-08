@@ -452,9 +452,10 @@ export class HostWorker {
       const view = interaction(call), origin = this.origin(binding.taskId);
       // Whoever decides sees whose turn this is before what it asks for.
       const question = origin ? `${cardOriginLine(origin)}\n${view.text}` : view.text;
-      const buttons = view.choices.map((choice, index) => ({
-        label: choice.label, token: digest(key(cardId, String(index))).slice(0, 32),
+      const choices = view.choices.map((choice, index) => ({
+        choiceId: choice.choiceId ?? String(index), label: choice.label, ...(choice.outcome ? { outcome: choice.outcome } : {}),
       }));
+      const buttons = choices.map(({ choiceId, label }) => ({ label, token: digest(key(cardId, choiceId)).slice(0, 32) }));
       let noticeId: string | undefined;
       if (input) {
         const nativeButtons = core.capabilities(binding.taskId)?.buttons;
@@ -466,12 +467,12 @@ export class HostWorker {
       }
       const kind = cardKind(call, Boolean(view.sensitive)), deadline = Date.parse(call.deadlineAt);
       const card = cardBody({ cardId, agentId: this.agentId, turnId: binding.taskId, claimId: binding.claimId, call, text: question,
-        choices: view.choices.map((choice) => choice.label), kind, ...(origin ? { origin } : {}) });
+        choices, kind, ...(origin ? { origin } : {}) });
       const event = ledger.append(sessionKey, { kind: "card", role: "assistant", senderType: "agent", senderId: this.agentId, turnId: binding.taskId,
         idempotencyKey: `card:${cardId}`, body: { card } }).event;
       ledger.addCard({ cardId, callId: call.id, runId: call.runId, claimId: binding.claimId, turnId: binding.taskId, sessionKey, eventId: event.eventId,
         kind, deadlineAt: Number.isFinite(deadline) ? deadline : null, route: input?.id });
-      buttons.forEach((button, index) => ledger.addCardToken(button.token, cardId, String(index), view.choices[index]!.result));
+      buttons.forEach((button, index) => ledger.addCardToken(button.token, cardId, choices[index]!.choiceId, view.choices[index]!.result));
       if (noticeId) ledger.attachDelivery(noticeId, event.eventId);
     });
   }
@@ -538,7 +539,7 @@ export class HostWorker {
     let result;
     try { result = action ? JSON.parse(String(action.result)) : view.answer(text.replace(/^\/answer\s+/i, "")); }
     catch { core.notice(input, "答案格式不正确，请根据问题中的选项或填写说明重试。", "invalid-answer"); return true; }
-    const summary = action ? view.choices[Number(action.choice_id)]?.label ?? "" : Array.from(text).slice(0, 140).join("");
+    const summary = action ? (ledger.event(card.eventId)?.body.card as { choices?: Array<{ choiceId: string; label: string }> })?.choices?.find(choice => choice.choiceId === action.choice_id)?.label ?? "" : Array.from(text).slice(0, 140).join("");
     const gate = ledger.atomic(() => ledger.planAnswer(card.cardId, { key: answerKey, by: this.answerer(input), result, summary, surface: "channel" }));
     if (gate === "taken" || gate === "closed") { core.notice(input, "这个问题已在其他入口回答。", "answer-stale"); return true; }
     return this.deliverChannelAnswer(input, ledger.cardRecord(card.cardId)!);
