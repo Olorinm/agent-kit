@@ -403,10 +403,10 @@ describe("interactions of a turn that answers the owner", () => {
     expect(cards).toHaveLength(1);
     expect(cards[0]).toMatchObject({ kind: "approval", status: "pending", callId: "a1", runId: "run-2", turnId: submitted.taskId, source: "host" });
     const origin = { kind: "delegation", reference: "reference-1", sender }, text = "［这一轮由 Agent「Partner B」的消息发起，不是你发起的］\nmake deploy\nmake deploy";
-    expect(await h.control.view(cards[0]!.cardId)).toMatchObject({ status: "pending", text, origin, choices: [{ choiceId: "0", label: "同意" }, { choiceId: "1", label: "拒绝" }] });
+    expect(await h.control.view(cards[0]!.cardId)).toMatchObject({ status: "pending", text, origin, choices: [{ choiceId: "0", label: "同意" }, { choiceId: "1", label: "拒绝" }, { choiceId: "session", label: "本次会话允许" }, { choiceId: "cancel", label: "取消" }] });
     // The product sees that the turn waits for the owner, and where.
     expect(h.sessions.get("silent")).toMatchObject({ status: "working", pendingCards: [{ cardId: cards[0]!.cardId, chatId: `dm:${AGENT}`, kind: "approval", text, origin,
-      choices: [{ choiceId: "0", label: "同意" }, { choiceId: "1", label: "拒绝" }], deadlineAt: expect.any(String) }] });
+      choices: [{ choiceId: "0", label: "同意" }, { choiceId: "1", label: "拒绝" }, { choiceId: "session", label: "本次会话允许" }, { choiceId: "cancel", label: "取消" }], deadlineAt: expect.any(String) }] });
     expect(h.ledger.pendingCards(OWNER_CHAT)).toBe(1);
     // Nothing typed in a channel decides it, by the owner or by anyone else.
     for (const [id, words, from] of [["m2", "同意", OWNER_ON_CHAT], ["m3", "1", OWNER_ON_CHAT], ["m4", "同意", "stranger"]] as const) { h.chat.say(id, words, from); await h.round(); }

@@ -22,11 +22,11 @@ export const displayTooLarge = (display: WorkDisplay) => Buffer.byteLength(JSON.
  */
 export const ownerRequestSchema = z.object({
   eventId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}$/),
-  /** `approval`: exactly two choices, the first approves and the second rejects (the card closes `approved` / `rejected`). */
+  /** Two-choice approvals retain their original allow/deny order. Other approvals specify every outcome. */
   kind: z.enum(["question", "approval"]).default("question"),
   title: z.string().trim().min(1).max(200).optional(),
   text: z.string().trim().min(1).max(8000),
-  choices: z.array(z.object({ id: z.string().min(1).max(64), label: z.string().trim().min(1).max(60), style: z.enum(["primary", "danger"]).optional() }).strict()).min(1).max(6),
+  choices: z.array(z.object({ id: z.string().min(1).max(64), label: z.string().trim().min(1).max(60), style: z.enum(["primary", "danger"]).optional(), outcome: z.enum(["approved", "rejected", "answered"]).optional() }).strict()).min(1).max(6),
   expiresAt: z.iso.datetime(),
   connectionId: z.string().min(1).max(160).optional(),
   /** Kept on the card as `card.display` for the web chat API; an external channel gets `title`, `text` and the choices only. */
@@ -34,7 +34,7 @@ export const ownerRequestSchema = z.object({
 }).strict().superRefine((value, context) => {
   if (new Set(value.choices.map((choice) => choice.id)).size !== value.choices.length || new Set(value.choices.map((choice) => choice.label)).size !== value.choices.length)
     context.addIssue({ code: "custom", message: "owner_request_choices_not_distinct" });
-  if (value.kind === "approval" && value.choices.length !== 2) context.addIssue({ code: "custom", message: "owner_request_approval_needs_two_choices" });
+  if (value.kind === "approval" && value.choices.length !== 2 && value.choices.some(choice => !choice.outcome)) context.addIssue({ code: "custom", message: "owner_request_approval_needs_two_choices" });
 });
 export type OwnerRequestInput = z.input<typeof ownerRequestSchema>;
 export type OwnerRequest = z.output<typeof ownerRequestSchema>;
@@ -55,7 +55,7 @@ export function createRequest(ledger: AgentLedger, core: CommunicationCore, agen
   const event = ledger.append(sessionKey, { kind: "card", role: "assistant", senderType: "agent", senderId: agentId, turnId: null,
     conversationId: route.conversationId ?? null, idempotencyKey: `card:${cardId}`,
     body: { card: { cardId, agentId, turnId: "", claimId: "", callId, kind: request.kind, source: "product", text,
-      choices: request.choices.map((choice, index) => ({ choiceId: String(index), label: choice.label, ...(choice.style ? { style: choice.style } : {}) })),
+      choices: request.choices.map((choice, index) => ({ choiceId: String(index), label: choice.label, ...(choice.outcome ? { outcome: choice.outcome } : {}), ...(choice.style ? { style: choice.style } : {}) })),
       freeText: false, deadlineAt: new Date(deadlineAt).toISOString(), ...(request.display ? { display: request.display } : {}) } } }).event;
   ledger.addCard({ cardId, callId, runId: "", claimId: "", turnId: "", sessionKey, eventId: event.eventId, kind: request.kind, source: "product", deadlineAt, route });
   const buttons = request.choices.map((choice, index) => {

@@ -164,6 +164,11 @@ it("preserves different native approval response shapes", () => {
   const permission = interaction({ ...call, name: "permission", input: { input: { command: "echo test" }, toolUseID: "native" } });
   expect(permission.choices[0]!.result).toMatchObject({ behavior: "allow", updatedInput: { command: "echo test" } });
   expect(interaction({ ...call, name: "item/commandExecution/requestApproval", input: {} }).choices[1]!.result).toEqual({ decision: "decline" });
+  const limited = interaction({ ...call, name: "item/commandExecution/requestApproval", input: { availableDecisions: ["decline", "acceptForSession"] } });
+  expect(limited.choices.map(({ choiceId, result }) => [choiceId, result])).toEqual([
+    ["1", { decision: "decline" }], ["session", { decision: "acceptForSession" }],
+  ]);
+  expect(interaction({ ...call, name: "item/fileChange/requestApproval", input: { availableDecisions: [] } }).choices).toEqual([]);
   expect(interaction({ ...call, name: "approval", input: {} }).choices[0]!.result).toEqual({ choice: "once" });
   // An approval is a choice: no text answers it, in any wording.
   const acp = interaction({ ...call, name: "session/request_permission", input: { options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] } });

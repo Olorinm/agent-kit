@@ -5,6 +5,10 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [Unreleased]
+
+- Router keeps existing allow and deny choice IDs and supports explicit session grants and forwarded approval outcomes.
+
 ## [0.11.0-alpha.26] - 2026-11-29
 
 - Route Claude fallback dialogs to the product and convert HEIC, HEIF, TIFF and BMP input locally.
