@@ -18,6 +18,12 @@ interface ToolReceipt { hash: string; phase: "executing" | "completed" | "uncert
 
 /** Collection holding an agent's default native settings, written through `WorkSessions.setDefaultSettings`. */
 export const DEFAULT_SETTINGS = "execution_default_settings";
+/** Explicit Host replacement starts fresh kernel contexts while retaining the worker that owns queued messages. */
+export function nativeSessionId(store: DurableStore, agentId: string, instanceId: string, contextId: string): string {
+  const generation = store.get<string>("communication_host", "session_generation");
+  const identity = generation ? key(agentId, instanceId, contextId, generation) : key(agentId, instanceId, contextId);
+  return "h-" + digest(identity).slice(0, 40);
+}
 export interface ExecutionSession { sessionId: string; runtimeId: string; channelTools?: boolean; }
 
 export interface RunBinding {
@@ -399,7 +405,7 @@ export class HostWorker {
       if (!existing.sessionId || !existing.runtimeId || (existing.channelTools !== undefined && typeof existing.channelTools !== "boolean")) throw new Error("invalid_execution_session");
       return existing;
     }
-    const session = { sessionId: `h-${digest(key(this.agentId, this.instanceId, contextId)).slice(0, 40)}`, runtimeId: this.runtimeId };
+    const session = { sessionId: nativeSessionId(this.store, this.agentId, this.instanceId, contextId), runtimeId: this.runtimeId };
     this.store.set("execution_sessions", contextId, session);
     return session;
   }

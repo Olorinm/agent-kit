@@ -7,7 +7,7 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [Unreleased]
 
-- Router keeps existing allow and deny choice IDs and supports explicit session grants and forwarded approval outcomes.
+- Router keeps existing allow and deny choice IDs and supports explicit session grants and forwarded approval outcomes. Explicit Host replacement starts new native contexts while preserving the worker identity used for message delivery.
 
 ## [0.11.0-alpha.26] - 2026-11-29
 
