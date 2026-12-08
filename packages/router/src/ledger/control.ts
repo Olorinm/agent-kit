@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ChannelHttpError } from "../http.js";
 import type { ChannelInput, CommunicationCore } from "../communication/core.js";
-import { interaction } from "../communication/interaction.js";
+import { interaction, type ApprovalOutcome } from "../communication/interaction.js";
 import type { DurableStore } from "../communication/store.js";
 import type { HostCall, HostPort } from "../execution/host.js";
 import type { RunBinding } from "../execution/host-worker.js";
@@ -39,11 +39,11 @@ export const cardOriginLine = (origin: CardOrigin) => origin.kind === "schedule"
   : origin.sender ? `［这一轮由 Agent「${origin.sender.name.replace(/\s+/g, " ")}」的消息发起，不是你发起的］` : "［这一轮由其他 Agent 的委托发起，不是你发起的］";
 /** The card body stored in the `card` event. Handoff cards keep no private link (decision 15.2.14). */
 export function cardBody(input: { cardId: string; agentId: string; turnId: string; claimId: string; call: HostCall; text: string;
-  choices: string[]; kind: CardKind; origin?: CardOrigin }) {
+  choices: CardView["choices"]; kind: CardKind; origin?: CardOrigin }) {
   const handoff = input.call.id.startsWith("mau-handoff:"), deadline = Date.parse(input.call.deadlineAt);
   return { cardId: input.cardId, agentId: input.agentId, turnId: input.turnId, claimId: input.claimId, callId: input.call.id, kind: input.kind,
     source: input.call.id.startsWith("mau-approval:") ? "mau-approval" : handoff ? "mau-handoff" : "host",
-    text: handoff ? redactLinks(input.text) : input.text, choices: input.choices.map((label, index) => ({ choiceId: String(index), label })),
+    text: handoff ? redactLinks(input.text) : input.text, choices: input.choices,
     freeText: input.kind === "question", native: { method: input.call.name, params: handoff ? redactDeep(input.call.input) : input.call.input ?? null },
     deadlineAt: Number.isFinite(deadline) ? new Date(deadline).toISOString() : null, ...(input.origin ? { origin: input.origin } : {}) };
 }
@@ -51,7 +51,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 
 export interface CardView {
   cardId: string; agentId: string; turnId: string; claimId: string; callId: string; kind: CardKind; source: string; text: string;
-  choices: Array<{ choiceId: string; label: string; style?: "primary" | "danger" }>; freeText: boolean; native?: { method: string; params: unknown };
+  choices: Array<{ choiceId: string; label: string; style?: "primary" | "danger"; outcome?: ApprovalOutcome }>; freeText: boolean; native?: { method: string; params: unknown };
   deadlineAt: string | null; status: CardStatus;
   /** What the product attached to an owner request (`WorkSessions.request` `display`). Router does not interpret it. */
   display?: WorkDisplay;
@@ -104,11 +104,20 @@ export class LedgerControl {
   outcome(card: CardRecord, result: unknown): Exclude<CardStatus, "pending"> {
     if (card.kind === "connector_approval") return (result as { choice?: unknown } | null)?.choice === "once" ? "approved" : "rejected";
     if (card.kind !== "approval") return "answered";
-    const native = (this.ledger.event(card.eventId)?.body.card as { native?: { method?: string; params?: { options?: Array<{ optionId?: string; kind?: string }> } } } | undefined)?.native;
+    const body = this.ledger.event(card.eventId)?.body.card as {
+      native?: { method?: string; params?: { options?: Array<{ optionId?: string; kind?: string }> } };
+      choices?: CardView["choices"];
+    } | undefined;
+    const native = body?.native;
     if (native?.method === "session/request_permission") {
       const id = (result as { outcome?: { optionId?: unknown } } | null)?.outcome?.optionId;
       const kind = native.params?.options?.find((option) => option.optionId === id)?.kind ?? "";
       return kind.startsWith("allow") ? "approved" : kind.startsWith("reject") ? "rejected" : "answered";
+    }
+    for (const choice of body?.choices ?? []) {
+      if (!choice.outcome) continue;
+      const stored = this.ledger.cardChoice(card.cardId, choice.choiceId);
+      if (stored && same(JSON.parse(String(stored.result)), result)) return choice.outcome;
     }
     const allow = this.ledger.cardChoice(card.cardId, "0"), deny = this.ledger.cardChoice(card.cardId, "1");
     if (allow && same(JSON.parse(String(allow.result)), result)) return "approved";
