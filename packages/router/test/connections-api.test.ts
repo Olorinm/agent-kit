@@ -280,6 +280,7 @@ it("explicit Host replacement resets native execution only and refuses another o
   expect(store.get("execution_sessions", "context")).toBeDefined();
   store.set("communication_runs", "old", { phase: "finished" });
   await f.settings.replaceHost(alice, agent.id, next);
+  expect(store.get("communication_host", "session_generation")).toEqual(expect.any(String));
   expect(store.entries("execution_sessions")).toEqual([]);
   expect(store.entries("communication_runs")).toEqual([]);
   expect(store.get("communication_messages", "message")).toEqual({ text: "keep channels" });
