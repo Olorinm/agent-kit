@@ -5,6 +5,10 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.29] - 2026-12-08
+
+- Router keeps existing allow and deny choice IDs and supports explicit session grants and forwarded approval outcomes.
+
 ## [0.11.0-alpha.28] - 2026-12-05
 
 - The native provider compares canonical paths: a root reached through a link itself (macOS `/var`, a linked home) no longer makes every file of its environments count as outside them.

@@ -53,6 +53,16 @@ describe("owner requests", () => {
     expect(h.sessions.lookupRequest("approve-1")).toMatchObject({ status: "answered", choice: "allow", answeredBy: OWNER_PERSON, surface: "web", settledAt: expect.any(String) });
     expect(h.sessions.lookupRequest("unknown")).toBeNull();
   });
+  it("records a forwarded session grant using the declared outcome", async () => {
+    const h = await setup();
+    const request = h.sessions.request(approval("session-grant", { choices: [
+      { id: "once", label: "Once", outcome: "approved" }, { id: "no", label: "No", outcome: "rejected" },
+      { id: "session", label: "This conversation", outcome: "approved" },
+    ] }));
+    const answer = await h.control.answer(request.cardId, { key: "session", by: OWNER_PERSON, surface: "web", choiceId: "2" });
+    expect(answer.card.status).toBe("approved");
+    expect(h.sessions.lookupRequest("session-grant")?.choice).toBe("session");
+  });
   it("validate their input", async () => {
     const h = await setup();
     expect(() => h.sessions.request(approval("late", { expiresAt: new Date(Date.now() - 1000).toISOString() }))).toThrow("owner_request_expired");

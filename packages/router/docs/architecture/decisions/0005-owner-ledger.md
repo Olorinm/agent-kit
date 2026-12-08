@@ -1997,8 +1997,7 @@ the web API, the socket, the chat index (`pendingCards`) and channel buttons (`l
   every approval card of a run (`approval`, `connector_approval`), takes a button or `choiceId` only: `text` is refused
   with `invalid_answer` (`approval_requires_choice`), and a typed message in a channel is an ordinary message. There is no call to resolve,
   so the answer is planned and committed in one transaction; the first one wins and later ones are `stale`. The result
-  of a choice is `{ choice: <id> }`. `approval` requests have two choices and close as `approved` / `rejected` by the
-  existing mapping of choice 0 and 1; `question` requests close as `answered`.
+  of a choice is `{ choice: <id> }`. Two-choice approvals default to approving the first choice and rejecting the second. Other approvals record an explicit outcome on each choice.
 - **Matching a text reply.** A reply that quotes the card's message means that card. Without a quote, a label must
   belong to exactly one request while only requests wait in the session. A number is accepted only for a card that
   was sent to that conversation as a numbered list, and without a quote only while it is the only card waiting. In

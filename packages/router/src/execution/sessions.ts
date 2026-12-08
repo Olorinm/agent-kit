@@ -91,7 +91,7 @@ export interface WorkPendingCard {
   cardId: string;
   /** The web chat that shows the card and takes its answer: `dm:<agentId>` for the owner conversation, else `obs:<agentId>:<sessionId>`. */
   chatId: string;
-  kind: CardKind; text: string; choices: Array<{ choiceId: string; label: string }>; deadlineAt: string | null;
+  kind: CardKind; text: string; choices: CardView["choices"]; deadlineAt: string | null;
   origin?: CardOrigin;
 }
 export interface WorkEventResult {
@@ -326,7 +326,7 @@ export class WorkSessions {
     const ledger = this.communication.ledger, chatId = ledger.session(event.sessionId)?.kind === "owner_main" ? `dm:${this.agentId}` : `obs:${this.agentId}:${event.sessionId}`;
     const pendingCards = ledger.openCards({ turnId: event.taskId }).filter(card => card.source !== "router" && !card.answerKey).map((card): WorkPendingCard => {
       const body = (ledger.event(card.eventId)?.body.card ?? {}) as Partial<CardView>;
-      return { cardId: card.cardId, chatId, kind: card.kind, text: body.text ?? "", choices: (body.choices ?? []).map(({ choiceId, label }) => ({ choiceId, label })),
+      return { cardId: card.cardId, chatId, kind: card.kind, text: body.text ?? "", choices: body.choices ?? [],
         deadlineAt: card.deadlineAt === null ? null : new Date(card.deadlineAt).toISOString(), ...(body.origin ? { origin: body.origin } : {}) };
     });
     return { eventId, taskId: event.taskId, sessionId: event.sessionId,
