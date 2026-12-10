@@ -51,7 +51,7 @@ export can describe supported modes for a profile before provisioning it.
 | Kimi Code | ACP default | ACP auto | ACP yolo |
 | Antigravity | ACP default | ACP auto | Native skip-permissions flag |
 | DeepSeek Harness | workspace-write with ask | — | danger-full-access with never |
-| Hermes | Native launch with YOLO off | — | Gateway session created with native YOLO |
+| Hermes | Configured base | — | Gateway session created with native YOLO |
 | Pi | Host tool-approval hook | — | Native tools with the Host hook off |
 | OpenCode, OpenClaw | Configured base | — | — |
 
