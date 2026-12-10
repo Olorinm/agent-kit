@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { configSchema, createConfiguredRuntimes } from "../dist/service/index.js";
 
-const profile = (kernel, options = {}) => ({ id: kernel, cwd: ".", kernel, bypassRuntimeId: kernel + "-full", ...options });
+const profile = (kernel, options = {}) => ({ id: kernel, cwd: ".", kernel, permissionRuntimeIds: { bypass: kernel + "-full" }, ...options });
 const profiles = (...runtimes) => configSchema.parse({ runtimes }).runtimes;
 
 test("only supported permission variants are offered, with distinct runtime IDs", () => {
@@ -14,14 +14,14 @@ test("only supported permission variants are offered, with distinct runtime IDs"
     profile("agy"), profile("pi", { toolApproval: true }), profile("hermes"), profile("opencode"),
     profile("kimi"), profile("dsh"), profile("openclaw", { gatewayUrl: "ws://localhost" }));
   const variants = parsed.filter(p => p.id.endsWith("-full"));
-  assert.deepEqual(variants.map(p => p.id), ["claude-full", "agy-full", "pi-full"]);
+  assert.deepEqual(variants.map(p => p.id), ["claude-full", "agy-full", "pi-full", "hermes-full", "kimi-full", "dsh-full"]);
   assert.deepEqual(variants[0].native, { permissionMode: "bypassPermissions", maxTurns: 4, allowDangerouslySkipPermissions: true });
   assert.deepEqual(variants[1].args, ["acp", "--process-per-session", "--dangerously-skip-permissions"]);
   assert.equal(variants[2].toolApproval, false);
   assert.equal(parsed[0].native.permissionMode, "plan");
   assert.equal(parsed[2].toolApproval, true);
-  assert.throws(() => profiles(profile("codex", { bypassRuntimeId: "claude" }), profile("claude")), /Duplicate runtime ID/);
-  assert.throws(() => profiles(profile("codex"), profile("agy", { bypassRuntimeId: "codex-full" })), /Duplicate runtime ID/);
+  assert.throws(() => profiles(profile("codex", { permissionRuntimeIds: { bypass: "claude" } }), profile("claude")), /Duplicate runtime ID/);
+  assert.throws(() => profiles(profile("codex"), profile("agy", { permissionRuntimeIds: { bypass: "codex-full" } })), /Duplicate runtime ID/);
 });
 
 test("Antigravity keeps explicit arguments and only reuses a shell launcher already invoking the native mode", () => {
@@ -44,8 +44,8 @@ test("Codex applies native bypass on start and resume without inheriting per-tur
   assert.deepEqual(config.runtimes[0].turn, base.turn);
   const runtimes = createConfiguredRuntimes(config, join(cwd, "host.json"));
   try {
-    assert.equal(runtimes[1].bypassOf, base.id);
-    assert.equal(runtimes[0].bypassOf, undefined);
+    assert.deepEqual(runtimes[1].permissionVariant, { baseId: base.id, mode: "bypass" });
+    assert.equal(runtimes[0].permissionVariant, undefined);
     for (const runId of ["first", "second"]) {
       const request = { runId, sessionId: "sample", input: "hello", tools: [], instructions: "", mode: "turn",
         signal: AbortSignal.timeout(15000), onRequest: async () => ({}) };
@@ -73,4 +73,20 @@ test("Codex applies native bypass on start and resume without inheriting per-tur
     await Promise.all(runtimes.map(runtime => runtime.close()));
     await rm(cwd, { recursive: true, force: true });
   }
+});
+
+
+test("selects each explicit native approval mode and keeps the base profile intact", () => {
+  const options = kernel => profiles(profile(kernel, { permissionRuntimeIds: { ask: "ask", auto: "auto", bypass: "bypass" } })).slice(1);
+  const codex = options("codex");
+  assert.deepEqual(codex.map(p => [p.thread.approvalPolicy, p.thread.sandbox, p.thread.approvalsReviewer]), [
+    ["on-request", "workspace-write", "user"], ["on-request", "workspace-write", "auto_review"], ["never", "danger-full-access", undefined],
+  ]);
+  assert.deepEqual(options("claude").map(p => p.native.permissionMode), ["default", "auto", "bypassPermissions"]);
+  assert.deepEqual(options("kimi").map(p => p.config.mode), ["default", "auto", "yolo"]);
+  assert.deepEqual(options("agy").map(p => p.config.mode), ["default", "auto", undefined]);
+  assert.deepEqual(options("dsh").map(p => p.env.DSH_PERMISSION_MODE), ["workspace-write", "danger-full-access"]);
+  assert.deepEqual(options("hermes").map(p => p.env.HERMES_YOLO_MODE), ["0", "1"]);
+  assert.deepEqual(options("pi").map(p => p.toolApproval), [true, false]);
+  assert.deepEqual(options("opencode"), []);
 });
