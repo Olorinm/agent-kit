@@ -6,10 +6,12 @@ import {
   createNativeRuntime,
   type NativeRuntimeConfig,
 } from "./native-runtimes.js";
+import { permissionModes, permissionOptions, type NativePermissionMode } from "./permission-profiles.js";
+
 const profileSchema = z
   .object({
     id: idSchema,
-    bypassRuntimeId: idSchema.optional(),
+    permissionRuntimeIds: z.object({ ask: idSchema.optional(), auto: idSchema.optional(), bypass: idSchema.optional() }).strict().optional(),
     kernel: z.enum([
       "codex",
       "claude",
@@ -95,7 +97,7 @@ const profileSchema = z
       if (
         ![
           "id",
-          "bypassRuntimeId",
+          "permissionRuntimeIds",
           "kernel",
           "cwd",
           "model",
@@ -138,39 +140,6 @@ const profileSchema = z
   });
 type RuntimeProfile = z.output<typeof profileSchema>;
 
-/** Expand an operator-selected bypass into native options before starting any kernel. */
-function bypassProfile(base: RuntimeProfile, id: string): RuntimeProfile | undefined {
-  switch (base.kernel) {
-    case "codex": {
-      // Codex rejects sandbox together with a named permissions profile. Turn-level
-      // overrides would supersede the thread policy on both new and resumed sessions.
-      const { permissions, ...thread } = base.thread ?? {};
-      const variant = { ...base, id, thread: { ...thread, approvalPolicy: "never", sandbox: "danger-full-access" } };
-      if (base.turn) {
-        const { permissions, sandboxPolicy, approvalPolicy, ...turn } = base.turn;
-        variant.turn = turn;
-      }
-      return variant;
-    }
-    case "claude":
-      return { ...base, id, native: { ...base.native, permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true } };
-    case "agy": {
-      const flag = "--dangerously-skip-permissions";
-      const args = base.args ?? ["acp", "--process-per-session"];
-      if (base.command && /(?:^|\/)(?:ba|da|z)?sh$/.test(base.command) && args[0]?.includes("c")) {
-        // A shell launcher must already exec agy with the native flag.
-        const invocation = args[1]?.match(/(?:^|\s)exec\s+agy\s+acp((?: [a-zA-Z0-9_./=:-]+)*)\s*$/);
-        return invocation?.[1]?.trim().split(/\s+/).includes(flag) ? { ...base, id } : undefined;
-      }
-      return { ...base, id, args: args.includes(flag) ? args : [...args, flag] };
-    }
-    case "pi":
-      return { ...base, id, toolApproval: false };
-    default:
-      return undefined;
-  }
-}
-
 export const configSchema = z
   .object({
     stateDirectory: z.string().default(".agent-host"),
@@ -186,16 +155,22 @@ export const configSchema = z
   .strict()
   .transform((config, ctx) => {
     const ids = new Set(config.runtimes.map(profile => profile.id));
-    const variants: (RuntimeProfile & { bypassOf: string })[] = [];
-    const runtimes = config.runtimes.map(({ bypassRuntimeId, ...base }, index) => {
-      if (bypassRuntimeId !== undefined) {
-        if (ids.has(bypassRuntimeId)) {
-          ctx.addIssue({ code: "custom", path: ["runtimes", index, "bypassRuntimeId"], message: "Duplicate runtime ID" });
-        } else {
-          ids.add(bypassRuntimeId);
-          const variant = bypassProfile(base, bypassRuntimeId);
-          if (variant) variants.push({ ...variant, bypassOf: base.id });
+    const variants: (RuntimeProfile & { permissionVariant: { baseId: string; mode: NativePermissionMode } })[] = [];
+    const runtimes: (RuntimeProfile & { permissionVariant?: { baseId: string; mode: NativePermissionMode } })[] = config.runtimes.map(({ permissionRuntimeIds, ...base }, index) => {
+      for (const mode of permissionModes) {
+        const id = permissionRuntimeIds?.[mode];
+        if (id === undefined) continue;
+        if (ids.has(id)) {
+          ctx.addIssue({ code: "custom", path: ["runtimes", index, "permissionRuntimeIds", mode], message: "Duplicate runtime ID" });
+          continue;
         }
+        ids.add(id);
+        const options = permissionOptions(base, mode);
+        if (!options) continue;
+        // A caller-selectable config object cannot override the variant's locked ACP mode.
+        const allowedSettings = { ...base.allowedSettings };
+        if (options.config) delete allowedSettings.config;
+        variants.push({ ...base, ...options, id, ...(base.allowedSettings && { allowedSettings }), permissionVariant: { baseId: base.id, mode } });
       }
       return base;
     });
@@ -286,7 +261,7 @@ export function createConfiguredRuntimes(
         break;
     }
     const runtime = createNativeRuntime(native, stateDirectory);
-    if ("bypassOf" in profile && typeof profile.bypassOf === "string") runtime.bypassOf = profile.bypassOf;
+    if (profile.permissionVariant) runtime.permissionVariant = profile.permissionVariant;
     return runtime;
   });
 }

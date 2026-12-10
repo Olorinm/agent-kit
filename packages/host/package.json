@@ -82,6 +82,10 @@
     "./interactions": {
       "types": "./dist/interactions.d.ts",
       "import": "./dist/interactions.js"
+    },
+    "./permission-profiles": {
+      "types": "./dist/service/permission-profiles.d.ts",
+      "import": "./dist/service/permission-profiles.js"
     }
   },
   "bin": {

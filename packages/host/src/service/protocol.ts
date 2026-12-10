@@ -183,7 +183,7 @@ export interface ModelOption {
 }
 export interface RuntimeDescription {
   /** The base profile whose optional bypass this Host resolved. */
-  bypassOf?: string;
+  permissionVariant?: { baseId: string; mode: import("./permission-profiles.js").NativePermissionMode };
   /** Model choices reported by the native harness for this runtime and provider configuration. */
   modelCatalog?: string[];
   /** The same models with the reasoning levels the harness states for each. */

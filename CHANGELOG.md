@@ -7,7 +7,7 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [0.11.0-alpha.31] - 2026-12-10
 
-- Host can provision an optional native bypass runtime for a configured kernel. Codex uses its native full-access sandbox and approval policy on start and resume.
+- Host provisions per-kernel ask, automatic review, and bypass runtimes. Clients can discover the supported modes for a profile and inspect each live variant. Codex applies the requested sandbox and reviewer on new and resumed sessions.
 
 ## [0.11.0-alpha.30] - 2026-12-08
 
