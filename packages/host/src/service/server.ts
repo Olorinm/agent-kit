@@ -202,6 +202,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
     return {
       id: runtime.id,
       kernel: runtime.kernel,
+      ...(runtime.bypassOf ? { bypassOf: runtime.bypassOf } : {}),
       cwd: runtime.cwd,
       model: runtime.model,
       capabilities,
