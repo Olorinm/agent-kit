@@ -21,8 +21,15 @@ function agyOptions(profile: Profile, mode: NativePermissionMode): Partial<Omit<
   const args = profile.args ?? ["acp", "--process-per-session"];
   if (profile.command && /(?:^|\/)(?:ba|da|z)?sh$/.test(profile.command)) {
     // Opaque shell code cannot be edited as an argv array. Reuse an explicit final invocation only.
-    const invocation = args[0]?.includes("c") && args[1]?.match(/(?:^|\s)exec\s+agy\s+acp((?: [a-zA-Z0-9_./=:-]+)*)\s*$/);
-    return mode === "bypass" && invocation && invocation[1]?.trim().split(/\s+/).includes(skip) ? {} : undefined;
+    if (mode !== "bypass" || !args[0]?.includes("c")) return undefined;
+    const words = (args[1] ?? "").trim().split(/\s+/);
+    const exec = words.indexOf("exec");
+    if (exec < 0 || words[exec + 1] !== "agy" || words[exec + 2] !== "acp") return undefined;
+    const prefix = words.slice(0, exec).join(" ");
+    // Recognize simple environment assignments, including the documented credential-file launcher.
+    if (prefix && !/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:[A-Za-z0-9_./:-]+|"\$\(cat [A-Za-z0-9_./-]+\)")(?: |$))+$/.test(prefix)) return undefined;
+    const argv = words.slice(exec + 3);
+    return argv.every(arg => /^[a-zA-Z0-9_./=:-]+$/.test(arg)) && argv.includes(skip) ? {} : undefined;
   }
   const filtered = args.filter(arg => arg !== skip && !arg.startsWith(skip + "="));
   const { mode: oldMode, ...config } = profile.config ?? {};
