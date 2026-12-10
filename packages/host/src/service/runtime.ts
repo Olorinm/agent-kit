@@ -30,6 +30,8 @@ export interface RuntimeTurn {
 }
 /** Optional service composition over the existing adapters; it never implements a model loop. */
 export interface ServiceRuntime {
+  /** The base profile whose optional bypass this Host resolved. */
+  bypassOf?: string;
   id: string;
   kernel: string;
   /** The adapter applies new developer instructions on the next turn of the same native session. */
