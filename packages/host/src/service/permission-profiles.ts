@@ -59,8 +59,8 @@ export function permissionOptions(profile: Profile, mode: NativePermissionMode):
       if (mode === "auto") return undefined;
       return { env: { ...profile.env, DSH_PERMISSION_MODE: mode === "ask" ? "workspace-write" : "danger-full-access" } };
     case "hermes":
-      if (mode === "auto" || profile.args?.includes("--yolo") && mode === "ask") return undefined;
-      return { env: { ...profile.env, HERMES_YOLO_MODE: mode === "bypass" ? "1" : "0" } };
+      // Manual and smart approval change the shared Hermes profile. YOLO is a native session creation flag.
+      return mode === "bypass" ? { env: { ...profile.env, HERMES_YOLO_MODE: "1" } } : undefined;
     case "pi":
       return mode === "auto" ? undefined : { toolApproval: mode === "ask" };
     default:

@@ -86,7 +86,7 @@ test("selects each explicit native approval mode and keeps the base profile inta
   assert.deepEqual(options("kimi").map(p => p.config.mode), ["default", "auto", "yolo"]);
   assert.deepEqual(options("agy").map(p => p.config.mode), ["default", "auto", undefined]);
   assert.deepEqual(options("dsh").map(p => p.env.DSH_PERMISSION_MODE), ["workspace-write", "danger-full-access"]);
-  assert.deepEqual(options("hermes").map(p => p.env.HERMES_YOLO_MODE), ["0", "1"]);
+  assert.deepEqual(options("hermes").map(p => p.env.HERMES_YOLO_MODE), ["1"]);
   assert.deepEqual(options("pi").map(p => p.toolApproval), [true, false]);
   assert.deepEqual(options("opencode"), []);
 });
