@@ -5,7 +5,7 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
-## [Unreleased]
+## [0.11.0-alpha.31] - 2026-12-10
 
 - Host can provision an optional native bypass runtime for a configured kernel. Codex uses its native full-access sandbox and approval policy on start and resume.
 
