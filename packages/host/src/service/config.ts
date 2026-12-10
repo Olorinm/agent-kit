@@ -6,9 +6,12 @@ import {
   createNativeRuntime,
   type NativeRuntimeConfig,
 } from "./native-runtimes.js";
+import { permissionModes, permissionOptions, type NativePermissionMode } from "./permission-profiles.js";
+
 const profileSchema = z
   .object({
     id: idSchema,
+    permissionRuntimeIds: z.object({ ask: idSchema.optional(), auto: idSchema.optional(), bypass: idSchema.optional() }).strict().optional(),
     kernel: z.enum([
       "codex",
       "claude",
@@ -94,6 +97,7 @@ const profileSchema = z
       if (
         ![
           "id",
+          "permissionRuntimeIds",
           "kernel",
           "cwd",
           "model",
@@ -134,6 +138,8 @@ const profileSchema = z
         message: `Invalid native fastMode for ${profile.kernel}`,
       });
   });
+type RuntimeProfile = z.output<typeof profileSchema>;
+
 export const configSchema = z
   .object({
     stateDirectory: z.string().default(".agent-host"),
@@ -146,7 +152,30 @@ export const configSchema = z
     interactionTimeoutMs: z.number().int().min(1_000).max(86_400_000).default(1_800_000),
     runtimes: z.array(profileSchema).min(1),
   })
-  .strict();
+  .strict()
+  .transform((config, ctx) => {
+    const ids = new Set(config.runtimes.map(profile => profile.id));
+    const variants: (RuntimeProfile & { permissionVariant: { baseId: string; mode: NativePermissionMode } })[] = [];
+    const runtimes: (RuntimeProfile & { permissionVariant?: { baseId: string; mode: NativePermissionMode } })[] = config.runtimes.map(({ permissionRuntimeIds, ...base }, index) => {
+      for (const mode of permissionModes) {
+        const id = permissionRuntimeIds?.[mode];
+        if (id === undefined) continue;
+        if (ids.has(id)) {
+          ctx.addIssue({ code: "custom", path: ["runtimes", index, "permissionRuntimeIds", mode], message: "Duplicate runtime ID" });
+          continue;
+        }
+        ids.add(id);
+        const options = permissionOptions(base, mode);
+        if (!options) continue;
+        // A caller-selectable config object cannot override the variant's locked ACP mode.
+        const allowedSettings = { ...base.allowedSettings };
+        if (options.config) delete allowedSettings.config;
+        variants.push({ ...base, ...options, id, ...(base.allowedSettings && { allowedSettings }), permissionVariant: { baseId: base.id, mode } });
+      }
+      return base;
+    });
+    return { ...config, runtimes: [...runtimes, ...variants] };
+  });
 
 export function createConfiguredRuntimes(
   config: z.output<typeof configSchema>,
@@ -231,6 +260,8 @@ export function createConfiguredRuntimes(
         };
         break;
     }
-    return createNativeRuntime(native, stateDirectory);
+    const runtime = createNativeRuntime(native, stateDirectory);
+    if (profile.permissionVariant) runtime.permissionVariant = profile.permissionVariant;
+    return runtime;
   });
 }
