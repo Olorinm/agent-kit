@@ -182,6 +182,8 @@ export interface ModelOption {
   defaultEffort?: string;
 }
 export interface RuntimeDescription {
+  /** The base profile whose optional bypass this Host resolved. */
+  bypassOf?: string;
   /** Model choices reported by the native harness for this runtime and provider configuration. */
   modelCatalog?: string[];
   /** The same models with the reasoning levels the harness states for each. */

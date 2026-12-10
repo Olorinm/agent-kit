@@ -38,6 +38,20 @@ new human instruction to bypass this distinction.
 not convert either into text. A caller that must deliver input from a non-human
 source to such a runtime sends it as `input` and states its source in that text.
 
+An operator can set `bypassRuntimeId` on a runtime profile to offer a second runtime with the same
+workspace and its own session bindings. For example, `{"id":"worker","kernel":"codex","cwd":".","bypassRuntimeId":"worker-full"}`
+lets the client select either ID. Discover available IDs through `GET /v1/runtimes`. The variant reports the base ID in `bypassOf`.
+
+| Kernel | Effect of selecting the bypass runtime |
+| --- | --- |
+| Codex | The native thread starts or resumes with `approvalPolicy: "never"` and `sandbox: "danger-full-access"`. |
+| Claude | The SDK receives `permissionMode: "bypassPermissions"` and `allowDangerouslySkipPermissions: true`. |
+| Antigravity | Host passes `--dangerously-skip-permissions` to `agy acp`. A shell launcher must already exec that command with the flag. |
+| Pi | Host disables its optional tool-approval hook. Pi extensions keep their own behavior. |
+
+Host omits the optional ID for an unsupported kernel or launcher. Product authorization, OS access
+controls, and provider-side policies continue to apply to both runtimes.
+
 Service owners can explicitly enable the complete native extension in a Codex
 profile. This administrative interface has the authority of that native server;
 do not expose its bearer token or arbitrary methods as a product's model tool.
