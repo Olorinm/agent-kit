@@ -9,6 +9,7 @@ import {
 const profileSchema = z
   .object({
     id: idSchema,
+    bypassRuntimeId: idSchema.optional(),
     kernel: z.enum([
       "codex",
       "claude",
@@ -94,6 +95,7 @@ const profileSchema = z
       if (
         ![
           "id",
+          "bypassRuntimeId",
           "kernel",
           "cwd",
           "model",
@@ -134,6 +136,41 @@ const profileSchema = z
         message: `Invalid native fastMode for ${profile.kernel}`,
       });
   });
+type RuntimeProfile = z.output<typeof profileSchema>;
+
+/** Expand an operator-selected bypass into native options before starting any kernel. */
+function bypassProfile(base: RuntimeProfile, id: string): RuntimeProfile | undefined {
+  switch (base.kernel) {
+    case "codex": {
+      // Codex rejects sandbox together with a named permissions profile. Turn-level
+      // overrides would supersede the thread policy on both new and resumed sessions.
+      const { permissions, ...thread } = base.thread ?? {};
+      const variant = { ...base, id, thread: { ...thread, approvalPolicy: "never", sandbox: "danger-full-access" } };
+      if (base.turn) {
+        const { permissions, sandboxPolicy, approvalPolicy, ...turn } = base.turn;
+        variant.turn = turn;
+      }
+      return variant;
+    }
+    case "claude":
+      return { ...base, id, native: { ...base.native, permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true } };
+    case "agy": {
+      const flag = "--dangerously-skip-permissions";
+      const args = base.args ?? ["acp", "--process-per-session"];
+      if (base.command && /(?:^|\/)(?:ba|da|z)?sh$/.test(base.command) && args[0]?.includes("c")) {
+        // A shell launcher must already exec agy with the native flag.
+        const invocation = args[1]?.match(/(?:^|\s)exec\s+agy\s+acp((?: [a-zA-Z0-9_./=:-]+)*)\s*$/);
+        return invocation?.[1]?.trim().split(/\s+/).includes(flag) ? { ...base, id } : undefined;
+      }
+      return { ...base, id, args: args.includes(flag) ? args : [...args, flag] };
+    }
+    case "pi":
+      return { ...base, id, toolApproval: false };
+    default:
+      return undefined;
+  }
+}
+
 export const configSchema = z
   .object({
     stateDirectory: z.string().default(".agent-host"),
@@ -146,7 +183,24 @@ export const configSchema = z
     interactionTimeoutMs: z.number().int().min(1_000).max(86_400_000).default(1_800_000),
     runtimes: z.array(profileSchema).min(1),
   })
-  .strict();
+  .strict()
+  .transform((config, ctx) => {
+    const ids = new Set(config.runtimes.map(profile => profile.id));
+    const variants: (RuntimeProfile & { bypassOf: string })[] = [];
+    const runtimes = config.runtimes.map(({ bypassRuntimeId, ...base }, index) => {
+      if (bypassRuntimeId !== undefined) {
+        if (ids.has(bypassRuntimeId)) {
+          ctx.addIssue({ code: "custom", path: ["runtimes", index, "bypassRuntimeId"], message: "Duplicate runtime ID" });
+        } else {
+          ids.add(bypassRuntimeId);
+          const variant = bypassProfile(base, bypassRuntimeId);
+          if (variant) variants.push({ ...variant, bypassOf: base.id });
+        }
+      }
+      return base;
+    });
+    return { ...config, runtimes: [...runtimes, ...variants] };
+  });
 
 export function createConfiguredRuntimes(
   config: z.output<typeof configSchema>,
@@ -231,6 +285,8 @@ export function createConfiguredRuntimes(
         };
         break;
     }
-    return createNativeRuntime(native, stateDirectory);
+    const runtime = createNativeRuntime(native, stateDirectory);
+    if ("bypassOf" in profile && typeof profile.bypassOf === "string") runtime.bypassOf = profile.bypassOf;
+    return runtime;
   });
 }
