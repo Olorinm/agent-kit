@@ -38,6 +38,28 @@ new human instruction to bypass this distinction.
 not convert either into text. A caller that must deliver input from a non-human
 source to such a runtime sends it as `input` and states its source in that text.
 
+Set `permissionRuntimeIds` on a base profile to offer native permission modes with separate session bindings.
+For example, `{"id":"worker","kernel":"codex","cwd":".","permissionRuntimeIds":{"ask":"worker-ask","auto":"worker-auto","bypass":"worker-full"}}`.
+Each available variant in `GET /v1/runtimes` reports `permissionVariant` with its `baseId` and `mode`.
+The base ID retains the operator's settings. The standalone `@olorinm/agent-host/permission-profiles`
+export can describe supported modes for a profile before provisioning it.
+
+| Kernel | Ask | Auto | Bypass |
+| --- | --- | --- | --- |
+| Codex | Workspace sandbox, on-request, user reviewer | Workspace sandbox, on-request, native auto reviewer | Native full-access sandbox and no approvals |
+| Claude | SDK default | SDK auto | SDK bypassPermissions |
+| Kimi Code | ACP default | ACP auto | ACP yolo |
+| Antigravity | ACP default | ACP auto | Native skip-permissions flag |
+| DeepSeek Harness | workspace-write with ask | — | danger-full-access with never |
+| Hermes | Configured base | — | Gateway session created with native YOLO |
+| Pi | Host tool-approval hook | — | Native tools with the Host hook off |
+| OpenCode, OpenClaw | Configured base | — | — |
+
+OpenCode 2.4.5 accepts `--auto` on `run`; its ACP command forwards requests to the client and rejects that flag.
+DSH's standard ACP composition reads `DSH_PERMISSION_MODE` and persists the preset in each new session.
+A custom Antigravity shell launcher only offers bypass when it explicitly invokes the native skip flag.
+Permissions of the hosting OS, provider, and product connectors continue to apply.
+
 Service owners can explicitly enable the complete native extension in a Codex
 profile. This administrative interface has the authority of that native server;
 do not expose its bearer token or arbitrary methods as a product's model tool.
