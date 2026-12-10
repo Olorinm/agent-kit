@@ -7,7 +7,7 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [Unreleased]
 
-- Host can provision an optional native bypass runtime for a configured kernel. Codex uses its native full-access sandbox and approval policy on start and resume.
+- Host provisions per-kernel ask, automatic review, and bypass runtimes. Clients can discover the supported modes for a profile and inspect each live variant. Codex applies the requested sandbox and reviewer on new and resumed sessions.
 
 - Router keeps existing allow and deny choice IDs and supports explicit session grants and forwarded approval outcomes. Explicit Host replacement starts new native contexts while preserving the worker identity used for message delivery.
 
