@@ -7,7 +7,7 @@ set -eu
 umask 022
 base=/opt/agent-environment
 host_dir=/home/user/.agent-host-service
-export PATH="/opt/agy-1.5.20/bin:/opt/dsh/node_modules/.bin:/opt/agent-host/node_modules/.bin:/opt/codex/node_modules/.bin:$PATH"
+export PATH="/opt/agy-1.5.30/bin:/opt/dsh/node_modules/.bin:/opt/agent-host/node_modules/.bin:/opt/codex/node_modules/.bin:$PATH"
 export HOME=/home/user
 
 if ! cmp -s "$base/agent-host.sha256" "$base/host-installed"; then
@@ -45,7 +45,7 @@ fi
 # /opt/local-browser/agent-browser; /usr/local/bin/agent-browser is Mau's and is
 # left alone. Installed in the background, some 285 MB to download, so Host does
 # not wait for it. An install cut short by a pause is completed at the next start.
-agent_browser_version=0.43.0
+agent_browser_version=0.45.0
 if [ ! -f "$base/local-browser-installed-$agent_browser_version" ]; then
   (
     exec >/var/log/local-browser-install.log 2>&1
@@ -85,19 +85,19 @@ uses_kernel() {
   node -e 'const profile = require(process.argv[1]); process.exit(profile.runtimes.some(r => r.kernel === process.argv[2]) ? 0 : 1)' "$host_dir/host.json" "$1"
 }
 
-codex_version=0.172.0
+codex_version=0.177.3
 if uses_kernel codex && [ "$(node -p 'require("/opt/codex/node_modules/@openai/codex/package.json").version' 2>/dev/null || true)" != "$codex_version" ]; then
   npm install --prefix /opt/codex "@openai/codex@$codex_version"
 fi
 
 # Google publishes the release paths and SHA-512 digests in its platform-specific CLI manifests.
-if uses_kernel agy && [ ! -x /opt/agy-1.5.20/bin/agy ]; then
+if uses_kernel agy && [ ! -x /opt/agy-1.5.30/bin/agy ]; then
   case "$(dpkg --print-architecture)" in
-    amd64) payload=linux-x64/cli_linux_x64.tar.gz; digest=18f3e9fde2aa605762b1b0950915fa6675ec19c2fbc207119ef20b1e8ff02ff6a85e5c7b90e3db44004127dc32bd0b5da717284624d339b7c559a143a30f2f4c ;;
-    arm64) payload=linux-arm/cli_linux_arm64.tar.gz; digest=03b1ead36217ab57eb10ab7ddeb2957133da12011b8b579786419a35c51a94757a66240af2cbd0e6de20a29020f9c8447d46baf8e812330f3f351e247f3755df ;;
+    amd64) payload=linux-x64/cli_linux_x64.tar.gz; digest=de52a594377781005cf96e28736e15f9e198abec6c473a366ada3c96072798d37a6327c8af4e6297e9bada5f3a1419c686588d85d09ac59a38335525d99dc868 ;;
+    arm64) payload=linux-arm/cli_linux_arm64.tar.gz; digest=9d8cd240217558b6bfd78d1128f61972266e2da8461f1c0a099e211042847863c50bc9873232f3927b123901585faa8513375b614cd4318817452b41562f0e83 ;;
     *) echo "Unsupported Antigravity architecture" >&2; exit 1 ;;
   esac
-  package_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/$payload"
+  package_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/$payload"
   staging=$(mktemp -d)
   trap 'rm -rf "$staging"' EXIT
   node --input-type=module - "$package_url" "$staging/agy.tgz" <<'DOWNLOAD'
@@ -109,10 +109,10 @@ await pipeline(response.body, createWriteStream(process.argv[3]));
 DOWNLOAD
   echo "$digest  $staging/agy.tgz" | sha512sum -c -
   tar -xzf "$staging/agy.tgz" -C "$staging" antigravity
-  install -d /opt/agy-1.5.20/bin
-  install -m 755 "$staging/antigravity" /opt/agy-1.5.20/bin/agy.new
-  /opt/agy-1.5.20/bin/agy.new --version
-  mv /opt/agy-1.5.20/bin/agy.new /opt/agy-1.5.20/bin/agy
+  install -d /opt/agy-1.5.30/bin
+  install -m 755 "$staging/antigravity" /opt/agy-1.5.30/bin/agy.new
+  /opt/agy-1.5.30/bin/agy.new --version
+  mv /opt/agy-1.5.30/bin/agy.new /opt/agy-1.5.30/bin/agy
   rm -rf "$staging"
   trap - EXIT
 fi

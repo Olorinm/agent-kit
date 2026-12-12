@@ -122,7 +122,7 @@ test('model accounts accept short lists of distinct account ids for services tha
 });
 
 test('only the two pinned Linux Antigravity release artifacts can be downloaded', () => {
- const root = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/';
+ const root = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/';
  for (const build of ['linux-x64/cli_linux_x64.tar.gz', 'linux-arm/cli_linux_arm64.tar.gz']) {
   const artifact = root + build;
   assert.equal(allowEgress(artifact, 'GET'), true);
