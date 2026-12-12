@@ -44,6 +44,13 @@ test("Host resumes and forks native Pi session files with the same IDs Pi lists"
   const system = JSON.stringify(seen.at(-1).messages.filter(m => m.role === "system"));
   assert.match(system, /Changed duty/); assert.match(system, /Current state/);
   assert.ok((await second.sessions.history("document")).items.length);
+  await second.sessions.rename("document", "My title");
+  assert.equal(PiSessions.open(file).getSessionName(), "My title");
+  assert.equal((await second.sessions.read("document")).id, id);
+  assert.equal((await second.sessions.read("document")).name, "My title");
+  const entryId = (await second.sessions.history("document")).items.at(-1).id;
+  const cut = await second.sessions.fork("document", "branch-at-entry", { entryId });
+  assert.ok(PiSessions.findById(cwd, cut.nativeSessionId, options.sessionRoot));
   const fork = await second.sessions.fork("document", "branch");
   assert.notEqual(fork.nativeSessionId, id);
   assert.equal(PiSessions.open(PiSessions.findById(cwd, fork.nativeSessionId, options.sessionRoot)).getSessionId(), fork.nativeSessionId);

@@ -31,6 +31,7 @@ export interface NativeSessionPort {
   fork?(nativeId: string, options: ForkOptions): Promise<string>;
   delete?(nativeId: string, options: ForkOptions): Promise<void>;
   read?(nativeId: string, options: SessionQuery): Promise<JsonValue>;
+  metadata?(nativeId: string, options: SessionQuery): Promise<SessionPage>;
   items?(nativeId: string, options: SessionQuery): Promise<SessionPage>;
   rename?(nativeId: string, name: string): Promise<void>;
   archive?(nativeId: string, archived: boolean): Promise<void>;
@@ -75,6 +76,12 @@ export class SessionManager {
     return this.readLock(sessionId, async () => {
       if (!this.native.read) throw new Error("native_session_read_unsupported");
       return this.native.read((await this.binding(sessionId)).threadId, options);
+    });
+  }
+  metadata(sessionId: string, options: SessionQuery = {}) {
+    return this.readLock(sessionId, async () => {
+      if (!this.native.metadata) throw new Error("native_session_metadata_unsupported");
+      return this.native.metadata((await this.binding(sessionId)).threadId, options);
     });
   }
   items(sessionId: string, options: SessionQuery = {}) {

@@ -3,6 +3,8 @@ import type { JsonObject, JsonValue } from "./types.js";
 export type SessionNotificationHandler = (threadId: string, method: string, params: JsonObject) => void;
 export interface ProductToolResult {
   success: boolean;
+  /** Optional native JSON result. Keep contentItems for runtimes without structured output. */
+  structuredContent?: JsonValue;
   contentItems: Array<
     | { type: "inputText"; text: string }
     | { type: "inputImage"; imageUrl: string }
@@ -52,6 +54,8 @@ export interface ProductTool {
   name: string;
   description: string;
   inputSchema: JsonValue;
+  /** Native output contract for structured results. MCP requires an object schema. */
+  outputSchema?: JsonObject;
   annotations?: import("@modelcontextprotocol/sdk/types.js").ToolAnnotations;
   deferLoading?: boolean;
   /** Optional native tool namespace; currently used by the Codex adapter. */

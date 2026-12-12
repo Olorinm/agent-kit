@@ -31,13 +31,21 @@ export function mcpImage(url: string) {
 /** Keep the public tool outcome consistent with what can be delivered to MCP. */
 export function mcpToolResult(result: ProductToolResult) {
   try {
+    const structured = result.success ? result.structuredContent : undefined;
+    if (structured !== undefined && (!structured || typeof structured !== "object" || Array.isArray(structured)))
+      throw new Error("mcp_structured_content_requires_object");
+    const content = result.contentItems.map((item) =>
+      item.type === "inputText"
+        ? { type: "text" as const, text: item.text }
+        : mcpImage(item.imageUrl),
+    );
     return {
       result,
-      content: result.contentItems.map((item) =>
-        item.type === "inputText"
-          ? { type: "text" as const, text: item.text }
-          : mcpImage(item.imageUrl),
-      ),
+      response: {
+        isError: !result.success,
+        content,
+        ...(structured !== undefined ? { structuredContent: structured } : {}),
+      },
     };
   } catch (error) {
     const text = error instanceof Error ? error.message : String(error);
@@ -46,7 +54,7 @@ export function mcpToolResult(result: ProductToolResult) {
         success: false,
         contentItems: [{ type: "inputText" as const, text }],
       },
-      content: [{ type: "text" as const, text }],
+      response: { isError: true, content: [{ type: "text" as const, text }] },
     };
   }
 }

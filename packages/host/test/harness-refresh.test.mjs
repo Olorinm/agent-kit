@@ -364,3 +364,43 @@ for (const [kernel, fastMode] of [
       [["runtimes", 0, "fastMode"]],
     );
   });
+
+for (const kernel of ["kimi", "hermes"]) {
+  test(kernel + " keeps retry notices out of the answer and preserves ACP usage semantics", async t => {
+    const cwd = await workspace(t);
+    const agent = createAgent({ kernel, options: {
+      cwd, command: process.execPath, args: [resolve("test/fixtures/acp-server.mjs")],
+      env: kernel === "hermes" ? { ACP_TEST_HERMES: "1" } : {},
+    } });
+    t.after(() => agent.close());
+    const events = await Array.fromAsync(agent.run({ sessionId: "test", cwd, instructions: "", input: "retry-probe" }));
+    assert.equal(events.at(-1).outcome.status, "completed");
+    assert.equal(events.find(e => e.type === "model.response").text, "Success");
+    assert.ok(events.some(e => e.notification?.params?.update?.sessionUpdate === "notice"));
+    const usage = events.find(e => e.type === "usage");
+    assert.equal(usage.scope, kernel === "hermes" ? "session" : "turn");
+    assert.equal(usage.cachedInputTokens, 4);
+    assert.equal(usage.reasoningTokens, 0);
+  });
+}
+
+test("Antigravity advertises audio and fork only on the new handshake", async t => {
+  for (const enabled of [true, false]) {
+    const cwd = await workspace(t);
+    const runtime = createNativeRuntime({ kernel: "agy", id: "agy", cwd,
+      options: { command: process.execPath, args: [resolve("test/fixtures/agy-acp-server.mjs")],
+        env: enabled ? { AGY_FORK: "1" } : {} },
+    }, cwd);
+    t.after(() => runtime.close());
+    const { capabilities } = await runtime.discover();
+    for (const key of ["sessions.fork", "input.audio"])
+      assert.equal(capabilities.features[key].status, enabled ? "supported" : "unsupported");
+    const events = await Array.fromAsync(runtime.run({
+      sessionId: "test", runId: "first", input: "hello", instructions: "", tools: [],
+      signal: AbortSignal.timeout(10000), mode: "turn",
+    }));
+    assert.equal(events.at(-1).outcome.status, "completed");
+    if (enabled) assert.match((await runtime.sessions.fork("test", "copy")).nativeSessionId, /^fork-/);
+    else await assert.rejects(runtime.sessions.fork("test", "copy"), /native_session_fork_unsupported/);
+  }
+});

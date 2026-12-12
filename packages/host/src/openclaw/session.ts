@@ -137,6 +137,9 @@ export class OpenClawAgent {
     this.bindings = options.bindings ?? new MemoryBindingStore();
     if (options.onSessionNotification) this.removeSessionListener = this.client.addEventListener(frame => {
       const params = object(frame.payload);
+      // Questions belong only to the matching live interaction. Never journal
+      // operator answers or secret-store prompts as background session events.
+      if (frame.event.startsWith("question.")) return;
       if (typeof params.sessionKey === "string") options.onSessionNotification!(params.sessionKey, frame.event, params);
     });
   }
@@ -344,75 +347,20 @@ export class OpenClawAgent {
       let agentText = "",
         chatText = "",
         finalChatText: string | undefined;
-      const approvals = new Map<string, AbortController>();
+      // The same native ID can occur in both namespaces. A resolved or repeated
+      // event must never prompt the product a second time.
+      const interactions = new Map<string, AbortController>();
       cleanup.push(() => {
-        for (const c of approvals.values()) c.abort();
-        approvals.clear();
+        for (const c of interactions.values()) c.abort();
+        interactions.clear();
       });
       const project = (frame: GatewayEventFrame) => {
         const payload = object(frame.payload);
-        if (frame.event === "exec.approval.resolved") {
-          approvals
-            .get(String(payload.id))
-            ?.abort(new Error("native_request_withdrawn"));
-          return;
-        }
-        if (frame.event === "exec.approval.requested") {
-          const native = object(payload.request);
-          if (
-            native.sessionKey !== sessionKey ||
-            (native.runId && !accepted.has(String(native.runId))) ||
-            typeof payload.id !== "string" ||
-            approvals.has(payload.id)
-          )
-            return;
-          const id = payload.id;
-          const control = new AbortController();
-          approvals.set(id, control);
-          const expiry =
-            typeof payload.expiresAtMs === "number"
-              ? Math.max(1, payload.expiresAtMs - Date.now())
-              : 120_000;
-          const signal = AbortSignal.any([
-            context.signal,
-            control.signal,
-            AbortSignal.timeout(expiry),
-          ]);
-          void abortable(
-            routeInteraction(
-              request,
-              { method: frame.event, params: payload },
-              { ...context, signal },
-            ),
-            signal,
-          )
-            .then((answer) => {
-              if (signal.aborted) return;
-              const decision = object(answer).decision;
-              if (
-                !["allow-once", "allow-always", "deny"].includes(
-                  String(decision),
-                )
-              )
-                return this.client.request(
-                  "exec.approval.resolve",
-                  { id, decision: "deny" },
-                  { timeoutMs: 10_000 },
-                );
-              return this.client.request(
-                "exec.approval.resolve",
-                { id, decision },
-                { timeoutMs: 10_000 },
-              );
-            })
-            .catch((error) => {
-              // Nobody answered: the approval expires in OpenClaw by itself.
-              if (error instanceof InteractionUnanswered) return;
-              if (!signal.aborted) controller.abort(error);
-            })
-            .finally(() => {
-              control.abort();
-            });
+        if (frame.event.startsWith("question.") || frame.event === "exec.approval.requested" ||
+            frame.event === "exec.approval.resolved") {
+          handleGatewayInteraction({
+            client: this.client, request, context, controller, accepted, interactions,
+          }, frame.event, payload);
           return;
         }
         if (typeof payload.runId !== "string" || !accepted.has(payload.runId))
@@ -713,6 +661,67 @@ export async function compactOpenClaw(
         error: String(result.reason ?? "openclaw_compaction_not_confirmed"),
       };
 }
+/** Keep Gateway prompts and replies off the native notification and background feeds. */
+function handleGatewayInteraction(
+  { client, request, context, controller, accepted, interactions }: {
+    client: OpenClawGatewayClient;
+    request: OpenClawRunRequest;
+    context: InteractionContext;
+    controller: AbortController;
+    accepted: ReadonlySet<string>;
+    interactions: Map<string, AbortController>;
+  },
+  event: string,
+  payload: JsonObject,
+) {
+  const question = event.startsWith("question.");
+  if (question && event !== "question.requested" && event !== "question.resolved") return;
+  const id = payload.id;
+  if (typeof id !== "string" || !id || (question && !client.questionInput)) return;
+  const kind = question ? "question" : "exec.approval";
+  const key = kind + ":" + id;
+  if (event.endsWith(".resolved")) {
+    interactions.get(key)?.abort(new Error("native_request_withdrawn"));
+    return;
+  }
+  const native = question ? payload : object(payload.request);
+  if (native.sessionKey !== context.threadId || interactions.has(key)) return;
+  if (question) {
+    if (native.status !== "pending" || typeof native.runId !== "string" || !accepted.has(native.runId)
+        || (native.requesterSessionKey !== undefined && native.requesterSessionKey !== context.threadId)) return;
+  } else if (native.runId && !accepted.has(String(native.runId))) return;
+  const expiry = typeof payload.expiresAtMs === "number" ? payload.expiresAtMs - Date.now() : 120_000;
+  if (expiry <= 0 || context.signal.aborted) return;
+  const control = new AbortController();
+  interactions.set(key, control);
+  const signal = AbortSignal.any([context.signal, control.signal, AbortSignal.timeout(Math.min(expiry, 2_147_483_647))]);
+  const ask = async () => {
+    // These require a dedicated secret store or file picker. Never route
+    // their values through a product's durable question/answer log.
+    if (question && (!Array.isArray(payload.questions) || !payload.questions.length ||
+        payload.questions.some(item => {
+          const q = object(item);
+          return typeof q.questionId !== "string" || q.isSecret || q.secretStore || q.secretStoreExisting || q.resource;
+        }))) return { cancel: true };
+    return routeInteraction(request, { method: event, params: payload }, { ...context, signal });
+  };
+  void abortable(ask(), signal)
+    .then(answer => {
+      if (signal.aborted) return;
+      const reply = object(answer);
+      const decision = reply.decision;
+      const params = question
+        ? reply.cancel === true || !reply.answers ? { id, cancel: true } : { id, answers: reply.answers }
+        : { id, decision: ["allow-once", "allow-always", "deny"].includes(String(decision)) ? decision : "deny" };
+      return client.request(kind + ".resolve", params, { timeoutMs: 10_000, signal });
+    })
+    .catch(error => {
+      if (error instanceof InteractionUnanswered) return;
+      if (!signal.aborted) controller.abort(error);
+    })
+    .finally(() => control.abort());
+}
+
 function object(value: unknown): JsonObject {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as JsonObject)

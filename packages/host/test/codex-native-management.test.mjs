@@ -59,15 +59,25 @@ test("native history reads do not block a live turn; structured input and pagina
   for (let n = 0; n < 100 && !(await client.nativeSessions("codex").bindings()).bindings.length; n++) await new Promise(r => setTimeout(r, 5));
   const history = await client.nativeSessions("codex").history("live", { limit: 2, cursor: "opaque", itemsView: "notLoaded" });
   assert.equal(history.items[0].id, "native-turn");
+  const sessions = client.nativeSessions("codex");
+  const first = await sessions.metadata("live", { turnId: "native-turn", limit: 1 });
+  assert.deepEqual(first.items, []);
+  assert.deepEqual(first.native.unavailableTurnIds, ["pending"]);
+  assert.equal(first.cursor, "metadata-next");
+  const next = await sessions.metadata("live", { turnId: "native-turn", cursor: first.cursor });
+  assert.equal(next.items[0].turnId, "native-turn");
+  assert.equal(next.cursor, undefined);
   await client.cancel(slow.runId);
   await slow.wait();
   const typed = { type: "skill", name: "test", path: "/test/SKILL.md" };
   await (await client.start({ runtimeId: "codex", sessionId: "typed", input: "task", inputItems: [typed], context: "external fact" })).wait();
+  await (await client.start({ runtimeId: "codex", sessionId: "typed", input: "no context" })).wait();
   const wire = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
   const page = wire.find(m => m.method === "thread/turns/list");
   assert.equal(page.params.limit, 2); assert.equal(page.params.cursor, "opaque");
   assert.equal(page.params.itemsView, "notLoaded");
-  const turn = wire.filter(m => m.method === "turn/start").at(-1);
+  const [turn, followup] = wire.filter(m => m.method === "turn/start").slice(-2);
+  assert.deepEqual(followup.params.additionalContext, {});
   assert.deepEqual(turn.params.input.at(-1), typed);
   assert.deepEqual(turn.params.additionalContext.agent_host, { kind: "untrusted", value: "external fact" });
   assert.equal(turn.params.input.some(i => i.text === "external fact"), false);
@@ -249,4 +259,31 @@ test("an unacknowledged turn cannot block an unrelated session's native tool", {
     assert.equal((await b).at(-1).outcome.status, "completed");
     releaseA(); assert.equal((await a).at(-1).outcome.status, "completed");
   } finally { clearTimeout(timer); releaseA?.(); }
+});
+
+test("Codex negotiates JSON and errors per call while older calls use content items", async t => {
+  const { client, log } = await setup(t);
+  const outputSchema = { type: "object", properties: { saved: { type: "boolean" } }, required: ["saved"] };
+  const contentItems = [{ type: "inputText", text: "receipt" }];
+  let count = 0;
+  const session = client.session({ runtimeId: "codex", sessionId: "structured",
+    tools: [{ name: "edit_document", description: "test", inputSchema: { type: "object" }, outputSchema,
+      execute: async () => ++count === 2
+        ? { success: false, contentItems: [{ type: "inputText", text: "declined" }] }
+        : { success: true, structuredContent: { saved: true }, contentItems },
+    }],
+  });
+  for (const [input, expected] of [
+    ["structured-tool", { success: true, structuredContent: { saved: true } }],
+    ["structured-tool", { success: false, errorMessage: "declined" }],
+    ["duplicate-tool", { success: true, contentItems }],
+  ]) {
+    const result = await (await session.run(input)).wait({ pollMs: 20 });
+    assert.equal(result.status, "completed");
+    const replies = JSON.parse(result.answer);
+    assert.deepEqual(replies, input === "duplicate-tool" ? [expected, expected] : [expected]);
+  }
+  assert.equal(count, 3);
+  const wire = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.deepEqual(wire.find(m => m.method === "thread/start").params.dynamicTools[0].outputSchema, outputSchema);
 });

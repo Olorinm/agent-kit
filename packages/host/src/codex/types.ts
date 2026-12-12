@@ -23,10 +23,13 @@ export type CodexDynamicToolSpec = {
   name: string;
   description: string;
   inputSchema: JsonValue;
+  outputSchema?: JsonValue;
   deferLoading?: boolean;
 };
 
 export type CodexDynamicToolCallParams = {
+  namespace?: string | null;
+  supportedResultFormat?: "structuredContent";
   threadId: string;
   turnId: string;
   callId: string;
@@ -41,6 +44,11 @@ export type CodexDynamicToolCallResponse = {
   >;
   success: boolean;
 };
+
+export type CodexDynamicToolCallResult =
+  | CodexDynamicToolCallResponse
+  | { success: boolean; structuredContent: JsonValue }
+  | { success: false; errorMessage: string };
 
 export type CodexThreadBinding = {
   threadId: string;

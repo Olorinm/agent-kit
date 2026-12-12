@@ -137,6 +137,19 @@ test("scope changes and failed resume are explicit failures, never recreate", as
     false,
   );
 });
+test("Codex accepts raw Code Mode replies and publishes portable tool results", async t => {
+  const agent = await agentTest(t);
+  for (const reply of [{ success: false, errorMessage: "denied" }, { success: true, structuredContent: null }]) {
+    const events = await Array.fromAsync(agent.run({
+      ...base, input: "structured-tool", onRequest: async () => reply,
+    }));
+    assert.equal(terminal(events).status, "completed");
+    assert.deepEqual(JSON.parse(events.find(e => e.type === "model.response").text), [reply]);
+    const result = events.find(e => e.type === "tool.finished").result;
+    assert.equal(result.contentItems[0].text, reply.errorMessage ?? "null");
+  }
+});
+
 test("duplicate native tool calls share one execution", async (t) => {
   const agent = await agentTest(t);
   let executions = 0;

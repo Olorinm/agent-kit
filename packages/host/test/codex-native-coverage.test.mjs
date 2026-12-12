@@ -12,6 +12,20 @@ import { AgentHostClient } from "@olorinm/agent-host/client";
 const inventory = JSON.parse(await readFile(new URL("../../docs/codex-native-protocol-manifest.json", import.meta.resolve("@olorinm/agent-host/codex")), "utf8"));
 const protocol = inventory.versions.find((version) => version.label === "main");
 
+// Retain historical methods and also exercise the exact pinned binary in the archive test.
+const schema = process.env.AGENT_HOST_CODEX_SCHEMA;
+if (schema) {
+  for (const [key, file] of [["clientRequests", "ClientRequest"], ["serverRequests", "ServerRequest"],
+    ["serverNotifications", "ServerNotification"], ["clientNotifications", "ClientNotification"]]) {
+    const source = await readFile(join(schema, file + ".ts"), "utf8");
+    const names = [...source.matchAll(/"method"\s*:\s*"([^"]+)"/g)].map(match => match[1]);
+    assert.ok(names.length, "no methods extracted from " + file);
+    if (key === "clientNotifications") assert.deepEqual(names, ["initialized"]);
+    const known = new Set(protocol[key].map(row => row.method));
+    for (const method of names) if (!known.has(method)) protocol[key].push({ method });
+  }
+}
+
 // This test proves wire coverage, not the semantics/account eligibility of each method.
 class RecordingTransport {
   sent = [];

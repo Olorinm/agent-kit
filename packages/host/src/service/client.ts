@@ -117,6 +117,8 @@ export class AgentHostClient {
       backgroundEvents: (sessionId: string, after = 0, limit = 200) => request("background-events", { sessionId, cursor: String(after), limit }),
       adopt: (sessionId: string, nativeSessionId: string, options: { instructions?: string; tools?: NonNullable<StartRunInput["tools"]> } = {}) => request("adopt", { sessionId, nativeSessionId, ...options }),
       read: (sessionId: string) => request("read", { sessionId }),
+      metadata: (sessionId: string, options: Pick<import("../sessions.js").SessionQuery, "turnId" | "cursor" | "limit"> = {}) =>
+        request("metadata", { sessionId, ...options }) as unknown as Promise<import("../sessions.js").SessionPage>,
       items: (sessionId: string, options: Omit<import("../sessions.js").SessionQuery, "signal" | "cwd"> = {}) => request("items", { sessionId, ...options }),
       rename: (sessionId: string, name: string) => request("rename", { sessionId, name }),
       archive: (sessionId: string) => request("archive", { sessionId }),

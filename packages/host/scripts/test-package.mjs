@@ -406,5 +406,15 @@ await testCodexNativeCoveragePackage(consumer);
 async function testCodexNativeCoveragePackage(consumerDirectory) {
   const coverageTest = join(consumerDirectory, "codex-native-coverage.test.mjs");
   await cp(join(root, "test/codex-native-coverage.test.mjs"), coverageTest);
-  execFileSync(process.execPath, ["--test", coverageTest], { cwd: consumerDirectory, stdio: "inherit" });
+  // Use the pinned CLI as the protocol source, without reading the developer's login.
+  const schema = join(consumerDirectory, "codex-schema");
+  const home = join(consumerDirectory, "schema-home");
+  await mkdir(home);
+  execFileSync(process.execPath, [join(root, "node_modules/@openai/codex/bin/codex.js"),
+    "app-server", "generate-ts", "--experimental", "--out", schema], {
+    cwd: consumerDirectory, env: { ...process.env, CODEX_HOME: home }, stdio: "inherit",
+  });
+  execFileSync(process.execPath, ["--test", coverageTest], {
+    cwd: consumerDirectory, env: { ...process.env, AGENT_HOST_CODEX_SCHEMA: schema }, stdio: "inherit",
+  });
 }

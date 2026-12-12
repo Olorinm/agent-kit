@@ -3,6 +3,7 @@ import { appendFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 const sessions = new Map();
+let notices = false;
 const requests = new Map();
 const pending = new Map();
 let seq = 0;
@@ -39,8 +40,10 @@ async function handle({ id, method, params }) {
       process.env.ACP_TEST_LOG,
       `${JSON.stringify({ method, params })}\n`,
     );
-  if (method === "initialize")
+  if (method === "initialize") {
+    notices = !!params.clientCapabilities?.session?.notices;
     return reply(id, {
+      ...(process.env.ACP_TEST_HERMES ? { agentInfo: { name: "hermes-agent", version: "1.0.2" } } : {}),
       protocolVersion: 1,
       agentCapabilities: {
         loadSession: process.env.ACP_TEST_NO_RESUME !== "1",
@@ -52,6 +55,7 @@ async function handle({ id, method, params }) {
         sessionCapabilities: { list: {}, fork: {}, delete: {} },
       },
     });
+  }
   if (method === "session/new" || method === "session/load") {
     if (method === "session/load" && process.env.ACP_TEST_FAIL_RESUME)
       throw new Error("native_transcript_missing");
@@ -99,6 +103,13 @@ async function handle({ id, method, params }) {
   }
   if (method === "session/prompt") {
     const text = params.prompt.map((item) => item.text ?? "").join("\n");
+    if (text.includes("retry-probe")) {
+      if (notices) send({ method: "session/update", params: { sessionId: params.sessionId,
+        update: { sessionUpdate: "notice", severity: "warning", title: "Retrying", description: "Attempt 2" } } });
+      else update(params.sessionId, "Retrying");
+      update(params.sessionId, "Success");
+      return reply(id, { stopReason: "end_turn", usage: { cachedReadTokens: 4, thoughtTokens: 0 } });
+    }
     if (text.includes("wait")) {
       pending.set(params.sessionId, {
         id,

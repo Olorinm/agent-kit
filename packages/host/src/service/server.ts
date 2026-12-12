@@ -590,7 +590,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
       const input = z
         .object({
           runtimeId: idSchema,
-          action: z.enum(["list", "bindings", "read", "history", "items", "fork", "delete", "rename", "archive", "unarchive", "adopt", "commands", "background-events"]),
+          action: z.enum(["list", "bindings", "read", "history", "metadata", "items", "fork", "delete", "rename", "archive", "unarchive", "adopt", "commands", "background-events"]),
           sessionId: idSchema.optional(),
           targetSessionId: idSchema.optional(),
           nativeSessionId: z.string().min(1).max(1000).optional(),
@@ -651,11 +651,11 @@ export async function startAgentHostServer(options: HostServerOptions) {
         if (!runtime.commands) throw new HostError(409, "native_commands_unavailable");
         return answer(200, { commands: await runtime.commands(input.sessionId) });
       }
-      if (manager.supportsConcurrentReads) {
-        if (input.action === "read") return answer(200, await manager.read(input.sessionId, query));
-        if (input.action === "history") return answer(200, await manager.history(input.sessionId, query));
-        if (input.action === "items") return answer(200, await manager.items(input.sessionId, query));
-      }
+      const { action, sessionId } = input;
+      const snapshot = action === "read" || action === "history" || action === "metadata" || action === "items"
+        ? () => manager[action](sessionId, query)
+        : undefined;
+      if (snapshot && manager.supportsConcurrentReads) return answer(200, await snapshot());
       const ids = [
         input.sessionId,
         ...(input.targetSessionId ? [input.targetSessionId] : []),
@@ -676,8 +676,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
         throw new HostError(409, "fork_target_required_or_exists");
       ids.forEach((id) => managing.add(id));
       try {
-        if (input.action === "read") return answer(200, await manager.read(input.sessionId, query));
-        if (input.action === "items") return answer(200, await manager.items(input.sessionId, query));
+        if (snapshot) return answer(200, await snapshot());
         if (input.action === "rename") {
           if (!input.name) throw new HostError(400, "session_name_required");
           await manager.rename(input.sessionId, input.name); return answer(200, {});
@@ -685,10 +684,6 @@ export async function startAgentHostServer(options: HostServerOptions) {
         if (input.action === "archive" || input.action === "unarchive") {
           await manager.archive(input.sessionId, input.action === "archive"); return answer(200, {});
         }
-        if (input.action === "history")
-          return answer(200,
-            await manager.history(input.sessionId, query),
-          );
         if (input.action === "fork") {
           const fork = await manager.fork(
             input.sessionId,

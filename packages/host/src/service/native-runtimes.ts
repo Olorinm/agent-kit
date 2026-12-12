@@ -28,7 +28,6 @@ import { getKernelCapabilities, type Kernel } from "../capabilities.js";
 import { createAcpServiceRuntime } from "./acp-runtime.js";
 import {
   HermesGatewayAgent,
-  getHermesGatewayCapabilities,
   type HermesGatewayAgentOptions,
 } from "../hermes/gateway.js";
 
@@ -212,6 +211,7 @@ export function createNativeRuntime(
     | undefined;
   let nativeCompaction = false;
   let sessions: SessionManager;
+  const capabilities = getKernelCapabilities(config.kernel, "http");
   let discover: ServiceRuntime["discover"];
   let native: CodexNativeBridge | undefined;
   let adopt: ServiceRuntime["adopt"];
@@ -419,7 +419,7 @@ export function createNativeRuntime(
         effortSetting: "reasoningEffort",
         fastMode: config.fastMode,
         runOptions: config.runOptions,
-        capabilities: () => getHermesGatewayCapabilities("http"),
+        capabilities: () => getKernelCapabilities("hermes", "http"),
       }));
       commands = id => agent.sessionCommands(id);
       close = async () => {
@@ -433,6 +433,11 @@ export function createNativeRuntime(
     }
     case "openclaw": {
       const agent = new OpenClawAgent({ ...config.options, bindings, onSessionNotification: forwardSessionNotification });
+      capabilities.features["interactions.questions"] = agent.client.questionInput
+        ? { status: "conditional", reason: "native_negotiation_required",
+            details: "Requires Gateway question.requested and question.resolve for this run." }
+        : { status: "unsupported", reason: "configuration_required",
+            details: "This Gateway connection has questionInput disabled." };
       steer = (sessionId, input) => agent.steer(sessionId, input);
       run = (request) =>
         agent.run({
@@ -463,7 +468,12 @@ export function createNativeRuntime(
             ...(typeof row.thinkingDefault === "string" ? { defaultEffort: row.thinkingDefault } : {}),
           }];
         });
-        const capabilities = getKernelCapabilities("openclaw", "http");
+        const negotiated = structuredClone(capabilities);
+        if (agent.client.questionInput && agent.client.methods?.includes("question.resolve") &&
+            agent.client.events?.includes("question.requested"))
+          negotiated.features["interactions.questions"] = {
+            status: "supported", details: "Run-scoped text and choice questions only.",
+          };
         if (agent.client.methods)
           for (const [name, method] of [
             ["sessions.history", "chat.history"],
@@ -474,7 +484,7 @@ export function createNativeRuntime(
             ["interactions.approval", "exec.approval.resolve"],
           ] as const) {
             const enabled = agent.client.methods.includes(method);
-            capabilities.features[name] = enabled
+            negotiated.features[name] = enabled
               ? name === "interactions.approval"
                 ? capabilities.features[name]
                 : {
@@ -489,7 +499,7 @@ export function createNativeRuntime(
                 };
           }
         return {
-          capabilities,
+          capabilities: negotiated,
           native: {
             version: agent.client.serverVersion ?? null,
             models,
@@ -584,10 +594,7 @@ export function createNativeRuntime(
     allowedSettings: config.allowedSettings,
     validateSettings: (selected) => validateRuntimeSettings(selected),
     discover: discoverModels,
-    capabilities:
-      config.kernel === "hermes"
-        ? getHermesGatewayCapabilities("http")
-        : getKernelCapabilities(config.kernel, "http"),
+    capabilities,
     maxConcurrentRuns: 16,
     inputs: {
       attachments: true,

@@ -61,6 +61,10 @@ export async function startOpenClawFixture({
             ...(features ? { features } : {}),
           });
         }
+        if (frame.method === "question.resolve") {
+          approvals.get(p.id)?.(p.cancel ? "cancelled" : JSON.stringify(p.answers));
+          return respond(true, p.cancel ? { status: "cancelled" } : { status: "answered", answers: p.answers });
+        }
         if (frame.method === "exec.approval.resolve") {
           approvals.get(p.id)?.(p.decision);
           return respond(true, { ok: true });
@@ -168,6 +172,18 @@ export async function startOpenClawFixture({
           respond(true, { runId });
           if (p.message.includes("HANG")) return;
           let text = "native reply";
+          if (p.message.includes("QUESTION")) {
+            const id = "question-" + runId;
+            const answer = new Promise(resolve => approvals.set(id, resolve));
+            const payload = { id, sessionKey: p.sessionKey, runId, status: "pending", expiresAtMs: Date.now() + 5000,
+              questions: [{ questionId: "choices", question: "Select", header: "Select", multiSelect: true,
+                options: [{ label: "A", value: "a" }, { label: "B", value: "b" }],
+                isSecret: p.message.includes("SECRET") }] };
+            for (const overrides of [{ sessionKey: "foreign" }, { runId: "foreign" }, { runId: undefined },
+              { requesterSessionKey: null }, {}, {}])
+              send({ type: "event", event: "question.requested", payload: { ...payload, ...overrides } });
+            text = await answer;
+          }
           if (p.message.includes("APPROVAL")) {
             const id = `approval-${runId}`;
             const decision = new Promise((resolve) =>

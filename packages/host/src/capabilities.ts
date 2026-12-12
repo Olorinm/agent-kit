@@ -21,6 +21,7 @@ export const capabilityNames = [
   "input.attachments",
   "tools.product",
   "tools.images",
+  "tools.structuredContent",
   "interactions.approval",
   "interactions.questions",
   "interactions.elicitation",
@@ -36,6 +37,7 @@ export const capabilityNames = [
   "events.native",
   "sessions.read",
   "sessions.items",
+  "sessions.metadata",
   "sessions.rename",
   "sessions.archive",
   "sessions.adopt",
@@ -137,9 +139,17 @@ export function getKernelCapabilities(
       ? "Service-owner profiles configure native options; HTTP callers cannot supply executables or credentials."
       : "The native adapter retains its typed options and extension entry points.",
   );
+  if (kernel === "codex")
+    f["tools.structuredContent"] = conditional("native_negotiation_required",
+      "Codex Code Mode requests structuredContent per call. Other calls receive contentItems.");
+  if (kernel === "claude" || acpKernels.includes(kernel))
+    f["tools.structuredContent"] = conditional("native_negotiation_required",
+      "Host delivers outputSchema and object structuredContent over MCP. Consumption depends on the native client.");
   if (kernel === "codex") {
     for (const name of ["sessions.read", "sessions.items", "sessions.rename", "sessions.archive", "sessions.adopt", "input.nativeItems"] as const)
       f[name] = supported("Native Codex adapter and HTTP interface; actual method availability follows the installed app-server version.");
+    f["sessions.metadata"] = conditional("native_negotiation_required",
+      "thread/metadata/list requires a compatible Codex app-server. Turn metadata can be pending or unavailable.");
     f["extensions.nativeRpc"] = mode === "embedded" ? supported("Complete request/notification/server-request transport through connect().")
       : conditional("configuration_required", "Service-owner nativeAccess policy enables the full-duplex native extension.");
     f["skills.native"] = conditional("configuration_required", "Native discovery, config and skill input; files and enablement follow the selected runtime. HTTP management requires nativeAccess.");
@@ -158,6 +168,10 @@ export function getKernelCapabilities(
     ] as const)
       f[name] = supported();
   } else if (kernel === "claude") {
+    f["sessions.read"] = supported("Native SDK session information.");
+    f["sessions.rename"] = supported("Native SDK session title.");
+    f["sessions.archive"] = conditional("configuration_required",
+      "Requires local Claude transcripts. The SDK does not archive custom session stores.");
     for (const name of [
       "interactions.approval",
       "interactions.questions",
@@ -174,6 +188,8 @@ export function getKernelCapabilities(
       "Native streaming input with priority now; accepted input may be queued by Claude.",
     );
   } else if (kernel === "pi") {
+    f["sessions.read"] = supported("Native session header and current name.");
+    f["sessions.rename"] = supported("Pi session_info entry in the native transcript.");
     f["input.images"] = supported(
       "PiRunRequest.images forwards native image content.",
     );
@@ -254,12 +270,8 @@ export function getKernelCapabilities(
       "configuration_required",
       "Gateway exec approval events require operator.approvals scope and session correlation.",
     );
-    f["interactions.questions"] = {
-      status: "unsupported",
-      reason: "native_not_supported",
-      details:
-        "Host declares no-question-input. The Gateway asks in ordinary chat text.",
-    };
+    f["interactions.questions"] = conditional("configuration_required",
+      "Enable questionInput for correlated, non-secret Gateway question.requested events and question.resolve.");
   }
   if (acpKernels.includes(kernel))
     for (const name of [
@@ -399,7 +411,7 @@ export function getHermesGatewayCapabilities(
   f["extensions.nativeOptions"] = {
     status: "supported",
     details:
-      "Native ACP model selection, permissions, image input and raw events. Hermes rejects ACP config/mode mutation; fastMode, provider and reasoningEffort require the TUI RPC integration or Gateway-owned profile configuration.",
+      "Hermes ACP selects models and negotiates edit policy, reasoning effort and service tier from the session menu. Provider configuration belongs to the Gateway.",
   };
   return result;
 }

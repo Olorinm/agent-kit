@@ -2,8 +2,10 @@
 
 ## Codex native management and extensions
 
-The Codex 0.165.0 integration (current pin 0.172.0) adds native metadata, paginated turns/items,
-rename, archive/unarchive and explicit adoption through `/v1/native-sessions`.
+Codex supports paginated turns, items, metadata, rename, archive, restore and
+explicit adoption through `/v1/native-sessions`. Use `action: "metadata"` with a bound
+`sessionId`, optional `turnId`, `cursor` and `limit`. The response retains the native
+`unavailableTurnIds` list. Older app-servers can reject this method.
 Read operations can inspect a running thread without resuming it. A fork accepts
 either `entryId` (inclusive last native turn) or `beforeEntryId` (exclusive).
 An active source can fork. Without an explicit boundary, Codex forks before its
@@ -21,7 +23,7 @@ response's `capabilities.runIdempotency` before using this with an older server.
 `inputItems` carries native Codex input objects without reducing skills, mentions
 or future input variants to text. Other runtimes reject that extension. Mutable
 `context` uses Codex `additionalContext` with `kind: "untrusted"`; it is not a new
-user authorization or a developer instruction.
+user authorization or a developer instruction. Host clears its previous context on a turn without context.
 
 Trusted task dispatch can use `toolOutput` with `input: ""` to preserve a native
 standalone tool delivery. It cannot be combined with user input items or media;
@@ -162,8 +164,8 @@ HTTP callers select a configured `runtimeId`. They cannot supply executables, en
 | `agy`              | Optional `command` (default `agy`), `args` (default `["acp"]`), `env`, `model`, `effort`, `config`; `config.mode` selects the native permission mode. Native Antigravity sign-in. See [kernel support](kernel-support.md#upgrade-boundaries). |
 | `dsh` | Optional `command` (default `dsh`), `args` (default `["acp"]`), `env`, `model`, `effort`, `config`. The official DeepSeek model provider reads `DEEPSEEK_API_KEY`. |
 | `pi`               | Optional `model` in `provider/model` form, `thinkingLevel`, `toolApproval`, and `skillsDirectory`. The Pi SDK reads its native settings, credentials, and session files.                                             |
-| `hermes`           | Required Gateway `command`, with `args`, optional `env`, `model`, `provider`, `effort`. Hermes runs in its own home (`HERMES_HOME`, else `~/.hermes`), with the configuration, sign-ins, memory and skills already there. The service adds one MCP entry named `agent-host` to that home for the product's tools; set `env.HERMES_HOME` to keep a separate home for the service. |
-| `openclaw`         | Required `gatewayUrl`, optional `gatewayTokenEnv` naming a server environment variable, optional `model`. Product tools require the existing [Gateway plugin](api.md#openclaw-product-tools).            |
+| `hermes`           | Required Gateway `command`, with `args`, optional `env`, `model`, `effort`, `fastMode` and `config`. Hermes runs in its own home (`HERMES_HOME`, else `~/.hermes`), with the configuration, sign-ins, memory and skills already there. The service adds one MCP entry named `agent-host` to that home for the product's tools; set `env.HERMES_HOME` to keep a separate home for the service. |
+| `openclaw`         | Required `gatewayUrl`, optional `gatewayTokenEnv` naming a server environment variable, optional `model` and `questionInput` (default false). Product tools require the existing [Gateway plugin](api.md#openclaw-product-tools).            |
 
 A Pi profile can enable the official native Bash tool, for example
 `{"id":"pi-worker","kernel":"pi","cwd":"/home/user/workspace","shell":true,"skillsDirectory":"/home/user/.agents/skills"}`.
@@ -270,6 +272,10 @@ Native question and permission replies use the formats documented in [the adapte
 
 For ACP runtimes and OpenClaw, `POST /v1/native-sessions` with `action: "background-events"`, `runtimeId` and `sessionId` reads the bound session’s notifications between turns and its ACP menu changes. Pass the previous page’s numeric cursor as a string. Notifications survive Host restart. Only a uniquely bound native session is attributed. The runtime-wide native event feed also exposes these notifications to the Host owner. Oversize payloads carry `contentTruncated`.
 
+The optional `outputSchema` on a product tool and `structuredContent` on a successful result follow the [tool contract](api.md#tools-and-interactions). Keep `contentItems` for clients that need content blocks.
+
+OpenClaw profiles can enable `questionInput` for run-scoped text and choice questions. The Gateway must support `question.requested` and `question.resolve`. Secret and resource prompts are cancelled. Question events stay out of the background feed. Ordinary interaction responses still follow the service's retention policy.
+
 Session runtime, stable instructions, tool definitions and server configuration are bound on the first task. A mismatch returns `409 session_configuration_conflict`. The owner's `allowedSettings` list and `nativeAccess` policy are not part of that binding: changing them keeps existing sessions, and a selected value is checked on each task. Mutable product state goes in per-turn `context`. There is one active task per session. Hermes additionally permits one active task per profile. Native sessions and transcript storage stay with the selected adapter/Kernel.
 
 ## HTTP operations
@@ -283,7 +289,7 @@ Every operation requires `Authorization: Bearer <token>` and JSON bodies for POS
 | `POST /v1/runtimes/inspect`                     | Check `{ runtimeId }` without running an Agent.                                                                                |
 | `POST /v1/runs`                                 | Submit `{ sessionId, runtimeId, requestKey?, instructions?, input, inputItems?, toolOutput?, attachments?, context?, tools?, settings?, mode?, timeoutMs? }`; returns `202` with a run record. |
 | `POST /v1/runtimes/discover` | Explicit native handshake for `{runtimeId}`; static fallback is labelled. |
-| `POST /v1/native-sessions` | Native list/bindings/read/history/items/fork/delete/rename/archive/unarchive/adopt. See the native management contract above for boundaries and parameters. |
+| `POST /v1/native-sessions` | Native list/bindings/read/history/items/metadata/fork/delete/rename/archive/unarchive/adopt. See the native management contract above for boundaries and parameters. |
 | `GET /v1/runs/by-request?runtimeId=...&requestKey=...` | Find the original run for an idempotent submission. |
 | `GET /v1/sessions`                              | Session configurations.                                                                                                        |
 | `GET /v1/runs?sessionId=...`                    | Run records, newest first.                                                                                                     |
@@ -297,7 +303,7 @@ Every operation requires `Authorization: Bearer <token>` and JSON bodies for POS
 | `GET /v1/sessions/:id/files?list=true&path=...` | List one directory, when enabled.                                                                                              |
 | `POST /v1/sessions/:id/files`                   | Write `{ path, content, encoding?: "utf8" | "base64", expectedRevision? }`, when enabled.                                                                    |
 
-`session.compact()` submits `mode: "compact"` on the bound native session. Kimi accepts an optional instruction. OpenCode uses its own summarizer. Hermes and Antigravity do not supply a confirmed compression receipt.
+`session.compact()` submits `mode: "compact"` on the bound native session. Kimi accepts an optional instruction. OpenCode uses its own summarizer. Hermes, DeepSeek Harness and Antigravity do not supply a confirmed compression receipt.
 
 Workspace file access is opt-in via `workspaceFiles: true`. Paths stay under the selected profile's workspace; symlinks are rejected. `expectedRevision: null` requires a new file; a prior revision prevents overwriting a change already observed by this process. This is an optimistic check, not a transaction with unrelated filesystem writers or an OS sandbox for native tools. The client exposes `readFile`, `writeFile`, `readBinaryFile`, `writeBinaryFile`, and `listFiles`. Text files are limited to 1 MB; binary files to 30 MiB. Binary content is canonical base64 and revisions hash the decoded bytes.
 

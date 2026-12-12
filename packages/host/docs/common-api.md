@@ -62,7 +62,7 @@ For HTTP, pass the same `onInteraction` to `task.wait({onInteraction})`. No per-
 
 Every request includes `native`. `onRequest` remains available for direct native replies. If both handlers exist, recognized requests use `onInteraction`, and unknown requests use `onRequest`. Complex Codex rule amendments can use an explicit native answer. A missing or cancelled handler never becomes approval. A handler that throws `InteractionUnanswered` says that nobody answered in time: the kernel is told so in its own terms and its turn goes on ([how each kernel is told](host-link.md#approvals-that-wait-for-a-person)). Native permissions and product business authorization are separate decisions.
 
-Pi's callback is the native `beforeTool` policy hook; HTTP owners enable it with `toolApproval: true`. This is not a claim that Pi implements a built-in permission dialog. OpenClaw native command approvals are correlated to the active session/run and require Gateway approval scope. Its pinned Gateway has no structured native question RPC; a product tool can still ask its own questions.
+Pi's callback is the native `beforeTool` policy hook; HTTP owners enable it with `toolApproval: true`. This is not a claim that Pi implements a built-in permission dialog. OpenClaw native command approvals are correlated to the active session/run and require Gateway approval scope. Enable `questionInput: true` on the Gateway connection to handle ordinary text and choice questions. Send the option’s `value` when present. Host cancels secret and resource inputs before they reach a product callback.
 
 Common progress adds `reasoning.delta`, `usage` and `native.tool` alongside lifecycle, text and product-tool events. Original `native.notification` payloads are also emitted. `usage.scope` distinguishes response, turn, session and unspecified native accounting; do not sum cumulative session counts. Missing fields stay missing. Reasoning events contain only information the native Kernel emits; no hidden reasoning is reconstructed. Product tool events and native tool events remain distinguishable.
 
@@ -83,7 +83,8 @@ HTTP equivalents are under `client.nativeSessions(runtimeId)`. `fork(source,targ
 - OpenClaw fork requires a native user-message `entryId`, obtainable from transcript metadata (`__openclaw.id` in the tested Gateway). Other adapters default to a full current fork. Codex/Claude/Pi also accept their supported native cut-point IDs.
 - ACP list/fork/delete depend on the actual handshake. OpenCode 2 and Kimi use negotiated ACP operations; history uses a separate native `session/load` reader. Replay never enters the current model turn.
 - Hermes reads session history through the canonical ACP gateway when the gateway advertises loading or resumption.
-- Claude uses SDK session helpers, with the same native configuration directory or configured session store. A store without native deletion support fails explicitly.
+- Codex, Claude and Pi implement `read(id)` and `rename(id, name)`. Codex also offers `metadata(id, { turnId, limit, cursor })` for paginated turn metadata. Check `page.native.unavailableTurnIds` and follow the cursor even when the page has no items.
+- Codex and Claude support `archive(id)` and `archive(id, false)` in the embedded API. The HTTP client exposes `archive(id)` and `unarchive(id)`. Claude archives local transcripts only. Other SDK helpers use the configured home or session store. Stores without native deletion support fail explicitly.
 - Pi’s coding-agent SDK has no public native session deletion method. A failed/unsupported delete leaves the Host binding intact.
 
 Operations that mutate a conversation are serialized with active turns in the same adapter/service. The application remains responsible for one owner of native storage across independent processes. Native deletion happens before binding removal. HTTP keeps a tombstone so reuse of a deleted Host ID cannot silently create a new conversation. A fork uses native storage, never a Host replay of old dialogue.
@@ -108,7 +109,7 @@ const task = await client.session({
 }).run('Review this change');
 ```
 
-The runtime description returns `allowedSettings`. Unknown keys, unexposed values, commands, environments and permission-policy overrides are rejected before creating a task or saving attachments. These choices are native options, not invented equivalent behavior across models. Native setting validation remains authoritative. Hermes canonical ACP exposes model selection only.
+The runtime description returns `allowedSettings`. Unknown keys, unexposed values, commands, environments and permission-policy overrides are rejected before creating a task or saving attachments. These choices are native options, not invented equivalent behavior across models. Native setting validation remains authoritative. Hermes exposes reasoning and service tier through its negotiated ACP settings.
 
 Runtime discovery returns the native model menu in `modelCatalog`. Host checks selected model IDs against this catalog on every run. Use `limits.model` and `limits.effort` to narrow the choices available to callers.
 
@@ -125,14 +126,14 @@ With the menu come the reasoning levels the harness states for each model. Disco
 
 `limits: {"model": [...], "effort": [...]}` on a runtime is a person's own narrowing of that menu. A model or level is offered when the harness offers it and the list names it; a list never adds one.
 
-Selectable keys: Codex `model`, `effort`, `serviceTier`, `outputSchema`; Claude `model`, `effort`, `thinking`, `maxTurns`, `maxBudgetUsd`, `outputFormat`; Pi `model`, `thinkingLevel`; ACP `model`, `effort`, `config`; Hermes canonical ACP `model`; OpenClaw `model`, `thinking`, `fastMode`. Model IDs and allowed values are selected by the owner based on the native installation. Host does not guarantee provider access from a model name.
+Selectable keys: Codex `model`, `effort`, `serviceTier`, `outputSchema`; Claude `model`, `effort`, `thinking`, `maxTurns`, `maxBudgetUsd`, `outputFormat`; Pi `model`, `thinkingLevel`; ACP `model`, `effort`, `config`; Hermes canonical ACP `model`, `reasoningEffort`, `fastMode`, `config`; OpenClaw `model`, `thinking`, `fastMode`. Model IDs and allowed values are selected by the owner based on the native installation. Host does not guarantee provider access from a model name.
 
 Trusted programmatic `runOptions` retain Codex thread/turn/beforeTurn; Claude SDK options; Pi extensions, thinking level, model/tool/event hooks; ACP configuration, MCP servers, directories and beforeTurn; and Hermes/OpenClaw beforeTurn. Executable hooks belong to the service owner and are never deserialized from HTTP. Native adapter construction options remain available under `options`.
 
 ## Controls
 
-HTTP `task.steer(text)` is wired for Codex, Claude, Pi and OpenClaw. Hermes canonical ACP has no equivalent advertised control. Native scheduling still applies: acceptance does not mean the current tool stops immediately. OpenClaw uses native `chat.send` with `queueMode: "interrupt"`, which interrupts and replaces the native run; Host follows the returned run ID and buffers early events. No Host transcript replay is involved.
+HTTP `task.steer(text)` targets active native turns in Codex, Claude, Pi, OpenCode, Antigravity and OpenClaw. Native scheduling still applies. OpenClaw uses `chat.send` with `queueMode: "steer"` while Host continues to observe the original run.
 
-`client.session(...).compact()` is wired for every Kernel except Antigravity through their supported transport; Hermes canonical ACP and Antigravity lack a verifiable completion receipt and report unsupported. Native completion is required: Codex correlated events, Claude `compact_boundary`, Pi settled durable task/submission, OpenCode 2 ACP compaction receipt, Kimi completion receipt, Hermes compressed result, OpenClaw compacted result. Pi can explicitly finish with nothing to compact; the `control.result` reports `compacted:false` and the operation completes successfully. Kimi completion remains valid if the summary happens to grow. Missing receipts and uncertain cancellations remain failures with native uncertainty, not false success.
+`client.session(...).compact()` requires a native completion receipt from Codex, Claude, Pi, OpenCode, Kimi or OpenClaw. Pi can explicitly finish with `compacted:false` when there is nothing to compact. A Kimi summary can grow. Hermes, Antigravity and DeepSeek Harness lack a confirmed completion path.
 
 See [kernel support](kernel-support.md) for tested versions, what the tests establish and upgrade boundaries.

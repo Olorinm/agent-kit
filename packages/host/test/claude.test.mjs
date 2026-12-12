@@ -84,6 +84,16 @@ test("Claude keeps stable instructions separate from current context across nati
     true,
   );
 });
+test("Claude uses initialize for bundled settings and respects a custom launcher's transport", async t => {
+  const observed = [];
+  const query = createClaudeQueryFixture(observed);
+  for (const options of [{}, { native: { settingsDelivery: "argv" } }, { command: "custom" }]) {
+    const a = agent(t, { ...options, query });
+    assert.equal(terminal(await run(a)).status, "completed");
+  }
+  assert.deepEqual(observed.map(o => o.settingsDelivery), ["initialize", "argv", undefined]);
+});
+
 test("Claude normalizes native image types and reports unsupported embedded images", async (t) => {
   const png = { mediaType: "image/PNG; charset=binary", data: "iVBORw0KGgo=" };
   const svg = { mediaType: "image/svg+xml", data: "PHN2Zy8+" };

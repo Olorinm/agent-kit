@@ -19,6 +19,7 @@ export function createClaudeMcpServer(input: {
     name: string;
     description: string;
     inputSchema: JsonObject;
+    outputSchema?: JsonObject;
     annotations?: ToolAnnotations;
   }>;
   call(name: string, input: unknown): Promise<CallToolResult>;

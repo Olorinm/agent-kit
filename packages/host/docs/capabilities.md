@@ -60,6 +60,8 @@ Browser applications should bundle the client module and its browser-safe capabi
 
 Reasons are `host_not_integrated`, `native_not_supported`, `native_negotiation_required`, `configuration_required` or `runtime_not_declared`. Optional `details` explain the requirement or native entry point.
 
+`tools.structuredContent` describes JSON delivery to the native client. Codex chooses the result format per call. Claude and ACP support structured objects through MCP. A declared schema alone cannot guarantee that a model will use the result. `sessions.metadata` describes Codex turn metadata pages, distinct from `sessions.read` for thread or session details. OpenClaw question support depends on the owner's `questionInput` setting and the connected Gateway inventory.
+
 Feature keys cover text/images/audio/documents/video/attachments; product tools and image results; approvals, questions and elicitation; native continuation/list/history/fork/delete; cancellation, steering and compaction; native options and events. Host session records are distinct from native history. The Pi tool-policy hook is described as a policy hook, not a native approval dialog.
 
 For HTTP media, `input.attachments` means bytes can be delivered into the configured workspace; `input.images` means native image blocks can be passed to the Kernel. Hermes also uses its native image upload and PDF/file attachment APIs. ACP images require native negotiation. Neither file delivery nor image-block delivery certifies the selected model's interpretation. Tool-result image support describes inline image data; see [media details](http-service.md#media-input).

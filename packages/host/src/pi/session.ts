@@ -97,6 +97,13 @@ export class PiAgent {
     this.sessions = new SessionManager(this.bindings, id => this.active.has(id), {
       list: async q => page(await PiSessions.list(q.cwd ?? this.cwd, this.options.sessionRoot, undefined, q.signal), q.limit, q.cursor),
       history: async (id, q) => page(this.open(id, q.cwd ?? this.cwd).getBranch(), q.limit, q.cursor),
+      read: async (id, q) => {
+        const session = this.open(id, q.cwd ?? this.cwd);
+        return json({ ...session.getHeader(), name: session.getSessionName() });
+      },
+      rename: async (id, name) => {
+        this.open(id, this.cwd).appendSessionInfo(name);
+      },
       fork: async (id, q) => {
         const cwd = q.cwd ?? this.cwd;
         const source = this.open(id, cwd);
@@ -105,7 +112,7 @@ export class PiAgent {
           if (!source.getEntry(q.entryId)) throw new Error("native_entry_not_found");
           const file = source.createBranchedSession(q.entryId);
           if (!file) throw new Error("native_session_fork_failed");
-          return PiSessions.open(file).getSessionId();
+          return PiSessions.open(file, this.options.sessionRoot).getSessionId();
         }
         return PiSessions.forkFrom(source.getSessionFile()!, cwd, this.options.sessionRoot).getSessionId();
       },
@@ -249,6 +256,9 @@ export class PiAgent {
         if (event.type === "tool_execution_end") {
           const result: ProductToolResult = { success: !event.isError, contentItems: (event.result.content ?? []).map((c: { type: string; text?: string; mimeType?: string; data?: string }) =>
             c.type === "image" ? { type: "inputImage", imageUrl: `data:${c.mimeType};base64,${c.data}` } : { type: "inputText", text: c.text ?? "" }) };
+          if (!event.isError && event.result.details?.structuredContent !== undefined &&
+              request.tools?.some(tool => tool.name === event.toolName))
+            result.structuredContent = json(event.result.details.structuredContent);
           events.push({ type: "tool.finished", runId, threadId, turnId: runId, callId: event.toolCallId, tool: event.toolName, result });
         }
       });
