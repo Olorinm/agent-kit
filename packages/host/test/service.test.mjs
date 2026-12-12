@@ -753,8 +753,10 @@ for (const kernel of ["claude", "pi", "opencode"]) {
       tools: [
         {
           ...tool,
+          outputSchema: { type: "object", properties: { count: { type: "integer" } }, required: ["count"] },
           execute: async () => ({
             success: true,
+            structuredContent: { count: 1 },
             contentItems: [
               { type: "inputImage", imageUrl: `data:image/png;base64,${data}` },
             ],
@@ -776,6 +778,8 @@ for (const kernel of ["claude", "pi", "opencode"]) {
     assert.equal(content[0].type, "image");
     assert.equal(content[0].data, data);
     assert.equal(content[0].mimeType, "image/png");
+    assert.deepEqual(events.find(event => event.type === "tool.finished").result.structuredContent, { count: 1 });
+    if (kernel !== "pi") assert.deepEqual(JSON.parse(result.answer).structuredContent, { count: 1 });
     assert.equal(
       events.find((event) => event.type === "tool.finished").result
         .contentItems[0].imageUrl,

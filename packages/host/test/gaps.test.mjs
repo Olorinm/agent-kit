@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, readFile, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFile } from "node:child_process";
@@ -545,6 +545,7 @@ test("Claude session management uses the actual SDK store operations, including 
   );
   await bindings.set("s", { threadId: nativeId, fingerprint: "f" });
   const agent = new ClaudeAgent({ bindings, native: { sessionStore: store } });
+  await assert.rejects(agent.sessions.archive("s"), /native_session_store_archive_unsupported/);
   t.after(() => agent.close());
   assert.ok((await agent.sessions.history("s", { cwd })).items.length);
   const fork = await agent.sessions.fork("s", "fork", { cwd });
@@ -1079,9 +1080,24 @@ test("Claude native helpers use an explicitly configured native home without cha
   const cwd = await mkdtemp(join(tmpdir(), "agent-host-claude-home-"));
   const configured = join(cwd, "native-home"),
     previous = process.env.CLAUDE_CONFIG_DIR;
-  const agent = new ClaudeAgent({ env: { CLAUDE_CONFIG_DIR: configured } });
+  const bindings = new MemoryBindingStore();
+  const agent = new ClaudeAgent({ bindings, env: { CLAUDE_CONFIG_DIR: configured } });
   t.after(() => agent.close());
   assert.deepEqual((await agent.sessions.list({ cwd })).items, []);
+  const threadId = randomUUID();
+  const project = join(configured, "projects", (await realpath(cwd)).replace(/[^a-zA-Z0-9]/g, "-"));
+  await mkdir(project, { recursive: true });
+  const row = { type: "user", sessionId: threadId, uuid: randomUUID(), parentUuid: null, cwd,
+    timestamp: new Date().toISOString(), message: { role: "user", content: "Test transcript" } };
+  await writeFile(join(project, threadId + ".jsonl"), JSON.stringify(row) + "\n");
+  await bindings.set("local", { threadId, fingerprint: "fixture" });
+  await agent.sessions.rename("local", "test title");
+  await agent.sessions.archive("local");
+  const info = await agent.sessions.read("local", { cwd });
+  assert.equal(info.customTitle, "test title");
+  assert.equal(info.archived, true);
+  await agent.sessions.archive("local", false);
+  assert.ok(!(await agent.sessions.read("local", { cwd })).archived);
   assert.equal(process.env.CLAUDE_CONFIG_DIR, previous);
 });
 

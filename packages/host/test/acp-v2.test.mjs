@@ -132,6 +132,10 @@ test("OpenCode 2 preserves native child attribution, commands, context annotatio
         event.notification.method === "opencode/session/child_update",
     ),
   );
+  const goals = events.map(event => event.notification?.params?.update)
+    .filter(update => update?.sessionUpdate === "session_info_update")
+    .map(update => update._meta["opencode/goal"]);
+  assert.deepEqual(goals, [{ objective: "Review", status: "active" }, null]);
   assert.deepEqual(
     events.find((event) => event.type === "usage"),
     {
@@ -159,7 +163,7 @@ test("OpenCode 2 preserves native child attribution, commands, context annotatio
   assert.deepEqual(
     log.find((entry) => entry.method === "initialize").params.clientCapabilities
       .session,
-    { compaction: {} },
+    { compaction: {}, notices: {} },
   );
   assert.deepEqual(
     log.find((entry) => entry.method === "session/prompt").params.prompt[0],

@@ -6,6 +6,7 @@ import {
   type BindingStore,
   type InteractionContext,
   type ProductTool,
+  type ProductToolResult,
   type TurnOutcome,
   type AgentEvent as CodexEvent,
 } from "../agent.js";
@@ -26,7 +27,7 @@ import { CodexAppServerClient, CodexRequestFailure } from "./client.js";
 import { connectCodexTransport, type CodexRemoteEndpoint } from "./transports.js";
 import type {
   CodexDynamicToolSpec,
-  CodexDynamicToolCallResponse,
+  CodexDynamicToolCallResult,
   CodexTurnInputItem,
   ServerRequestHandler,
 } from "./types.js";
@@ -118,6 +119,13 @@ export class CodexAgent {
           return sessionPage(page.data, page, page.nextCursor);
         },
         read: async (id, o) => (await (await this.connect()).request("thread/read", { threadId: id, includeTurns: false }, { signal: o.signal })) ?? null,
+        metadata: async (id, o) => {
+          const page = object(await (await this.connect()).request("thread/metadata/list", {
+            threadId: id, turnId: o.turnId, cursor: o.cursor, limit: o.limit,
+          }, { signal: o.signal })) ?? {};
+          // Empty pages can still have a cursor and unavailableTurnIds.
+          return sessionPage(page.data, page, page.nextCursor);
+        },
         items: async (id, o) => {
           const page = object(await (await this.connect()).request("thread/items/list", {
             threadId: id, turnId: o.turnId, limit: o.limit ?? 100, cursor: o.cursor, sortDirection: o.sortDirection,
@@ -323,7 +331,7 @@ export class CodexAgent {
     // Duplicate native requests may be delivered before the first tool result completes.
     const toolCalls = new Map<
       string,
-      { signature: string; result: Promise<CodexDynamicToolCallResponse> }
+      { signature: string; result: Promise<ProductToolResult> }
     >();
     try {
       this.sessionManager?.assertIdle(request.sessionId);
@@ -577,7 +585,7 @@ export class CodexAgent {
             const prior = toolCalls.get(scopedCallId);
             if (prior && prior.signature !== signature)
               throw new Error("tool_call_identity_conflict");
-            const interrupted: CodexDynamicToolCallResponse = {
+            const interrupted: ProductToolResult = {
               success: false,
               contentItems: [
                 {
@@ -586,12 +594,11 @@ export class CodexAgent {
                 },
               ],
             };
-            if (prior)
-              return (await untilAborted(
-                prior.result,
-                signal,
-                interrupted,
-              )) as unknown as JsonValue;
+            // Deduplicate execution, then encode each delivery for the calling runtime.
+            const respond = async (result: Promise<ProductToolResult>) =>
+              codexToolResult(await untilAborted(result, signal, interrupted),
+                p.supportedResultFormat === "structuredContent");
+            if (prior) return respond(prior.result);
             const work = (async () => {
               const input = p.arguments ?? {};
               emit({
@@ -603,7 +610,7 @@ export class CodexAgent {
                 tool: String(p.tool),
                 input,
               });
-              let result: CodexDynamicToolCallResponse | undefined;
+              let result: ProductToolResult | undefined;
               try {
                 result = tool?.execute
                   ? await tool.execute(input, {
@@ -614,11 +621,7 @@ export class CodexAgent {
                       signal,
                       callId,
                     })
-                  : ((await routeInteraction(
-                      request,
-                      nativeRequest,
-                      callContext,
-                    )) as CodexDynamicToolCallResponse | undefined);
+                  : productToolResult(await routeInteraction(request, nativeRequest, callContext));
               } catch (error) {
                 result = {
                   success: false,
@@ -654,11 +657,7 @@ export class CodexAgent {
               },
             );
             toolCalls.set(scopedCallId, { signature, result });
-            return (await untilAborted(
-              result,
-              signal,
-              interrupted,
-            )) as unknown as JsonValue;
+            return respond(result);
           }
           return untilAborted(
             Promise.resolve().then(() =>
@@ -718,10 +717,12 @@ export class CodexAgent {
         request.mode === "compact"
           ? { threadId }
           : { ...request.turn, threadId, input: turnInput as JsonValue,
-              ...(request.context ? { additionalContext: {
+              // Omission now retains the last set. Replace our per-turn context even
+              // when empty, preserving the owner's other explicit context sources.
+              additionalContext: request.context ? {
                 ...object(request.turn?.additionalContext),
                 agent_host: { kind: "untrusted", value: request.context },
-              } } : {}),
+              } : request.turn?.additionalContext ?? {},
             },
         { timeoutMs: this.options.requestTimeoutMs ?? 60_000 },
       );
@@ -764,6 +765,35 @@ export class CodexAgent {
       emit({ type: "turn.finished", runId, outcome });
     }
   }
+}
+
+// onRequest can answer with a native Code Mode result, without portable content blocks.
+function productToolResult(raw: JsonValue | undefined): ProductToolResult | undefined {
+  const value = object(raw);
+  if (!value || typeof value.success !== "boolean") return undefined;
+  if (Array.isArray(value.contentItems)) return value as unknown as ProductToolResult;
+  if (value.structuredContent !== undefined)
+    return {
+      success: value.success,
+      structuredContent: value.structuredContent,
+      contentItems: [{ type: "inputText", text: JSON.stringify(value.structuredContent) }],
+    };
+  if (!value.success && typeof value.errorMessage === "string")
+    return { success: false, contentItems: [{ type: "inputText", text: value.errorMessage }] };
+  return undefined;
+}
+
+function codexToolResult(result: ProductToolResult, structured: boolean): CodexDynamicToolCallResult {
+  const { success, contentItems } = result;
+  if (structured) {
+    if (result.structuredContent !== undefined)
+      return { success, structuredContent: result.structuredContent };
+    if (!success) {
+      const message = contentItems.flatMap(item => item.type === "inputText" ? [item.text] : []).join("\n");
+      return { success: false, errorMessage: message || "Product tool failed" };
+    }
+  }
+  return { success, contentItems };
 }
 
 function nativeToolDefinitions(

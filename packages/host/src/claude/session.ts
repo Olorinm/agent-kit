@@ -5,6 +5,10 @@ import { fileURLToPath } from "node:url";
 import {
   listSessions as listNativeSessions,
   getSessionMessages,
+  getSessionInfo,
+  renameSession,
+  archiveSession,
+  unarchiveSession,
   forkSession as forkNativeSession,
   deleteSession as deleteNativeSession,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -95,6 +99,18 @@ export class ClaudeAgent {
       priority: "now",
     });
   }
+  // The bundled CLI accepts settings over initialize. Preserve explicit transports
+  // and the SDK's compatibility defaults when owners supply an external CLI.
+  private launchOptions(native: Options = {}) {
+    const pathToClaudeCodeExecutable = this.options.command ?? native.pathToClaudeCodeExecutable;
+    return {
+      ...native,
+      ...(!pathToClaudeCodeExecutable && !native.settingsDelivery
+        ? { settingsDelivery: "initialize" as const } : {}),
+      pathToClaudeCodeExecutable,
+      env: { ...process.env, ...this.options.env, ...native.env },
+    };
+  }
   async discover(cwd: string): Promise<JsonObject> {
     const input = new AsyncEventQueue<SDKUserMessage>();
     const controller = new AbortController();
@@ -102,16 +118,8 @@ export class ClaudeAgent {
     const query = (this.options.query ?? nativeQuery)({
       prompt: input,
       options: {
-        ...this.options.native,
+        ...this.launchOptions(this.options.native),
         cwd,
-        env: {
-          ...process.env,
-          ...this.options.env,
-          ...this.options.native?.env,
-        },
-        pathToClaudeCodeExecutable:
-          this.options.command ??
-          this.options.native?.pathToClaudeCodeExecutable,
         abortController: controller,
       },
     });
@@ -184,6 +192,24 @@ export class ClaudeAgent {
       {
         list: (o) => page("list", undefined, o),
         history: (id, o) => page("history", id, o),
+        read: async (id, o) => {
+          o.signal?.throwIfAborted();
+          const info = isolated
+            ? await sdkSessionWorker("read", id, sdkOptions(o.cwd), env, o.signal)
+            : await getSessionInfo(id, sdkOptions(o.cwd));
+          if (!info) throw new Error("native_session_not_found");
+          return json(info);
+        },
+        rename: async (id, name) => {
+          if (isolated) await sdkSessionWorker("rename", id, { name }, env);
+          else await renameSession(id, name, sdkOptions());
+        },
+        archive: async (id, archived) => {
+          if (this.options.native?.sessionStore)
+            throw new Error("native_session_store_archive_unsupported");
+          if (isolated) await sdkSessionWorker(archived ? "archive" : "unarchive", id, {}, env);
+          else await (archived ? archiveSession : unarchiveSession)(id);
+        },
         fork: async (id, o) => {
           const options = { ...sdkOptions(o.cwd), upToMessageId: o.entryId };
           const result = isolated
@@ -300,6 +326,7 @@ export class ClaudeAgent {
               name: tool.name,
               description: tool.description,
               inputSchema: object(tool.inputSchema),
+              ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
               annotations: tool.annotations,
             })),
             call: async (name, input) => {
@@ -324,7 +351,7 @@ export class ClaudeAgent {
                   { type: "inputText" as const, text: String(error) },
                 ],
               }));
-              const { result, content } = mcpToolResult(execution);
+              const { result, response } = mcpToolResult(execution);
               emit({
                 type: "tool.finished",
                 runId,
@@ -332,10 +359,7 @@ export class ClaudeAgent {
                 tool: tool.name,
                 result,
               });
-              return {
-                isError: !result.success,
-                content,
-              };
+              return response;
             },
           })
         : undefined;
@@ -344,12 +368,9 @@ export class ClaudeAgent {
       const nativePermission = native.canUseTool;
       const nativeElicitation = native.onElicitation;
       const options: Options = {
-        ...native,
+        ...this.launchOptions(native),
         stderr: chunk => { diagnostic(chunk); native.stderr?.(chunk); },
         cwd: request.cwd,
-        env: { ...process.env, ...this.options.env, ...native.env },
-        pathToClaudeCodeExecutable:
-          this.options.command ?? native.pathToClaudeCodeExecutable,
         abortController: controller,
         includePartialMessages: true,
         includeHookEvents: true,

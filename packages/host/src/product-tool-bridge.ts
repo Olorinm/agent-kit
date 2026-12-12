@@ -19,6 +19,7 @@ export function productToolBridge(
       name: tool.name,
       description: tool.description,
       inputSchema: object(tool.inputSchema),
+      ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
       ...(tool.annotations ? { annotations: tool.annotations } : {}),
     })),
     call: async (name, input, callId) => {
@@ -46,7 +47,7 @@ export function productToolBridge(
           success: false,
           contentItems: [{ type: "inputText" as const, text: String(error) }],
         }));
-        const { result, content } = mcpToolResult(execution);
+        const { result, response } = mcpToolResult(execution);
         queue.push({
           type: "tool.finished",
           runId: context.runId,
@@ -54,10 +55,7 @@ export function productToolBridge(
           tool: name,
           result,
         });
-        return {
-          isError: !result.success,
-          content,
-        };
+        return response;
       })();
       calls.set(callId, { signature, result });
       return result;

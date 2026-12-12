@@ -5,6 +5,8 @@ export interface OpenClawGatewayConnection {
   token?: string;
   password?: string;
   sessionKey?: string;
+  /** Opt in to non-secret, run-scoped operator questions. */
+  questionInput?: boolean;
 }
 export type GatewayEventFrame = {
   type: "event";
@@ -79,13 +81,15 @@ export class OpenClawGatewayClient {
   constructor(
     private readonly options: Pick<
       OpenClawGatewayConnection,
-      "url" | "token" | "password"
+      "url" | "token" | "password" | "questionInput"
     > & {
       connectTimeoutMs?: number;
       clientVersion?: string;
       clientName?: string;
     },
   ) {}
+
+  get questionInput() { return this.options.questionInput === true; }
 
   async ensureConnected(): Promise<void> {
     if (this.ws?.readyState === WebSocket.OPEN && this.connected) return;
@@ -328,7 +332,8 @@ export class OpenClawGatewayClient {
       scopes: OPENCLAW_OPERATOR_SCOPES,
       // Approval scope authorizes replies; the capability tells Gateway this
       // connection can deliver exec prompts instead of treating runs as headless.
-      caps: ["tool-events", "exec-approvals", "no-question-input"],
+      caps: ["tool-events", "exec-approvals",
+        ...(this.questionInput ? ["question-form-message", "question-requester-session"] : ["no-question-input"])],
       auth: stripUndefined({
         token: this.options.token,
         password: this.options.password,

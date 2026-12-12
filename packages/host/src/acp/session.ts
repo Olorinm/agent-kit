@@ -284,7 +284,8 @@ export class AcpAgent {
                 auth: { terminal: false },
                 fs: { readTextFile: false, writeTextFile: false },
                 terminal: false,
-                session: { compaction: {} },
+                // Without notices, Kimi sends retry diagnostics as assistant text.
+                session: { compaction: {}, notices: {} },
                 ...(this.options.compaction === "opencode" ? { _meta: { "opencode/child-session-updates": true } } : {}),
                 ...(this.options.elicitation
                   ? { elicitation: this.options.elicitation }
@@ -940,23 +941,20 @@ export class AcpAgent {
         await bindingStore.set(request.sessionId, { ...currentBinding, instructionsHash });
       const usage = object(object(response).usage);
       if (Object.keys(usage).length) {
-        const counts = Object.fromEntries(
-          [
-            "inputTokens",
-            "outputTokens",
-            "cachedInputTokens",
-            "reasoningTokens",
-          ]
-            .filter(
-              (name) =>
-                typeof usage[name] === "number" && Number.isFinite(usage[name]),
-            )
-            .map((name) => [name, usage[name]]),
-        );
+        const counts: Record<string, number> = {};
+        for (const [name, value] of Object.entries({
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cachedInputTokens: usage.cachedInputTokens ?? usage.cachedReadTokens,
+          reasoningTokens: usage.reasoningTokens ?? usage.thoughtTokens,
+        })) {
+          if (typeof value === "number" && Number.isFinite(value)) counts[name] = value;
+        }
         queue.push({
           type: "usage",
           runId,
-          scope: "turn",
+          // Hermes returns the session's cumulative counters on every prompt.
+          scope: object(this.getInitialization(client).agentInfo).name === "hermes-agent" ? "session" : "turn",
           native: usage,
           ...counts,
         });
