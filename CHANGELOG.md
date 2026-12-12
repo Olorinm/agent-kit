@@ -5,6 +5,13 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.32] - 2026-12-12
+
+- Host refreshes Codex 0.177.3, Claude Agent SDK 0.3.346, Pi 1.10.0, OpenCode 2.5.1, Kimi Code 2.10.0 and Antigravity 1.5.30. DeepSeek Harness stays on 0.2.2-rc.5.
+- Host supports structured tool results, paginated Codex turn metadata, Claude and Pi session titles and local Claude archive and restore. Kimi retry notices stay separate from assistant text. OpenCode goal updates retain their native metadata.
+- Host maps Hermes 1.0.2 cumulative session usage and adds opt-in OpenClaw 2026.12.10 text and choice questions. Gateway sessions for these two integrations were verified with protocol fixtures only.
+- Environment updates the Cloudflare example to the same Codex and Antigravity versions and aligns agent-browser with the Connectors pin of 0.45.0.
+
 ## [0.11.0-alpha.31] - 2026-12-10
 
 - Host provisions per-kernel ask, automatic review, and bypass runtimes. Clients can discover the supported modes for a profile and inspect each live variant. Codex applies the requested sandbox and reviewer on new and resumed sessions.
