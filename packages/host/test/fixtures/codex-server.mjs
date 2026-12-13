@@ -72,6 +72,9 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (m.method === "thread/turns/list") return reply(m.id, { data: childRoots.has(p.threadId)
     ? [{ id: "child-turn", rootTurnId: childRoots.get(p.threadId), status: "inProgress", items: [] }]
     : [{ id: "native-turn", items: [{ type: "userMessage", text: "native history" }] }], nextCursor: null });
+  if (m.method === "thread/metadata/list") return reply(m.id, p.cursor
+    ? { data: [{ turnId: p.turnId, sourceItemId: null, firstSeenOrdinal: 1, record: { type: "attachment", path: "test" } }], unavailableTurnIds: [], nextCursor: null }
+    : { data: [], unavailableTurnIds: ["pending"], nextCursor: "metadata-next" });
   if (m.method === "thread/items/list") return reply(m.id, { data: [{ turnId: "native-turn", item: { type: "userMessage", text: "native history" } }], nextCursor: null });
   if (m.method === "thread/fork") {
     const threadId = `fork-${++id}`;
@@ -210,6 +213,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (
     input === "tool" ||
     input === "duplicate-tool" ||
+    input === "structured-tool" ||
     input === "namespaced-tool"
   ) {
     reply(m.id, { turn: { id: turnId } });
@@ -218,6 +222,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
       turnId,
       callId: "call-1",
       tool: "edit_document",
+      ...(input === "structured-tool" ? { supportedResultFormat: "structuredContent" } : {}),
       namespace: input === "namespaced-tool" ? "documents" : null,
       arguments: { text: "Updated by Agent" },
     };

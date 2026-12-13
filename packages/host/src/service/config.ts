@@ -51,6 +51,7 @@ const profileSchema = z
     ]).optional(),
     initialization: z.record(z.string(), z.json()).optional(),
     gatewayUrl: z.url().optional(),
+    questionInput: z.boolean().optional(),
     sessionKey: z.string().min(1).optional(),
     gatewayTokenEnv: z.string().optional(),
     effort: z.string().optional(),
@@ -91,7 +92,7 @@ const profileSchema = z
       dsh: ["command", "args", "env", "effort", "config", "additionalDirectories"],
       pi: ["thinkingLevel", "toolApproval", "skillsDirectory"],
       hermes: ["command", "args", "env", "transport", "effort", "fastMode", "config"],
-      openclaw: ["gatewayUrl", "gatewayTokenEnv", "sessionKey", "fastMode"],
+      openclaw: ["questionInput", "gatewayUrl", "gatewayTokenEnv", "sessionKey", "fastMode"],
     }[profile.kernel];
     for (const key of Object.keys(profile))
       if (
@@ -252,6 +253,7 @@ export function createConfiguredRuntimes(
           fastMode: profile.fastMode as OpenClawRunRequest["fastMode"],
           options: {
             url: profile.gatewayUrl!,
+            questionInput: profile.questionInput,
             sessionKey: profile.sessionKey,
             token: profile.gatewayTokenEnv
               ? process.env[profile.gatewayTokenEnv]

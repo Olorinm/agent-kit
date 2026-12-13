@@ -1,7 +1,7 @@
 import {DurableObject} from 'cloudflare:workers';
 import {equalSecret} from '../../src/security.mjs';
-import {uploadPath,sizeAllowed,uploadSources,securityCheck,backupRecipients,assertRecipient} from './policy.mjs';
-interface Env { SOURCE_REVISION?:string; BACKUPS:R2Bucket; INGEST:DurableObjectNamespace<BackupIngress>; UPLOAD_TOKENS:string; STATUS_TOKEN:string; RECOVERY_TOKEN:string; HEALTH_CHECK_URL:string; BACKUP_RECIPIENTS?:string; }
+import {rotate,checkArchive,uploadPath,sizeAllowed,uploadSources,securityCheck,backupRecipients,assertRecipient} from './policy.mjs';
+interface Env { BACKUP_POLICY?:string; SOURCE_REVISION?:string; BACKUPS:R2Bucket; INGEST:DurableObjectNamespace<BackupIngress>; UPLOAD_TOKENS:string; STATUS_TOKEN:string; RECOVERY_TOKEN:string; HEALTH_CHECK_URL:string; BACKUP_RECIPIENTS?:string; }
 const json=(x:unknown,status=200)=>Response.json(x,{status,headers:{'Cache-Control':'no-store'}});
 export default {
  async fetch(request:Request,env:Env) {
@@ -10,7 +10,7 @@ export default {
   if(request.headers.has('Origin'))return json({error:'unauthorized'},401);
   if(url.pathname==='/v1/restore'&&request.method==='GET'&&env.RECOVERY_TOKEN&&await equalSecret(request.headers.get('Authorization'),`Bearer ${env.RECOVERY_TOKEN}`)) {
    const key=url.searchParams.get('key')??'';
-   if(!/^(daily|weekly)\/(router|relay|agents)\/[a-f0-9/.-]+\/(\d{5}\.agepart|manifest\.json)$/.test(key)||key.includes('..'))return json({error:'invalid_key'},400);
+   if(!/^(daily|weekly|rolling)\/(router|relay|agents)\/[a-f0-9/.-]+\/(\d{5}\.agepart|manifest\.json)$/.test(key)||key.includes('..'))return json({error:'invalid_key'},400);
    const object=await env.BACKUPS.get(key);if(!object)return json({error:'missing'},404);
    return new Response(object.body,{headers:{'Content-Type':'application/octet-stream','Content-Length':String(object.size),'Cache-Control':'no-store'}});
   }
@@ -22,6 +22,7 @@ export default {
   for(const [source,token] of Object.entries(JSON.parse(env.UPLOAD_TOKENS))) {
    if(typeof token!=='string'||!token||!await equalSecret(request.headers.get('Authorization'),`Bearer ${token}`))continue;
    if(request.method!=='PUT')return json({error:'upload_only'},405);
+   if (url.pathname.startsWith("/v1/upload/rolling/") && env.BACKUP_POLICY!=="rolling") return json({error:"rolling_disabled"},403);
    try {uploadPath(url.pathname,source);} catch{return json({error:'path_refused'},403);}
    return env.INGEST.getByName(source).fetch(request);
   }
@@ -29,10 +30,21 @@ export default {
  },
  async scheduled(_event:ScheduledController,env:Env) {
   const sources=await Promise.all(uploadSources(env.UPLOAD_TOKENS).map(async source=>({source,...await env.INGEST.getByName(source).status()})));
-  let healthy=false;
+  let healthy=false,unchanged=false;
   // The runtime rejects redirect:'error'. A redirect answer is not ok, so it fails the check as well.
-  try {healthy=(await fetch(env.HEALTH_CHECK_URL,{signal:AbortSignal.timeout(10000),redirect:'manual'})).ok;}catch{}
-  const check=securityCheck(healthy,sources);
+  try {
+   const result=await fetch(env.HEALTH_CHECK_URL,{signal:AbortSignal.timeout(10000),redirect:"manual"});
+   healthy=result.ok;
+   unchanged=healthy && env.BACKUP_POLICY==="rolling" && result.headers.get("X-Mau-Backup")==="unchanged";
+  } catch {}
+  const checks=await Promise.all(sources.map(async s=>{
+    if (s.source!=="router" || !s.lastArchive?.startsWith("rolling/")) return s;
+    try {
+      await checkArchive(env.BACKUPS,"rolling/router/",s.lastArchive);
+      return {...s,unchanged};
+    } catch {return {...s,lastSuccess:0};}
+  }));
+  const check=securityCheck(healthy,checks);
   (check.ok?console.log:console.error)(JSON.stringify({event:'mau_security_check',...check}));
   // A failed check is a failed invocation, so an alert on this Worker's failures sees it.
   if(!check.ok)throw new Error('security_check_failed');
@@ -73,7 +85,10 @@ export class BackupIngress extends DurableObject<Env> {
     const saved=await this.env.BACKUPS.put(key,text,{sha256:checksum,onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
     if(!saved)return json({error:'already_exists'},409);
     stored=true;
-    await this.ctx.storage.put({lastSuccess:Date.now(),lastArchive:key});
+    const published={lastSuccess:Date.now(),lastArchive:key};
+    if (key.startsWith("rolling/")) {
+      await this.ctx.blockConcurrencyWhile(()=>rotate(this.env.BACKUPS,this.ctx.storage,"rolling/"+key.split("/")[1]+"/",key,published));
+    } else await this.ctx.storage.put(published);
     console.log(JSON.stringify({event:'backup_complete',source:key.split('/')[1],bytes:total}));
    } else {
     const saved=await this.env.BACKUPS.put(key,request.body,{sha256:checksum,onlyIf:{etagDoesNotMatch:'*'},customMetadata:{sha256:checksum}});

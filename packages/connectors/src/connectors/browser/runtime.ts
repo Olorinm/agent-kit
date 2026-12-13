@@ -116,7 +116,11 @@ export const runAgentBrowser = (binary: () => string): AgentBrowserRunner => (ar
     if (code === null) { reject(new Error(signal ? "agent_browser_execution_interrupted" : "agent_browser_execution_failed")); return; }
     resolve({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
   });
-  child.stdin.end(options.input ?? "");
+  // A short-lived command can exit before an empty write. Signal EOF without
+  // writing anything for commands with no input, and surface real pipe failures.
+  child.stdin.on("error", () => reject(new Error("agent_browser_execution_failed")));
+  if (options.input) child.stdin.end(options.input);
+  else child.stdin.end();
 });
 
 const METADATA_HOSTS = new Set(["metadata.goog", "metadata.tencentyun.com"]);

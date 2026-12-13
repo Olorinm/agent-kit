@@ -117,6 +117,9 @@ export class AcpAgent {
   // ACP states a model's reasoning levels only while a session has that model selected.
   // `null`: the harness was asked and stated none of its own for the model.
   private readonly efforts = new WeakMap<StdioJsonRpcClient, Map<string, string[] | null>>();
+  // OpenCode 2 resolves a Code Mode tool name against the process-wide catalog.
+  // Only one product session may install that namespace on a given process.
+  private readonly openCodeScope = new WeakMap<StdioJsonRpcClient, string | null>();
   private readonly leases = new Map<StdioJsonRpcClient, number>();
   private readonly retired = new Set<StdioJsonRpcClient>();
   private readonly steering = new Map<string, (text: string) => Promise<JsonValue | undefined>>();
@@ -284,7 +287,8 @@ export class AcpAgent {
                 auth: { terminal: false },
                 fs: { readTextFile: false, writeTextFile: false },
                 terminal: false,
-                session: { compaction: {} },
+                // Without notices, Kimi sends retry diagnostics as assistant text.
+                session: { compaction: {}, notices: {} },
                 ...(this.options.compaction === "opencode" ? { _meta: { "opencode/child-session-updates": true } } : {}),
                 ...(this.options.elicitation
                   ? { elicitation: this.options.elicitation }
@@ -580,8 +584,23 @@ export class AcpAgent {
         (typeof request.input !== "string" || (this.options.compaction !== "kimi" && request.input.trim()))
       )
         throw new Error("compaction_reason_unsupported");
-      client = await this.connect();
-      this.leases.set(client, (this.leases.get(client) ?? 0) + 1);
+      for (;;) {
+        const candidate = await this.connect();
+        if (this.isOpenCodeV2(candidate)) {
+          if (candidate !== this.client) continue;
+          const scope = request.tools?.length ? request.sessionId : null;
+          if (this.openCodeScope.has(candidate) && this.openCodeScope.get(candidate) !== scope) {
+            // An overlapping run keeps its lease until completion. Never replace
+            // its agent_host tools with another session's callbacks.
+            this.retire(candidate);
+            continue;
+          }
+          this.openCodeScope.set(candidate, scope);
+        }
+        client = candidate;
+        this.leases.set(client, (this.leases.get(client) ?? 0) + 1);
+        break;
+      }
       cleanup.push(client.onDiagnostic(category => {
         if (this.active.size !== 1) return;
         queue.push({ type: "native.notification", runId, threadId: context.threadId ?? "", turnId: "",
@@ -612,9 +631,13 @@ export class AcpAgent {
       let listed: Promise<void> | undefined;
       if (request.tools?.length) {
         const bridge = productToolBridge(request.tools, context, queue);
+        // These clients attach the supplied MCP transport on resume. Hermes
+        // instead persists the original spec and requires it across forks.
+        const branchTransport = this.isOpenCodeV2(client) ||
+          object(this.getInitialization(client).agentInfo).name === "Antigravity ACP Server";
         const toolBinding = await this.bridge.prepare({
           scope: JSON.stringify({
-            sessionId: binding?.configurationSessionId ?? request.sessionId,
+            sessionId: branchTransport ? request.sessionId : binding?.configurationSessionId ?? request.sessionId,
             fingerprint,
           }),
           bridge,
@@ -940,23 +963,20 @@ export class AcpAgent {
         await bindingStore.set(request.sessionId, { ...currentBinding, instructionsHash });
       const usage = object(object(response).usage);
       if (Object.keys(usage).length) {
-        const counts = Object.fromEntries(
-          [
-            "inputTokens",
-            "outputTokens",
-            "cachedInputTokens",
-            "reasoningTokens",
-          ]
-            .filter(
-              (name) =>
-                typeof usage[name] === "number" && Number.isFinite(usage[name]),
-            )
-            .map((name) => [name, usage[name]]),
-        );
+        const counts: Record<string, number> = {};
+        for (const [name, value] of Object.entries({
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cachedInputTokens: usage.cachedInputTokens ?? usage.cachedReadTokens,
+          reasoningTokens: usage.reasoningTokens ?? usage.thoughtTokens,
+        })) {
+          if (typeof value === "number" && Number.isFinite(value)) counts[name] = value;
+        }
         queue.push({
           type: "usage",
           runId,
-          scope: "turn",
+          // Hermes returns the session's cumulative counters on every prompt.
+          scope: object(this.getInitialization(client).agentInfo).name === "hermes-agent" ? "session" : "turn",
           native: usage,
           ...counts,
         });

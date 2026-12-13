@@ -13,6 +13,7 @@ const backup = moduleUrl(compile(await readFile(new URL("../src/backup.ts", impo
 const worker = compile(await readFile(new URL("../src/index.ts", import.meta.url), "utf8"))
   .replace('from "cloudflare:workers"', `from "${runtime}"`)
   .replace('from "./backup"', `from "${backup}"`)
+  .replace('from "./rotation.mjs"', `from "${new URL("../src/rotation.mjs", import.meta.url)}"`)
   .replace('from "./security.mjs"', `from "${new URL("../src/security.mjs", import.meta.url)}"`)
   .replace('from "./egress.mjs"', `from "${new URL("../src/egress.mjs", import.meta.url)}"`)
   .replace('from "./credentials.mjs"', `from "${new URL("../src/credentials.mjs", import.meta.url)}"`);

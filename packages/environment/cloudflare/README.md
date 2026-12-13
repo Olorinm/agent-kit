@@ -334,6 +334,25 @@ manager/offline location. A successful upload is not a restore test: retrieve th
 verify their hashes, decrypt locally and run SQLite `quick_check` before relying on the
 backup.
 
+### Optional rolling backups
+
+Set `BACKUP_POLICY="rolling"` on the gateway and on the backup ingress before enabling the on-demand
+server. Use a private bucket whose lifecycle permits pruning `rolling/` and retains the most recent
+archives indefinitely. The default daily and weekly prefixes keep their existing lock and expiry rules.
+
+* Daily maintenance checks the saved snapshot ID and validates the exported parts. An unchanged pause
+  snapshot needs no new export. It gets a short restore every 21 days to renew snapshot retention
+  with Host and networking disabled. A new pause snapshot gets a new archive.
+* `server-backup.py CONFIG.json --rolling PREVIOUS_DIGEST` compares stable files and SQLite backups.
+  Pass an empty string on the first run. Save the digest only after successful completion.
+* Mau and each sandbox keep one complete rolling archive each. Rotation verifies the new manifest,
+  sizes and object checksums, then publishes the recovery pointer before removing the previous archive.
+  This provides no earlier rolling restore point. Test decryption separately. Relay retains two generations.
+* The hourly monitor accepts an older rolling router backup when liveness reports
+  `X-Mau-Backup: unchanged` and the archive still passes validation.
+
+### Default monitoring
+
 The monitor runs hourly. It checks the product's liveness endpoint and that every
 source with an upload credential in `UPLOAD_TOKENS` committed a backup within 36 hours.
 A failed check logs `mau_security_check` with `ok: false` and throws, so the invocation

@@ -4,7 +4,7 @@ import { configFile, connectionFields, defineChannel, key } from "../api.js";
 import { loadFeishuCredentials } from "../../services/feishu/cli.js";
 import { FeishuChannel } from "./channel.js";
 
-export { FeishuChannel } from "./channel.js";
+export { FeishuChannel, feishuEvents } from "./channel.js";
 export { feishuActivity } from "./activity.js";
 export { FEISHU_EMOJIS } from "./emojis.js";
 

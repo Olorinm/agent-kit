@@ -22,6 +22,8 @@ import type { OwnerAttachments } from "../ledger/blobs-hub.js";
 import type { ChannelFiles } from "../channels/api.js";
 import { channelModule, connectionSchema, findChannelModule, RoomChannel, WebChannel } from "../channels/registry.js";
 
+export { feishuEvents } from "../channels/registry.js";
+
 const file = z.string().min(1);
 export const agentChannelConfigSchema = z.object({ agentId: z.uuid(), connections: z.array(connectionSchema).max(20),
   host: z.object({ binding: z.string().min(1).optional(), url: z.url().optional(), tokenFile: file.optional(), runtimeId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}$/),

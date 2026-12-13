@@ -1,7 +1,19 @@
+import { normalize, normalizeCardAction, normalizeReaction, normalizeComment, type RawMessageEvent, type RawCardActionEvent, type RawReactionEvent, type RawCommentEvent, type ReactionEvent, type CommentEvent } from "@larksuiteoapi/node-sdk";
 import { createLarkChannel, Domain, LarkChannelError, LoggerLevel, type LarkChannel, type CardActionEvent, type NormalizedMessage } from "@larksuiteoapi/node-sdk";
 import { bindAccount, ChannelSendError, sendChunks, mediaContent, readBytes, digest, type ChannelAdapter, type ChannelContext, type ReplyRoute, type AttachmentReference, type ChannelMessage, type ChannelContent, type ChannelCapabilities } from "../api.js";
 
 import { feishuActivity } from "./activity.js";
+
+// One webhook app per deployment. A missing or reloading connection must cause the
+// durable caller to retry, never acknowledge a message that was not recorded.
+let receiver: FeishuChannel | undefined;
+export const feishuEvents = {
+  ready: (app: string) => !!app && receiver?.application === app,
+  async accept(app: string, type: string, event: unknown) {
+    if (!app || !receiver || receiver.application !== app) throw Error("feishu_receiver_not_ready");
+    await receiver.webhook(type, event);
+  },
+};
 
 export class FeishuChannel implements ChannelAdapter {
   readonly kind = "feishu";
@@ -12,11 +24,14 @@ export class FeishuChannel implements ChannelAdapter {
   private context!: ChannelContext;
   readonly channel: LarkChannel;
   private readonly appId: string;
+  readonly strictReceipt: boolean;
+  get application() { return this.appId; }
   constructor(options: { appId: string; appSecret: string; domain?: "feishu" | "lark" }, channel?: LarkChannel) {
     this.appId = options.appId;
+    this.strictReceipt = !!process.env.MAU_DEMAND_TOKEN && process.env.MAU_FEISHU_WEBHOOK_APP === this.appId;
     this.channel = channel ?? createLarkChannel({ appId: options.appId, appSecret: options.appSecret,
       domain: options.domain === "lark" ? Domain.Lark : Domain.Feishu, loggerLevel: LoggerLevel.error,
-      source: "agent-router", handshakeTimeoutMs: 15_000, includeRawEvent: true,
+      transport: this.strictReceipt ? "webhook" : "websocket", source: "agent-router", handshakeTimeoutMs: 15_000, includeRawEvent: true,
       policy: { dmMode: "open", requireMention: true },
       // Keep each provider message intact: Router owns deduplication and turn serialization.
       // SDK zero means immediate expiry. Router's durable activation checkpoint filters old backlog.
@@ -31,32 +46,69 @@ export class FeishuChannel implements ChannelAdapter {
     for (const unsubscribe of this.unsubscribers.splice(0)) if (typeof unsubscribe === "function") unsubscribe();
     this.unsubscribers.push(this.channel.on("message", (message) => this.receive(message)),
       this.channel.on("cardAction", (event) => this.cardAction(event)),
-      this.channel.on("reaction", (event) => {
-        if (event.operator.openId === this.channel.botIdentity?.openId || (event.raw as { operator_type?: string } | undefined)?.operator_type === "app") return;
-        void this.sourceFor(event.messageId, event.operator.openId).then((prior) => {
-        this.context.receive({ ...prior, externalId: `reaction:${digest(event)}`, sender: event.operator.openId, text: "", attachments: [],
-          event: { type: "reaction", data: { messageId: event.messageId, emoji: event.emojiType, action: event.action } } });
-      }).catch(() => context.error("feishu_reaction_receipt_failed")); }),
-      this.channel.on("comment", async (event) => {
-        if (event.operator.openId === this.channel.botIdentity?.openId || event.timestamp < this.context.checkpoint<number>("activation")!) return;
-        const threadId = `comment:${event.fileToken}:${event.commentId}`;
-        if (!event.mentionedBot && !this.context.checkpoint(threadId)) return;
-        const replyRoute = { target: event.fileToken, messageId: event.commentId, data: { fileType: event.fileType, commentId: event.commentId } };
-        const result = await this.readComment(replyRoute);
-        const replies = result.data?.items?.[0]?.reply_list?.replies ?? [];
-        const reply = event.replyId ? replies.find((item) => item.reply_id === event.replyId) : replies[0];
-        const text = reply?.content.elements.map((item) => item.text_run?.text ?? item.docs_link?.url ?? item.person?.user_id ?? "").join("") ?? "";
-        this.context.receive({ externalId: `comment:${digest(event)}`, sender: event.operator.openId ?? event.operator.userId ?? "unknown",
-          threadId, scope: "group", groupId: `document:${event.fileToken}`, text, event: { type: "comment", data: { ...event } }, reply: replyRoute });
-        this.context.checkpoint(threadId, true);
-      }));
+      this.channel.on("reaction", event => this.reaction(event).catch(() => context.error("feishu_reaction_receipt_failed"))),
+      this.channel.on("comment", event => this.comment(event)));
     this.unsubscribers.push(this.channel.on("error", () => context.error("feishu_receive_failed")));
     this.unsubscribers.push(this.channel.on("reconnecting", () => context.error("feishu_reconnecting")));
     this.unsubscribers.push(this.channel.on("reconnected", () => context.error("")));
     await this.channel.connect();
     bindAccount(context, this.channel.botIdentity!.openId);
+    if (this.strictReceipt) {
+      if (receiver && receiver !== this) throw Error("duplicate_webhook_application");
+      receiver = this;
+    }
   }
-  async stop(): Promise<void> { for (const unsubscribe of this.unsubscribers.splice(0)) if (typeof unsubscribe === "function") unsubscribe(); for (const stream of this.streams.values()) stream.finish(); await this.channel.disconnect(); }
+  private async reaction(event: ReactionEvent) {
+    if (event.operator.openId === this.channel.botIdentity?.openId || (event.raw as { operator_type?: string } | undefined)?.operator_type === "app") return;
+    const prior = await this.sourceFor(event.messageId, event.operator.openId);
+    this.context.receive({ ...prior, externalId: `reaction:${digest(event)}`, sender: event.operator.openId, text: "", attachments: [],
+      event: { type: "reaction", data: { messageId: event.messageId, emoji: event.emojiType, action: event.action } } });
+  }
+  private async comment(event: CommentEvent) {
+    if (event.operator.openId === this.channel.botIdentity?.openId || event.timestamp < this.context.checkpoint<number>("activation")!) return;
+    const threadId = `comment:${event.fileToken}:${event.commentId}`;
+    if (!event.mentionedBot && !this.context.checkpoint(threadId)) return;
+    const replyRoute = { target: event.fileToken, messageId: event.commentId, data: { fileType: event.fileType, commentId: event.commentId } };
+    const result = await this.readComment(replyRoute);
+    const replies = result.data?.items?.[0]?.reply_list?.replies ?? [];
+    const reply = event.replyId ? replies.find((item) => item.reply_id === event.replyId) : replies[0];
+    const text = reply?.content.elements.map((item) => item.text_run?.text ?? item.docs_link?.url ?? item.person?.user_id ?? "").join("") ?? "";
+    this.context.receive({ externalId: `comment:${digest(event)}`, sender: event.operator.openId ?? event.operator.userId ?? "unknown",
+      threadId, scope: "group", groupId: `document:${event.fileToken}`, text, event: { type: "comment", data: { ...event } }, reply: replyRoute });
+    this.context.checkpoint(threadId, true);
+  }
+  async webhook(type: string, event: unknown) {
+    const botIdentity = this.channel.botIdentity;
+    if (!this.strictReceipt || !botIdentity) throw Error("webhook_not_active");
+    if (type === "im.message.receive_v1") {
+      const raw = event as RawMessageEvent;
+      if (raw.sender?.sender_type === "app") return;
+      const message = await normalize(raw, { botIdentity, stripBotMentions: true, includeRaw: true,
+        fetchSubMessages: async mid => {
+          const response = await this.channel.rawClient.im.v1.message.get({ path: { message_id: mid } });
+          return (response.data?.items ?? []) as import("@larksuiteoapi/node-sdk").ApiMessageItem[];
+        } });
+      if (message.chatType !== "p2p" && !message.mentionedBot) return;
+      return this.receive(message);
+    }
+    if (type === "card.action.trigger") {
+      const card = normalizeCardAction(event as RawCardActionEvent, { includeRaw: true });
+      if (!card) throw Error("invalid_card");
+      return this.cardAction(card);
+    }
+    if (type === "drive.notice.comment_add_v1") {
+      const comment = normalizeComment(event as RawCommentEvent, { includeRaw:true });
+      if (comment) await this.comment(comment);
+      return;
+    }
+    if (type === "im.message.reaction.created_v1" || type === "im.message.reaction.deleted_v1") {
+      const reaction = normalizeReaction(event as RawReactionEvent, type.endsWith("created_v1") ? "added" : "removed", { includeRaw:true });
+      if (reaction) await this.reaction(reaction);
+      return;
+    }
+    throw Error("unsupported_feishu_event");
+  }
+  async stop(): Promise<void> { if (receiver === this) receiver = undefined; for (const unsubscribe of this.unsubscribers.splice(0)) if (typeof unsubscribe === "function") unsubscribe(); for (const stream of this.streams.values()) stream.finish(); await this.channel.disconnect(); }
   async activity(route: ReplyRoute, active: boolean, activityKey: string) {
     return feishuActivity(this.channel, this.context, this.appId, route, active, activityKey);
   }

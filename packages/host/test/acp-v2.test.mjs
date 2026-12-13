@@ -132,6 +132,10 @@ test("OpenCode 2 preserves native child attribution, commands, context annotatio
         event.notification.method === "opencode/session/child_update",
     ),
   );
+  const goals = events.map(event => event.notification?.params?.update)
+    .filter(update => update?.sessionUpdate === "session_info_update")
+    .map(update => update._meta["opencode/goal"]);
+  assert.deepEqual(goals, [{ objective: "Review", status: "active" }, null]);
   assert.deepEqual(
     events.find((event) => event.type === "usage"),
     {
@@ -159,7 +163,7 @@ test("OpenCode 2 preserves native child attribution, commands, context annotatio
   assert.deepEqual(
     log.find((entry) => entry.method === "initialize").params.clientCapabilities
       .session,
-    { compaction: {} },
+    { compaction: {}, notices: {} },
   );
   assert.deepEqual(
     log.find((entry) => entry.method === "session/prompt").params.prompt[0],
@@ -269,4 +273,35 @@ test("retired OpenCode 1 is rejected before creating or modifying native session
   const { agent, entries } = await setup(t, { env: { ACP_V2_VERSION: "1.18.35" } });
   await assert.rejects(agent.connect(), /opencode_version_unsupported/);
   assert.deepEqual((await entries()).map((entry) => entry.method), ["initialize"]);
+});
+
+test("a native fork and its source use independent, stable product tool bindings", async t => {
+  const { AcpHostToolBridgeServer } = await import("../dist/acp/index.js");
+  const bridge = new AcpHostToolBridgeServer();
+  t.after(() => bridge.close());
+  const specs = [];
+  const both = Promise.withResolvers();
+  const provider = {
+    async prepare(input) {
+      const prepared = await bridge.prepare(input);
+      specs.push(JSON.stringify(prepared.mcpServer));
+      // The protocol fixture does not launch MCP. Hold the second request
+      // until the other branch also has a bridge.
+      if (specs.length === 3) both.resolve();
+      return { ...prepared, toolsListed: specs.length === 2 ? both.promise : Promise.resolve() };
+    },
+  };
+  const { agent, entries } = await setup(t, { toolBridgeProvider: provider });
+  const tools = [{ name: "record", description: "Record", inputSchema: { type: "object" }, execute: async () => ({ success: true, contentItems: [] }) }];
+  const one = sessionId => run(agent, { sessionId, tools, input: "run" });
+  assert.equal((await one("source")).at(-1).outcome.status, "completed");
+  await agent.sessions.fork("source", "branch");
+  const [first, second] = await Promise.all([one("source"), one("branch")]);
+  for (const events of [first, second]) assert.equal(events.at(-1).outcome.status, "completed");
+  assert.equal((await one("branch")).at(-1).outcome.status, "completed");
+  // The two callbacks cannot share OpenCode's process-wide Code Mode catalog.
+  assert.equal((await entries()).filter(e => e.method === "initialize").length, 2);
+  assert.ok(specs[0] !== specs[3]);
+  assert.equal(specs.slice(1, 3).filter(s => s === specs[0]).length, 1);
+  assert.equal(specs.slice(1, 3).filter(s => s === specs[3]).length, 1);
 });

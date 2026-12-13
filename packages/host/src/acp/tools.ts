@@ -7,6 +7,7 @@ export interface HostToolDescriptor {
   name: string;
   description: string;
   inputSchema: JsonObject;
+  outputSchema?: JsonObject;
   annotations?: ToolAnnotations;
   liveness?: unknown;
 }

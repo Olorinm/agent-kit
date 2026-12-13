@@ -179,8 +179,8 @@ export function allowEgress(url, method, credentials = undefined, endpoints = un
  }
  // Bootstrap package fetches. Publishing and arbitrary destinations remain denied.
  if (u.hostname === 'storage.googleapis.com' && ['GET', 'HEAD'].includes(method) && !u.search)
-  return ['/antigravity-public/antigravity-cli/1.5.20-6722198040346624/linux-x64/cli_linux_x64.tar.gz',
-   '/antigravity-public/antigravity-cli/1.5.20-6722198040346624/linux-arm/cli_linux_arm64.tar.gz'].includes(u.pathname);
+  return ['/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-x64/cli_linux_x64.tar.gz',
+   '/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-arm/cli_linux_arm64.tar.gz'].includes(u.pathname);
  if(u.hostname==='registry.npmjs.org')return ['GET','HEAD'].includes(method)&&!u.search;
  // Python packages, read-only: the index and the files it points to.
  if(u.hostname==='pypi.org')return ['GET','HEAD'].includes(method)&&!u.search&&/^\/(simple|pypi)\/./.test(u.pathname);

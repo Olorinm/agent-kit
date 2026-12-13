@@ -9,6 +9,7 @@ import {
   OpenClawGatewayError,
 } from "../dist/openclaw/index.js";
 import { MemoryBindingStore, FileBindingStore } from "../dist/index.js";
+import { createNativeRuntime } from "../dist/service/index.js";
 import { startOpenClawFixture } from "./fixtures/openclaw-gateway.mjs";
 const request = {
   sessionId: "product-session",
@@ -410,3 +411,53 @@ for (const ignoreCancel of [false, true]) {
     }
   });
 }
+
+test("Gateway questions require owner opt-in and correlate, deduplicate and cancel private inputs", { timeout: 10000 }, async t => {
+  const gateway = await startOpenClawFixture();
+  const off = new OpenClawAgent(gateway);
+  const background = [], asked = [];
+  const agent = new OpenClawAgent({ ...gateway, questionInput: true,
+    onSessionNotification: (_, method) => background.push(method) });
+  t.after(async () => { off.close(); agent.close(); await gateway.close(); });
+  await off.client.ensureConnected();
+  await agent.client.ensureConnected();
+  const [disabled, enabled] = gateway.calls.filter(row => row.method === "connect");
+  assert.ok(disabled.params.caps.includes("no-question-input"));
+  assert.ok(!enabled.params.caps.includes("no-question-input"));
+  const onInteraction = async interaction => {
+    asked.push(interaction);
+    return { answers: { choices: ["a", "b"] } };
+  };
+  for (const input of ["QUESTION", "SECRET QUESTION"]) {
+    const events = await Array.fromAsync(agent.run({ ...request, input, onInteraction }));
+    assert.equal(events.at(-1).outcome.status, "completed");
+    assert.ok(!events.some(e => e.notification?.method?.startsWith("question.")));
+  }
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].kind, "questions");
+  assert.equal(asked[0].questions[0].id, "choices");
+  assert.equal(asked[0].questions[0].options[0].value, "a");
+  const replies = gateway.calls.filter(row => row.method === "question.resolve");
+  assert.equal(replies.length, 2);
+  assert.deepEqual(replies[0].params.answers, { answers: { choices: ["a", "b"] } });
+  assert.equal(replies[1].params.cancel, true);
+  assert.ok(!background.includes("question.requested"));
+});
+
+test("HTTP question support follows owner opt-in and the connected Gateway inventory", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "gateway-questions-"));
+  const gateway = await startOpenClawFixture({
+    features: { methods: ["question.resolve"], events: ["question.requested"] },
+  });
+  t.after(async () => { await gateway.close(); await rm(cwd, { recursive: true, force: true }); });
+  for (const questionInput of [false, true]) {
+    const runtime = createNativeRuntime({
+      id: "gateway", kernel: "openclaw", cwd, options: { url: gateway.url, token: gateway.token, questionInput },
+    }, cwd);
+    try {
+      const live = await runtime.discover();
+      assert.equal(live.capabilities.features["interactions.questions"].status, questionInput ? "supported" : "unsupported");
+      assert.equal(runtime.capabilities.features["interactions.questions"].status, questionInput ? "conditional" : "unsupported");
+    } finally { await runtime.close(); }
+  }
+});

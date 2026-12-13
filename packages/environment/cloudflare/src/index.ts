@@ -2,6 +2,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { UUID, equalSecret, signAccess, verifyAccess, createSpec, lifetime, strings, codexAuthUsers } from "./security.mjs";
 import { allowEgress, githubDestination, githubDownload, anthropicEndpoint, accountRefusal, modelAccounts, modelCredentials, MODEL_SERVICES } from "./egress.mjs";
 import { CREDENTIAL_ID, GOOGLE_API_HOST, parseModelCredential, credentialView, needsRefresh, refreshOpenAiToken, injectOpenAiAuth, injectGoogleAuth, injectServiceAuth, placeholderAuth, installGuestAuth } from "./credentials.mjs";
+import { maintenance, rotate, checkArchive } from "./rotation.mjs";
 import { installAge, archiveAgent } from "./backup";
 
 interface Env {
@@ -12,6 +13,7 @@ interface Env {
   ACCESS_SIGNING_KEY: string;
   MAX_ENVIRONMENTS: string;
   BACKUPS: R2Bucket;
+  BACKUP_POLICY?: string;
   BACKUP_RECIPIENT: string;
   AGE_KEY: string;
   AGE_SHA256: string;
@@ -462,15 +464,30 @@ export class AgentSandbox extends DurableObject<Env> {
     await this.ctx.storage.put("runtime",usage);return usage;
   }
   private async backup(r: RecordData) {
-    const last=await this.ctx.storage.get<{createdAt:number;version?:number}>("backup");
-    if(last?.version===2&&new Date(last.createdAt).toISOString().slice(0,10)===new Date().toISOString().slice(0,10))return;
+    const last=await this.ctx.storage.get<{createdAt:number;version?:number;key:string;snapshot?:string;restoredAt?:number}>("backup");
+    const rolling=this.env.BACKUP_POLICY==="rolling";
+    const scope="rolling/agents/"+r.id+"/";
+    let action=rolling ? maintenance(r,last,Date.now()) : "archive";
+    if (rolling && last && action!=="archive") {
+      try { await checkArchive(this.env.BACKUPS,scope,last.key); }
+      catch { action="archive"; }
+      if (action==="skip") return;
+    }
+    if(!rolling&&last?.version===2&&new Date(last.createdAt).toISOString().slice(0,10)===new Date().toISOString().slice(0,10))return;
     if(r.status!=="paused"||!r.snapshot||this.container.running)throw new ApiError("backup_requires_paused");
     this.container.start({containerSnapshot:{id:r.snapshot.id},entrypoint:["sh","-c","exec sleep infinity"],enableInternet:false,instance:{vcpu:2,memoryMib:6144,diskMb:10000}});
     await this.container.setInactivityTimeout(300000);
     try {
+      if (action==="renew" && last) {
+        // Restore within the 30-day TTL. Never start Host or export an unchanged filesystem.
+        if ((await (await this.container.exec(["true"])).output()).exitCode!==0) throw Error("refresh_failed");
+        await this.ctx.storage.put("backup",{...last,restoredAt:Date.now()});
+        return;
+      }
       await installAge(this.container,this.env.BACKUPS,this.env.AGE_KEY,this.env.AGE_SHA256);
-      const saved=await archiveAgent(this.container,this.env.BACKUPS,r.id,this.env.BACKUP_RECIPIENT);
-      await this.ctx.storage.put("backup",saved);
+      const saved=await archiveAgent(this.container,this.env.BACKUPS,r.id,this.env.BACKUP_RECIPIENT,rolling);
+      if (rolling) await rotate(this.env.BACKUPS,this.ctx.storage,scope,saved.key,{backup:{...saved,snapshot:r.snapshot.id}});
+      else await this.ctx.storage.put("backup",saved);
       console.log(JSON.stringify({event:"agent_backup_complete",environment:r.id,bytes:saved.bytes}));
     } finally {await this.container.destroy();}
   }
@@ -565,7 +582,7 @@ export class AgentSandbox extends DurableObject<Env> {
       if(url.pathname==="/maintenance"&&request.method==="POST")return this.change(async()=>{
         const r=await this.record();if(r.status!=="paused")return json({skipped:true});
         const last=await this.ctx.storage.get<{createdAt:number;version?:number}>("backup");
-        if(last?.version===2&&Date.now()-last.createdAt<20*3600000)return json({skipped:true});
+        if(this.env.BACKUP_POLICY!=="rolling"&&last?.version===2&&Date.now()-last.createdAt<20*3600000)return json({skipped:true});
         await this.backup(r);return json({ok:true});
       });
       if (url.pathname === "/destroy" && request.method === "DELETE") {

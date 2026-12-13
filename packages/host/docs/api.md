@@ -59,6 +59,8 @@ try {
 
 `tools` contains `name`, `description`, `inputSchema` and an `execute(input, context)` callback. Optional `namespace` uses Codex 0.162 native tool groups. Each execution receives the product session/run IDs, native thread/turn IDs, `callId` and an abort signal. Return `{ success, contentItems }`, using native `inputText` or `inputImage` content. The product validates tool arguments, checks business authorization and decides whether an operation needs approval. See the file editor's `edit_document` handler.
 
+A product tool can also declare `outputSchema` and return `structuredContent` alongside `contentItems`. Keep a useful text or image fallback for clients that only consume content blocks. Codex negotiates structured results per invocation. Claude and ACP use MCP, which requires a JSON object for structured results. Pi retains product result details on `tool.finished` and supplies native content blocks to the model. A tool output schema is separate from a model's final-answer format.
+
 `onRequest(request, context)` handles native interactions without losing their specific fields:
 
 | Native request | Expected response |

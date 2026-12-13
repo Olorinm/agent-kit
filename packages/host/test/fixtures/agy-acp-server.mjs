@@ -79,13 +79,14 @@ async function handle({ id, method, params, result }) {
       load: {},
       list: {},
       additionalDirectories: {},
+      ...(process.env.AGY_FORK ? { fork: {} } : {}),
     };
     return reply(id, {
       protocolVersion: 1,
       agentCapabilities: {
         loadSession: true,
         load_session: true,
-        promptCapabilities: { image: true, audio: false, embeddedContext: true },
+        promptCapabilities: { image: true, audio: !!process.env.AGY_FORK, embeddedContext: true },
         sessionCapabilities,
         session_capabilities: sessionCapabilities,
         auth: { logout: {} },
@@ -115,6 +116,11 @@ async function handle({ id, method, params, result }) {
       modes: { currentModeId: state.mode, availableModes: modes.map((mode) => ({ id: mode, name: mode })) },
       configOptions: options(state),
     });
+  }
+  if (method === "session/fork" && process.env.AGY_FORK) {
+    const sessionId = "fork-" + params.sessionId;
+    sessions.set(sessionId, { ...sessions.get(params.sessionId) });
+    return reply(id, { sessionId });
   }
   if (method === "session/close") return reply(id, {});
   if (method === "session/list")

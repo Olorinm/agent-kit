@@ -108,6 +108,7 @@ export class AcpHostToolBridgeServer implements AcpHostToolBridgeProvider {
           name: descriptor.name,
           description: descriptor.description,
           inputSchema: descriptor.inputSchema,
+          outputSchema: descriptor.outputSchema,
           annotations: descriptor.annotations,
           liveness: descriptor.liveness,
         })),

@@ -18,6 +18,7 @@ export const toolSchema = z
     name: z.string().min(1).max(160),
     description: z.string().max(20_000),
     inputSchema: z.json(),
+    outputSchema: z.record(z.string(), z.json()).optional(),
     annotations: z.object({
       title: z.string().optional(), readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional(),
       idempotentHint: z.boolean().optional(), openWorldHint: z.boolean().optional(),
@@ -149,6 +150,7 @@ export type PendingCall = z.infer<typeof callSchema>;
 export const productResultSchema = z
   .object({
     success: z.boolean(),
+    structuredContent: z.json().optional(),
     contentItems: z.array(
       z.discriminatedUnion("type", [
         z.object({ type: z.literal("inputText"), text: z.string() }).strict(),

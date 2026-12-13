@@ -42,8 +42,39 @@ def consistent_databases(roots, stage):
     return copies
 
 
-def write_archive(config, roots, stage, archive, created):
+def content_digest(config, roots, copies):
+    # Cover exactly the stable files (including a consistent copy of each database).
+    # Exclude timestamps, WALs, the generated inventory and randomized age ciphertext.
+    digest = hashlib.sha256()
+    def add(value):
+        digest.update(json.dumps(value, separators=(',', ':')).encode() + b'\0')
+    add([config['recipient'], config['source'], config['paths']])
+    def visit(path):
+        if path.name.endswith(('-shm', '-wal')) or any(fnmatch.fnmatch(part, pattern)
+                for part in path.parts for pattern in config.get('exclude', [])):
+            return
+        add([str(path), path.lstat().st_mode])
+        if path.is_symlink():
+            add(os.readlink(path))
+        elif path.is_dir():
+            for entry in sorted(path.iterdir()):
+                visit(entry)
+        elif path.is_file():
+            contents = hashlib.sha256()
+            with copies.get(str(path), path).open('rb') as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b''):
+                    contents.update(block)
+            add(contents.hexdigest())
+    for root in roots:
+        visit(root)
+    return digest.hexdigest()
+
+
+def write_archive(config, roots, stage, archive, created, previous=None):
     copies = consistent_databases(roots, stage)
+    fingerprint = content_digest(config, roots, copies) if previous is not None else None
+    if fingerprint and fingerprint == previous:
+        return fingerprint
     inventory = stage / 'inventory.json'
     inventory.write_text(json.dumps({'format': 'mau-server-backup-v1', 'createdAt': created.isoformat(), 'source': config['source'],
                                      'paths': config['paths'], 'sqliteConsistent': len(copies)}, indent=2))
@@ -73,9 +104,10 @@ def write_archive(config, roots, stage, archive, created):
         process.kill()
         process.wait()
         raise
+    return fingerprint
 
 
-def main(config_file):
+def main(config_file, previous=None):
     os.umask(0o077)
     config = json.loads(pathlib.Path(config_file).read_text())
     roots = [pathlib.Path(path) for path in config['paths']]
@@ -86,8 +118,11 @@ def main(config_file):
         with tempfile.TemporaryDirectory(prefix='backup-') as work:
             stage = pathlib.Path(work)
             archive = stage / 'archive.tar.gz.age'
-            write_archive(config, roots, stage, archive, created)
-            tiers = ['daily'] + (['weekly'] if created.weekday() == 6 else [])
+            fingerprint = write_archive(config, roots, stage, archive, created, previous)
+            if fingerprint and fingerprint == previous:
+                print(json.dumps({'event': 'backup_unchanged', 'digest': fingerprint}))
+                return
+            tiers = ['rolling'] if previous is not None else ['daily'] + (['weekly'] if created.weekday() == 6 else [])
             manifest = {'format': 'age-v1-chunks', 'source': config['source'], 'createdAt': created.isoformat(),
                         'recipient': config['recipient'], 'encryptedBytes': archive.stat().st_size, 'parts': []}
             with archive.open('rb') as stream:
@@ -99,14 +134,15 @@ def main(config_file):
             # The ingress commits a manifest only when every part it names is present.
             for tier in tiers:
                 upload(config, f'{tier}/{config["source"]}/{stamp}/manifest.json', json.dumps(manifest, separators=(',', ':')).encode())
-    print(json.dumps({'event': 'backup_success', 'source': config['source'], 'encryptedBytes': manifest['encryptedBytes'], 'tiers': tiers}))
+    print(json.dumps({'event': 'backup_success', 'digest': fingerprint, 'source': config['source'], 'encryptedBytes': manifest['encryptedBytes'], 'tiers': tiers}))
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
+    rolling = len(sys.argv) == 4 and sys.argv[2] == '--rolling'
+    if len(sys.argv) != 2 and not rolling:
         sys.exit(__doc__)
     try:
-        main(sys.argv[1])
+        main(sys.argv[1], sys.argv[3] if rolling else None)
     except Exception as error:
         print(json.dumps({'event': 'backup_failed', 'type': type(error).__name__}), file=sys.stderr)
         sys.exit(1)

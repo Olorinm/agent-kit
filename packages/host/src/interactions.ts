@@ -14,7 +14,7 @@ export interface InteractionChoice {
 export interface Question {
   id: string;
   title: string;
-  options?: Array<{ label: string; description?: string }>;
+  options?: Array<{ label: string; description?: string; value?: string }>;
   multiple?: boolean;
   secret?: boolean;
 }
@@ -192,7 +192,7 @@ export function describeInteraction(native: NativeRequest): Interaction {
     );
   }
   if (
-    ["item/tool/requestUserInput", "AskUserQuestion", "clarify", "pi/extension_ui_request"].includes(
+    ["item/tool/requestUserInput", "AskUserQuestion", "question.requested", "clarify", "pi/extension_ui_request"].includes(
       method,
     )
   ) {
@@ -202,11 +202,11 @@ export function describeInteraction(native: NativeRequest): Interaction {
       questions = [source];
     return {
       kind: "questions",
-      title: "Answer questions",
+      title: method === "question.requested" ? string(p.message, "Answer questions") : "Answer questions",
       native,
       questions: questions.map((q, i) => ({
         id: string(
-          q.id,
+          method === "question.requested" ? q.questionId : q.id,
           string(
             q.qid,
             method === "AskUserQuestion"
@@ -221,6 +221,8 @@ export function describeInteraction(native: NativeRequest): Interaction {
                 ? { label: o }
                 : {
                     label: string(object(o).label),
+                    ...(method === "question.requested" && typeof object(o).value === "string"
+                      ? { value: String(object(o).value) } : {}),
                     description: string(object(o).description),
                   },
             )
@@ -295,6 +297,7 @@ export function answerInteraction(
     return { decision: selected?.id ?? "cancel" };
   }
   if (interaction.kind === "questions") {
+    if (method === "question.requested" && cancel) return { cancel: true };
     if (cancel)
       return method === "AskUserQuestion"
         ? { behavior: "deny", message: "Questions cancelled" }
@@ -302,6 +305,13 @@ export function answerInteraction(
     if (!("answers" in answer)) throw new Error("interaction_answers_required");
     for (const q of interaction.questions ?? [])
       if (!(q.id in answer.answers)) throw new Error(`missing_answer:${q.id}`);
+    if (method === "question.requested") {
+      const values = (interaction.questions ?? []).map(q => {
+        const value = answer.answers[q.id]!;
+        return [q.id, Array.isArray(value) ? value : [value]];
+      });
+      return { answers: { answers: Object.fromEntries(values) } };
+    }
     if (method === "item/tool/requestUserInput")
       return {
         answers: Object.fromEntries(

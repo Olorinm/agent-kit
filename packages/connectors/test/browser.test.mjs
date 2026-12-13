@@ -33,6 +33,16 @@ test("the connector runs its native platform binary and bundled skills with a pr
   assert.match(result.stdout, /snapshot/);
 });
 
+test("short-lived guide commands get EOF without an empty write and real input is delivered", async () => {
+  const run = runAgentBrowser(() => process.execPath);
+  const options = { cwd: process.cwd(), env: {}, timeout: 10000, signal: AbortSignal.timeout(10000) };
+  const echo = ["-e", "process.stdin.pipe(process.stdout)"];
+  assert.equal((await run(echo, options)).stdout, "");
+  assert.equal((await run(echo, { ...options, input: "fixture" })).stdout, "fixture");
+  const quick = await run(["-e", "process.exit(0)"], options);
+  assert.equal(quick.code, 0);
+});
+
 /** Fake agent-browser: one remote page per session, recording every invocation with its environment. */
 function fakeCli() {
   const calls = [];

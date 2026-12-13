@@ -27,5 +27,6 @@ export function channelModule(kind: string): ChannelModule {
 }
 
 /** Built-in owner surfaces; Router registers them itself (not part of the connection configuration). */
+export { feishuEvents } from "./feishu/index.js";
 export { WebChannel } from "./web/index.js";
 export { RoomChannel } from "./room/index.js";

@@ -5,11 +5,41 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
-## [Unreleased]
+## [0.11.0-alpha.33] - 2026-12-13
+
+- Host keeps ACP tools bound to their own sessions across forks and concurrent runs. OpenCode 2 uses separate processes when the product tool scope changes.
+- Connectors avoids writing an empty input to short-lived browser commands that can already have exited.
+- Router accepts queued Feishu events for a configured external receiver. Ordinary connections keep using the native WebSocket transport.
+- Environment adds optional rolling archives with checksum verification before rotation and skips redundant exports of unchanged snapshots. Daily and weekly backups remain the default.
+- Add a local privacy check for release trees and distributable archives.
+
+## [0.11.0-alpha.32] - 2026-12-12
+
+- Host refreshes Codex 0.177.3, Claude Agent SDK 0.3.346, Pi 1.10.0, OpenCode 2.5.1, Kimi Code 2.10.0 and Antigravity 1.5.30. DeepSeek Harness stays on 0.2.2-rc.5.
+- Host supports structured tool results, paginated Codex turn metadata, Claude and Pi session titles and local Claude archive and restore. Kimi retry notices stay separate from assistant text. OpenCode goal updates retain their native metadata.
+- Host maps Hermes 1.0.2 cumulative session usage and adds opt-in OpenClaw 2026.12.10 text and choice questions. Gateway sessions for these two integrations were verified with protocol fixtures only.
+- Environment updates the Cloudflare example to the same Codex and Antigravity versions and aligns agent-browser with the Connectors pin of 0.45.0.
+
+## [0.11.0-alpha.31] - 2026-12-10
 
 - Host provisions per-kernel ask, automatic review, and bypass runtimes. Clients can discover the supported modes for a profile and inspect each live variant. Codex applies the requested sandbox and reviewer on new and resumed sessions.
 
-- Router keeps existing allow and deny choice IDs and supports explicit session grants and forwarded approval outcomes. Explicit Host replacement starts new native contexts while preserving the worker identity used for message delivery.
+## [0.11.0-alpha.30] - 2026-12-08
+
+- Router starts fresh native contexts after an explicit Host replacement while keeping the same worker for queued messages.
+
+## [0.11.0-alpha.29] - 2026-12-08
+
+- Router keeps existing allow and deny choice IDs and supports explicit session grants and forwarded approval outcomes.
+
+## [0.11.0-alpha.28] - 2026-12-05
+
+- The native provider compares canonical paths: a root reached through a link itself (macOS `/var`, a linked home) no longer makes every file of its environments count as outside them.
+
+## [0.11.0-alpha.27] - 2026-12-05
+
+- Agent Environment's `native` provider runs each environment as one command on the machine that runs the provider, in a directory of its own, with no container and no isolation: creation and resume start the workload, pause and destroy stop it, a workload that ended by itself is `unknown`, and files stay inside the environment's directory. `EnvironmentInfo` reports that `directory`.
+- Host reports the kernels this machine can actually run: `availableKernels()` starts each runtime's `inspect()` once and keeps the ones that report available, so SDK-backed Claude and embedded Pi count without a command.
 
 ## [0.11.0-alpha.26] - 2026-11-29
 

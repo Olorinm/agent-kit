@@ -1,4 +1,5 @@
 /** Public embedding API. Router remains independently runnable via agent:service. */
+import { feishuEvents } from "./service/channels.js";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { ManagedService, createManagedApp, type ServiceConfig, type ServiceDependencies } from "./service/managed.js";
@@ -18,7 +19,7 @@ export function createRouter(config: ServiceConfig, options: {
   let closing: Promise<void> | undefined;
   let closed = false;
   return {
-    service, connections, app: createManagedApp(service, routes.router),
+    service, connections, feishuEvents, app: createManagedApp(service, routes.router),
     /** Host links: pairing codes, the linked machines and their state changes (`HostLinks`). */
     hostLinks: service.hostLinks,
     /** Event socket upgrade (ADR 0005 8.4) and host link socket upgrade; true when handled. */

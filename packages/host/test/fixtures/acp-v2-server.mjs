@@ -143,6 +143,8 @@ for await (const line of createInterface({ input: process.stdin })) {
           },
         },
       });
+      for (const goal of [{ objective: "Review", status: "active" }, null])
+        update(sessionId, { sessionUpdate: "session_info_update", _meta: { "opencode/goal": goal } });
       text(sessionId, input);
       reply({
         stopReason: "end_turn",

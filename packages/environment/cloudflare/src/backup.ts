@@ -41,13 +41,13 @@ export async function installAge(c:Container,bucket:R2Bucket,key:string,expected
  const sha=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');if(sha!==expected)throw Error('backup_program_integrity');
  const result=await(await c.exec(['node','-e',"const fs=require('fs');let b=[];process.stdin.on('data',c=>b.push(c));process.stdin.on('end',()=>{fs.writeFileSync('/usr/local/bin/age',Buffer.concat(b),{mode:0o755})});"],{stdin:new Blob([bytes]).stream()})).output();if(result.exitCode!==0)throw Error('backup_program_install');
 }
-export async function archiveAgent(c:Container,bucket:R2Bucket,id:string,recipient:string) {
+export async function archiveAgent(c:Container,bucket:R2Bucket,id:string,recipient:string,rolling=false) {
  if(!/^age1[0-9a-z]{58}$/.test(recipient))throw Error('backup_recipient_invalid');
- const date=new Date(),name=date.toISOString().slice(0,10)+'-'+crypto.randomUUID(),prefixes=[`daily/agents/${id}/${name}/`,...(date.getUTCDay()===0?[`weekly/agents/${id}/${name}/`]:[])];
+ const date=new Date(),name=date.toISOString().slice(0,10)+'-'+crypto.randomUUID(),prefixes=rolling ? [`rolling/agents/${id}/${name}/`] : [`daily/agents/${id}/${name}/`,...(date.getUTCDay()===0?[`weekly/agents/${id}/${name}/`]:[])];
  const p=await c.exec(['python3','-c',archiveScript],{env:{RECIPIENT:recipient},stderr:'ignore',signal:AbortSignal.timeout(180000)});
  const parts:{name:string;bytes:number;sha256:string}[]=[];let buffer=new Uint8Array(16*1024*1024),used=0,total=0;
  const save=async()=>{if(!used)return;const bytes=buffer.slice(0,used),sha256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join(''),name=String(parts.length).padStart(5,'0')+'.agepart';
-  for(const prefix of prefixes)await bucket.put(prefix+name,bytes,{sha256,onlyIf:{etagDoesNotMatch:'*'},customMetadata:{sha256}});parts.push({name,bytes:used,sha256});used=0;
+  for(const prefix of prefixes)if(!await bucket.put(prefix+name,bytes,{sha256,onlyIf:{etagDoesNotMatch:'*'},customMetadata:{sha256}}))throw Error('part_exists');parts.push({name,bytes:used,sha256});used=0;
  };
  try {
   const reader=p.stdout!.getReader();
@@ -56,7 +56,7 @@ export async function archiveAgent(c:Container,bucket:R2Bucket,id:string,recipie
   }
   await save();if(await p.exitCode!==0||!parts.length)throw Error('backup_failed');
   const manifest=JSON.stringify({format:'age-v1-chunks',source:'agents',archiveVersion:2,archiveRoots:['/home/user','/projects','/workspace'],environmentId:id,createdAt:date.toISOString(),recipient,encryptedBytes:total,parts});
-  for(const prefix of prefixes)await bucket.put(prefix+'manifest.json',manifest,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
+  for(const prefix of prefixes)if(!await bucket.put(prefix+'manifest.json',manifest,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}}))throw Error('manifest_exists');
   return {version:2,createdAt:Date.now(),key:prefixes[0]+'manifest.json',bytes:total};
  }catch(error){p.kill();throw error;}
 }

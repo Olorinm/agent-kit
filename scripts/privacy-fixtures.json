@@ -1,0 +1,28 @@
+{
+  "04d4aa00339241fc4c33a4e2a04f43b25cd9b96aee2c3414a1d8a584a56a97e6": [
+    "skills/lark-im/references/lark-im-reactions.md"
+  ],
+  "20175499f4771746610dba3a601cf4c15907fcd122e92ef91c15e16868739021": [
+    "packages/router/docs/architecture/decisions/0005-owner-ledger.md"
+  ],
+  "2b539519b8cab96eeeb571edc57ce36b18e0b59efbf7be8e9856477f5f913ab6": [
+    "packages/router/docs/architecture/decisions/0005-owner-ledger.md"
+  ],
+  "7c0d460b3ce9a2f75582f44232ba9c9ef8fb5608c0e3ecd2bb282ee8032cb47a": [
+    "packages/router/docs/architecture/decisions/0005-owner-ledger.md"
+  ],
+  "83863b63821e5d3bb1ae87e253b8aab42a79e1abae70bdccd2ecb0d1330e2f48": [
+    "packages/environment/cloudflare/test/security.test.mjs"
+  ],
+  "e1a3d6f28f5b36e1087d0f4a1eac35252b60f04bed652d9349727d444e80aa86": [
+    "skills/lark-approval/references/lark-approval-instance-form-control-parameters.md"
+  ],
+  "f755084983588d5288a6f28308a23ce62c884345545283da9bc07bad71f2ef32": [
+    "skills/lark-base/references/lark-base-app-block-data-config.md"
+  ],
+  "f8b378743e52f11768cdef65a76288dca1dcc3fb58bb1379282cf666d168b5ac": [
+    "dist/channels/weixin/vendor/upstream.json",
+    "packages/router/src/channels/weixin/vendor/upstream.json",
+    "src/channels/weixin/vendor/upstream.json"
+  ]
+}
