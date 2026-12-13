@@ -16,6 +16,7 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await c
 const owner = "@alice:example.test", other = "@bob:example.test", root = "/_agent-router/v1", enc = encodeURIComponent;
 const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 class Host implements HostPort {
+  restricted = false;
   identity = "fixture-host";
   starts: Parameters<HostPort["start"]>[0][] = [];
   runs = new Map<string, HostRun>();
@@ -39,10 +40,11 @@ async function until<T>(read: () => T | Promise<T>, predicate: (value: T) => boo
   const deadline = Date.now() + ms;
   for (;;) { const value = await read(); if (predicate(value)) return value; if (Date.now() > deadline) throw new Error(`timed out: ${JSON.stringify(value)}`); await new Promise((r) => setTimeout(r, 25)); }
 }
-async function setup(overrides: Partial<ServiceConfig> = {}) {
+async function setup(overrides: Partial<ServiceConfig> = {}, restricted = false) {
   const stateDir = mkdtempSync(join(tmpdir(), "ledger-web-att-"));
   cleanup.push(() => rmSync(stateDir, { recursive: true, force: true }));
   const host = new Host(), extensions = new Map<string, ServiceExtension>();
+  host.restricted = restricted;
   const service: ManagedService = new ManagedService({ serverName: "example.test", publicUrl: "https://example.test/_agent-router/v1",
     stateDir, ...overrides }, {
     authenticate: async (token) => { if (token === "alice") return owner; if (token === "bob") return other; throw new Error("bad_credentials"); },
@@ -87,6 +89,15 @@ const key = "01JC9Z7Q4M0000000000000001";
 const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from("pixels")]);
 
 describe("web send with attachments", () => {
+  it.each(["看图", ""])("keeps a linked Host's text verbatim alongside the file (%j)", async (text) => {
+    const t = await setup({}, true);
+    const image = (await t.upload(png, "image/png", "private.png")).data;
+    await t.send({ idempotencyKey: key, text, attachments: [image.attachmentId] });
+    await until(() => t.host.starts.length, (n) => n === 1);
+    expect(t.host.starts[0]!.input).toBe(text);
+    expect(t.host.starts[0]!.attachments).toEqual([{ name: "private.png", mediaType: "image/png", data: png.toString("base64") }]);
+  });
+
   it("binds uploads to the message, renders them with URLs and hands them to the Host as media", async () => {
     const t = await setup();
     const image = (await t.upload(png, "image/png", "截图.png")).data, doc = (await t.upload(Buffer.from("%PDF-1"), "application/pdf", "a.pdf")).data;

@@ -6,6 +6,8 @@ import { idSchema } from "./protocol.js";
 
 /** Largest frame either side of a host link sends or accepts. */
 export const LINK_FRAME_LIMIT = 16 * 1024 * 1024;
+// Room for the HTTP run contract's 30 MiB attachments encoded in base64 plus JSON.
+const LINK_REQUEST_LIMIT = 44_000_000;
 const ROUTER_BASE = "/_agent-router/v1";
 
 /** What `agent-host link` stores in `<stateDirectory>/link.json`; `credential` is the device's secret. */
@@ -122,7 +124,7 @@ export function connectHostLink(
   const open = () => {
     if (closed) return;
     const ws = (socket = new WebSocket(target, { headers: { authorization: `Bearer ${options.credential}` },
-      maxPayload: LINK_FRAME_LIMIT, handshakeTimeout: 15_000 }));
+      maxPayload: LINK_REQUEST_LIMIT, handshakeTimeout: 15_000 }));
     let refused = false, silence = 30_000, watchdog: NodeJS.Timeout | undefined;
     const heard = () => {
       clearTimeout(watchdog);

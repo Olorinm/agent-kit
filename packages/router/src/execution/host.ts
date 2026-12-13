@@ -39,7 +39,7 @@ export const HOST_OFFLINE = "host_offline";
 export interface HostPort {
   identity?: string;
   supportsRunLookup?: boolean;
-  /** Messages only: a run is sent without instructions, tools, native input items, tool output or attachments. */
+  /** Messages only: a run is sent without instructions, tools, native input items or tool output. */
   restricted?: boolean;
   /** Set on a Host that connects to Router by itself; false while it is not connected. Work waits in the queue meanwhile. */
   online?(): boolean;

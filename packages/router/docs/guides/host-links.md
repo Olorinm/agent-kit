@@ -4,9 +4,9 @@ An agent's Host normally has an address Router can call. A host link is for the 
 without a public address connects to Router, keeps the connection open, and Router sends its Host requests through
 it. The machine's side is described in the Host package (`docs/host-link.md`).
 
-A linked Host takes messages only. Router sends it no instructions, tools, native input items, tool output or
-attachments, and the Host refuses them. Router cannot read or write its files, manage its native sessions or call its
-native extension.
+A linked Host accepts messages and can opt into receiving attachment bytes. The Host chooses where to store them.
+The link refuses instructions, tools, native input items and tool output. Router cannot access workspace file
+routes, manage native sessions or call the native extension.
 
 ## Flow
 
@@ -53,7 +53,8 @@ through unauthenticated.
 
 ## The link socket
 
-Text frames of JSON, at most 16 MiB each.
+JSON text frames are limited to 16 MiB. A `POST /v1/runs` request with attachments may use up to
+44,000,000 bytes, including base64 and JSON overhead.
 
 | From | Frame |
 | --- | --- |
@@ -117,7 +118,9 @@ A new pairing has a new `linkId`, so a new binding. An agent that already has ru
 - A submission whose answer was lost becomes `unknown`, as with any Host. After the reconnect Router looks it up by
   its `requestKey` and binds the run if the Host has it. It is never sent a second time. If the Host does not have
   it, the turn stays `unknown` until the owner closes it.
-- A message with attachments fails with a notice: a linked Host accepts text.
+- Before sending attachment bytes Router checks `GET /v1/health` for `capabilities.linkAttachments: true`.
+  If absent or false, the whole message fails with a notice. Each file carries `name`, `mediaType` and base64
+  `data`. Host accepts up to 30 files and 30 MiB total decoded bytes.
 - Input that no person wrote (delegated or scheduled work) reaches a linked Host as the text of its JSON object
   (`{ from, message }`), never as a native tool output.
 - `context` of a linked run is `{ agentId, conversationId, source }`, where `source` names the channel sender or the

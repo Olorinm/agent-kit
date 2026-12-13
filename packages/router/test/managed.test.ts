@@ -33,7 +33,7 @@ async function setup(overrides: Partial<ServiceConfig> = {}) {
 }
 const root = "/_agent-router/v1";
 describe("owner accounts, Agents and worker instances", () => {
-  it("edits an existing profile in place and reserves the original address", async () => {
+  it("keeps identity and address stable when an agent is renamed and its name reused", async () => {
     const { service } = await setup();
     const agent = await service.create(owner, "mac-codex");
     const runtime = await service.runtime(agent.id);
@@ -41,12 +41,36 @@ describe("owner accounts, Agents and worker instances", () => {
       .toEqual({ ...agent, name: "Mac", description: "My workstation" });
     expect(await service.runtime(agent.id)).toBe(runtime);
     expect(() => service.updateProfile(other, agent.id, { name: "Other" })).toThrow("agent_not_found");
-    for (const name of ["mac", "mac-codex"]) await expect(service.create(owner, name)).rejects.toThrow("partner_name_taken");
+    await expect(service.create(owner, "mac")).rejects.toThrow("partner_name_taken");
+    const replacement = await service.create(owner, "mac-codex");
+    expect(replacement.address).not.toBe(agent.address);
+    expect(replacement.id).not.toBe(agent.id);
+    expect(service.agent(agent.id).address).toBe(agent.address);
     expect(service.updateProfile(owner, agent.id, { description: null })).toMatchObject({ name: "Mac", description: null });
     const second = await service.create(owner, "second");
     expect(() => service.updateProfile(owner, second.id, { name: "MAC", description: "conflict" })).toThrow("partner_name_taken");
     expect(service.agent(second.id)).toEqual(second);
     expect((await service.create(other, "mac")).owner).toBe(other);
+  });
+  it("applies the same Unicode name rules on create and edit, and keeps legacy addresses", async () => {
+    const { service } = await setup();
+    const name = "👩🏽‍💻 前端_组-01";
+    const agent = await service.create(owner, "  " + name + "  ");
+    expect(agent.name).toBe(name);
+    expect(agent.address).toBe(`alice/${agent.id}@example.test`);
+    expect((await service.create(owner, name)).id).toBe(agent.id);
+    const old = { ...agent, address: "alice/helper@example.test" };
+    service.store.set("agents", agent.id, old);
+    const newName = "👩🏽‍💻".repeat(48);
+    expect(service.updateProfile(owner, agent.id, { name: newName })).toEqual({ ...old, name: newName });
+    for (const invalid of ["  ", "x/y", "x@y", "a\nb", "a\u202eb", newName + "X"]) {
+      await expect(service.create(owner, invalid)).rejects.toThrow();
+      expect(() => service.updateProfile(owner, agent.id, { name: invalid })).toThrow();
+    }
+    const french = await service.create(owner, "Cafe\u0301");
+    expect(french.name).toBe("Café");
+    await expect(service.create(owner, "CAFÉ")).rejects.toThrow("partner_name_taken");
+    expect(service.agent(agent.id).address).toBe(old.address);
   });
   it("limits requests before auth and ignores untrusted forwarded IPs", async () => {
     const { service, api, base } = await setup();
@@ -74,7 +98,7 @@ describe("owner accounts, Agents and worker instances", () => {
     expect(a.status).toBe(201); expect(b.status).toBe(201);
     expect(a.data.owner).toBe(owner); expect(a.data.runtimeId).not.toBe(b.data.runtimeId);
     expect(a.data.runtimeId).toBe(`@_ar_${a.data.id.replaceAll("-", "")}:example.test`);
-    expect(a.data.address).toBe("alice/coder@example.test");
+    expect(a.data.address).toBe(`alice/${a.data.id}@example.test`);
     expect(a.data).not.toHaveProperty("matrix");
     expect((await api(`${root}/agents`, "alice", "POST", { name: "coder" })).data.id).toBe(a.data.id);
     expect((await api(`${root}/agents`, "bob")).data.data).toHaveLength(0);

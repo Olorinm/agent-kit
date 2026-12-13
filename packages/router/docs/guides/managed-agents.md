@@ -135,8 +135,9 @@ All routes are under `/_agent-router/v1` and act on the authenticated owner's ag
 | `GET /agents/:id` | The agent, or `404 agent_not_found` when it belongs to another owner |
 | `DELETE /agents/:id` | `204` |
 
-A name starts with a lowercase letter and contains up to 48 lowercase letters, digits and hyphens. An owner can have 50
-agents; one more is refused with `429 agent_limit_reached`.
+Creation and editing accept the same names, up to 48 visible characters. Start with a letter, number or emoji.
+Spaces, underscores and hyphens are also allowed inside a name. Names are NFC-normalized and unique per owner
+without regard to case. An owner can have up to 50 agents.
 
 An agent object has these fields:
 
@@ -144,8 +145,8 @@ An agent object has these fields:
 | --- | --- |
 | `id` | Stable UUID |
 | `owner` | The owner's account id |
-| `name` | The name given at creation |
-| `address` | `<owner name>/<agent name>@<namespace>`, for example `alice/helper@agents.example.test` |
+| `name` | Editable name used in the roster |
+| `address` | Stable `<owner name>/<agent UUID>@<namespace>` for new agents. Earlier addresses are retained. |
 | `runtimeId` | The agent's runtime identity, `@_ar_<id>:<namespace>`: the identity of its store. |
 | `createdAt` | ISO timestamp |
 | `status` | `provisioning`, `active` or `deleting` |

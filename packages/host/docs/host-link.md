@@ -41,7 +41,7 @@ again or delete `link.json`.
 | --- | --- |
 | Check the service | `GET /v1/health` |
 | See the linked runtime | `GET /v1/runtimes`, `POST /v1/runtimes/inspect` (that runtime only, without its working directory) |
-| Send a message | `POST /v1/runs` with `sessionId`, `runtimeId`, `input`, and optionally `requestKey`, `context`, `settings`, `mode`, `timeoutMs` |
+| Send a message | `POST /v1/runs` with `sessionId`, `runtimeId`, `input`, and optionally `attachments`, `requestKey`, `context`, `settings`, `mode`, `timeoutMs` |
 | Follow a run | `GET /v1/runs/:id`, `GET /v1/runs/by-request`, `GET /v1/runs/:id/events` |
 | Control a run | `POST /v1/runs/:id/cancel`, `POST /v1/runs/:id/steer` |
 | Answer approvals and questions | `GET /v1/runs/:id/calls`, `POST /v1/runs/:id/calls/:callId/result` |
@@ -49,8 +49,12 @@ again or delete `link.json`.
 Everything else answers `403 link_route_not_allowed`: workspace files, native session management, the native
 extension, runtime discovery, the session and run lists, and the relay.
 
-A linked submission is a message. These fields are refused with `403 link_field_not_allowed:<field>` when they carry
-anything: `instructions`, `tools`, `toolOutput`, `inputItems`, `attachments`. `context` may say who is asking and is
+Check `GET /v1/health` before sending attachments. Only `capabilities.linkAttachments: true` accepts them.
+Each entry has a name, media type and base64 data, with the same limits as HTTP runs (30 files, 30 MiB total).
+Host chooses the destination. A sender cannot supply a filesystem path or use a workspace file route.
+
+These fields are refused with `403 link_field_not_allowed:<field>` when they carry
+anything: `instructions`, `tools`, `toolOutput`, `inputItems`. `context` may say who is asking and is
 limited to 4,000 characters (`413 link_context_too_large`); it is per-turn context, not an instruction.
 `settings` are checked against the `allowedSettings` of `host.json`, as for any caller. A run of another runtime, or
 another `runtimeId`, does not exist for the link (`404 run_not_found`, `403 link_runtime_not_allowed`).
@@ -90,8 +94,8 @@ A run's own `timeoutMs` (default one hour) still ends the run, also while an app
 
 - The Host opens one WebSocket to `<router>/_agent-router/v1/host-links/socket` with
   `Authorization: Bearer <device credential>`. The Router sends `{type:"request", id, method, path, body?}` and the
-  Host answers `{type:"response", id, status, body}` with what the same HTTP request would return. Frames are limited
-  to 16 MiB; a larger answer becomes `413 response_too_large`.
+  Host answers `{type:"response", id, status, body}` with what the same HTTP request would return. The Host accepts up to 44,000,000 bytes for a request
+  carrying attachments. Responses are limited to 16 MiB. A larger answer becomes `413 response_too_large`.
 - The Router greets with `{type:"hello", heartbeatMs}` and pings at that interval. A connection that is silent for 2.5
   intervals is dropped.
 - A lost connection is retried after 1 second, then with doubling delays up to 30 seconds, for as long as the service

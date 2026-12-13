@@ -15,8 +15,9 @@ const ROOT = "/_agent-router/v1/host-links";
 export const HOST_LINK_SOCKET_PATH = `${ROOT}/socket`;
 /** Where a Host exchanges a pairing code for its device credential. */
 export const HOST_LINK_ENROLL_PATH = `${ROOT}/enroll`;
-/** Largest frame either side of a host link sends or accepts. */
+/** Normal frame limit. Only attachment submissions use the larger Host run request budget. */
 export const HOST_LINK_FRAME_LIMIT = 16 * 1024 * 1024;
+const LINK_RUN_LIMIT = 44_000_000;
 const BINDING = "link:", LINKS = "host_links", CODES = "host_link_codes", FAILURES = "host_link_failures";
 
 /** A machine whose Agent Host keeps a connection to Router for one agent. */
@@ -56,8 +57,18 @@ class LinkedHost extends HostRuns {
   constructor(http: HostTransport, readonly online: () => boolean) { super(http); }
   override async start(input: HostStartInput) {
     const { instructions, tools, toolOutput, inputItems, attachments, ...message } = input;
-    if (instructions || tools?.length || toolOutput || inputItems?.length || attachments?.length)
+    if (instructions || tools?.length || toolOutput || inputItems?.length)
       throw new ChannelHttpError(422, "host_link_accepts_messages_only");
+    if (attachments?.length) {
+      // A replacement connection can have a different runtime. Check before sending any bytes.
+      const health = await this.http.request("/v1/health").catch((error) => {
+        if (error instanceof ChannelHttpError && error.code === HOST_OFFLINE) throw error;
+        throw new ChannelHttpError(409, "host_link_check_failed");
+      });
+      if (health.capabilities?.linkAttachments !== true)
+        throw new ChannelHttpError(422, "host_link_attachments_unsupported");
+      return super.start({ ...message, instructions: "", attachments });
+    }
     return super.start({ ...message, instructions: "" });
   }
   /** A page that does not fit one frame is read in smaller pages. */
@@ -195,7 +206,8 @@ export class HostLinks {
     if (!connection || connection.ws.readyState !== connection.ws.OPEN) return Promise.reject(new ChannelHttpError(503, HOST_OFFLINE));
     const id = String(++this.sequence);
     const frame = JSON.stringify({ type: "request", id, method: body === undefined ? "GET" : "POST", path, ...(body === undefined ? {} : { body }) });
-    if (Buffer.byteLength(frame) > HOST_LINK_FRAME_LIMIT) return Promise.reject(new ChannelHttpError(413, "host_link_request_too_large"));
+    const limit = path === "/v1/runs" && (body as HostStartInput | undefined)?.attachments?.length ? LINK_RUN_LIMIT : HOST_LINK_FRAME_LIMIT;
+    if (Buffer.byteLength(frame) > limit) return Promise.reject(new ChannelHttpError(413, "host_link_request_too_large"));
     return new Promise((resolve, reject) => {
       const settle = (error: Error) => { if (connection.pending.delete(id)) { clearTimeout(timer); reject(error); } };
       const timer = setTimeout(() => settle(new ChannelHttpError(504, "host_link_timeout")), this.requestTimeoutMs);

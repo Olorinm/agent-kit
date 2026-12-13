@@ -217,10 +217,9 @@ export class HostWorker {
         try { attachments = await this.communication?.attachments(claim.id); }
         catch (error) { this.work.update(claim.claimId, "fail", `附件读取失败：${error instanceof Error && /^[a-z_]+$/.test(error.message) ? error.message : "attachment_read_failed"}。请重新发送或检查渠道权限。`, undefined, this.instanceId); return; }
         const restricted = this.host.restricted === true;
-        if (restricted && attachments?.length) { this.work.update(claim.claimId, "fail", "这个 Agent 目前只接收文字消息，无法接收附件。", undefined, this.instanceId); return; }
         const authored = this.store.get<WorkInput>("work_session_inputs", claim.id);
         const input = Message.fromJSON(claim.input).parts.filter((part) => part.content?.$case === "text").map((part) => part.content!.value).join("\n");
-        if (!input.trim() && !authored?.inputItems?.length && authored?.mode !== "compact") { this.work.update(claim.claimId, "fail", "此执行入口目前需要文字输入。", undefined, this.instanceId); return; }
+        if (!input.trim() && !attachments?.length && !authored?.inputItems?.length && authored?.mode !== "compact") { this.work.update(claim.claimId, "fail", "此执行入口目前需要文字输入。", undefined, this.instanceId); return; }
         const blocked = this.store.entries<RunBinding>("communication_runs").some(({ value }) => value.contextId === claim.contextId && value.phase === "unknown");
         if (blocked) { this.work.update(claim.claimId, "fail", "上一轮执行结果尚未确认，请先检查运行状态。", undefined, this.instanceId); return; }
         try { await this.prepareSession?.(claim.contextId, claim.id); }
@@ -278,9 +277,14 @@ export class HostWorker {
           const preparationError = !submissionAttempted && error instanceof Error && /^[a-z0-9_]+$/.test(error.message) ? error.message : undefined;
           // Host names the setting it refused; say so instead of the general rejection.
           const refusedSetting = rejected && error instanceof ChannelHttpError && /^setting_not_allowed:[a-zA-Z0-9]{1,64}$/.test(error.code) ? error.code : undefined;
-          binding = { ...binding, phase: rejected ? "finished" : "unknown", error: preparationError ?? refusedSetting ?? (rejected ? "host_submission_rejected" : "host_submission_unknown") };
+          const attachmentCode = rejected && attachments?.length && error instanceof ChannelHttpError ? error.code : undefined;
+          const attachmentFailure = attachmentCode && ["host_link_attachments_unsupported", "attachments_unsupported", "link_field_not_allowed:attachments"].includes(attachmentCode)
+            ? "这个 Agent 目前只接收文字消息，无法接收附件。"
+            : attachmentCode === "host_link_request_too_large" ? "附件过大，请缩小后重新发送。"
+            : attachmentCode === "host_link_check_failed" ? "暂时无法确认对方能否接收附件，消息未发送，请稍后重试。" : undefined;
+          binding = { ...binding, phase: rejected ? "finished" : "unknown", error: preparationError ?? refusedSetting ?? (attachmentFailure && attachmentCode) ?? (rejected ? "host_submission_rejected" : "host_submission_unknown") };
           this.store.set("communication_runs", claim.claimId, binding);
-          this.work.update(claim.claimId, rejected ? "fail" : "progress", refusedSetting ? "所选的模型设置当前不可用，请重新选择后再试。" : rejected ? "执行服务未接受本轮请求，请检查配置与运行状态。" : "本轮是否已经执行暂时无法确认，系统不会自动重复执行。", undefined, this.instanceId);
+          this.work.update(claim.claimId, rejected ? "fail" : "progress", attachmentFailure ? attachmentFailure : refusedSetting ? "所选的模型设置当前不可用，请重新选择后再试。" : rejected ? "执行服务未接受本轮请求，请检查配置与运行状态。" : "本轮是否已经执行暂时无法确认，系统不会自动重复执行。", undefined, this.instanceId);
           if (rejected) this.finishWork(claim.id, "failed"); else { this.turn(claim.id, "unknown", binding.error); this.ledger(() => this.control?.unknownTurn(binding!)); }
           return;
         }

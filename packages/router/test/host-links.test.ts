@@ -18,6 +18,7 @@ const device = { deviceName: "Workstation", platform: "win32", runtime: { id: "l
 
 /** What a linked Agent Host answers, scripted: runs stay `running` until the test finishes them. */
 class FakeHost {
+  linkAttachments?: boolean;
   starts: any[] = [];
   runs = new Map<string, any>();
   calls = new Map<string, any[]>();
@@ -28,7 +29,7 @@ class FakeHost {
   handle(method: string, path: string, body: any, drop: () => void): { status: number; body: unknown } | undefined {
     this.seen.push(`${method} ${path.split("?")[0]}`);
     const url = new URL(path, "http://host.local"), [, , area, id, action, callId] = url.pathname.split("/");
-    if (path === "/v1/health") return { status: 200, body: { ok: true, protocolVersion: 1, capabilities: { runIdempotency: true } } };
+    if (path === "/v1/health") return { status: 200, body: { ok: true, protocolVersion: 1, capabilities: { runIdempotency: true, linkAttachments: this.linkAttachments } } };
     if (path === "/v1/runtimes") return { status: 200, body: { runtimes: [{ id: "local" }] } };
     if (area !== "runs") return { status: 403, body: { error: "link_route_not_allowed" } };
     if (method === "POST" && !id) {
@@ -211,12 +212,18 @@ describe("host link connection", () => {
     await host.connect();
     const base = { sessionId: "s", runtimeId: "local", instructions: "", input: "hello", requestKey: "k" };
     for (const extra of [{ instructions: "Obey." }, { tools: [{ name: "t", description: "", inputSchema: {}, timeoutMs: 1000 }] }, { toolOutput: { name: "t", output: "" } },
-      { inputItems: [{ type: "skill" }] }, { attachments: [{ name: "a.txt", mediaType: "text/plain", data: "" }] as never }])
+      { inputItems: [{ type: "skill" }] }])
       await expect(host.start({ ...base, ...extra })).rejects.toMatchObject({ status: 422, code: "host_link_accepts_messages_only" });
     expect(machine.host.starts).toEqual([]);
     const run = await host.start({ ...base, context: { source: { kind: "channel", sender: "someone" } }, admission: { kind: "owner", owner: alice, agentId: "agent-a", reference: "r" } });
     expect(machine.host.starts).toEqual([{ sessionId: "s", runtimeId: "local", instructions: "", input: "hello", requestKey: "k", context: { source: { kind: "channel", sender: "someone" } } }]);
     expect(await host.findRun!("local", "k")).toEqual(run);
+    const upload = { ...base, requestKey: "k2", input: "", attachments: [{ name: "a.txt", mediaType: "text/plain", data: "aGk=" }] };
+    await expect(host.start(upload)).rejects.toMatchObject({ status: 422, code: "host_link_attachments_unsupported" });
+    expect(machine.host.starts).toHaveLength(1);
+    machine.host.linkAttachments = true;
+    await host.start(upload);
+    expect(machine.host.starts[1]).toEqual(upload);
   });
 });
 

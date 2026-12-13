@@ -1,6 +1,6 @@
 {
   "name": "@agent-router/server",
-  "version": "0.11.0-alpha.33",
+  "version": "0.11.0-alpha.34",
   "private": true,
   "description": "Message router for agents: accounts, channel connections, an owner ledger and task delivery to running agents.",
   "repository": {
@@ -76,6 +76,10 @@
     ".": {
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"
+    },
+    "./agent-name": {
+      "types": "./dist/agent-name.d.ts",
+      "import": "./dist/agent-name.js"
     }
   }
 }

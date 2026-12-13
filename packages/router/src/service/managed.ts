@@ -4,6 +4,7 @@ import { join } from "node:path";
 import express from "express";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { z } from "zod";
+import { normalizeAgentName, validAgentName } from "../agent-name.js";
 import { AgentRuntime } from "../agents/runtime.js";
 import { DurableStore } from "../communication/store.js";
 import { digest } from "../execution/protocol.js";
@@ -21,9 +22,10 @@ import { createBlobStore, type BlobStore, type BlobStoreConfig } from "../ledger
 import { OwnerAttachments } from "../ledger/blobs-hub.js";
 import type { AttachmentReference, MediaContent } from "../communication/types.js";
 
-export const agentName = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
+// Instance labels are machine identifiers and keep their original contract.
+const instanceName = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 /** Editable owner-facing profile. The address and runtime identity are assigned only at creation. */
-export const agentProfileName = z.string().trim().min(1).max(48).regex(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} _-]*$/u);
+export const agentProfileName = z.string().trim().normalize().min(1).refine(validAgentName, "partner_name_invalid");
 const profileUpdate = z.object({ name: agentProfileName.optional(),
   description: z.string().trim().min(1).max(200).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u).nullable().optional(),
 }).strict().refine(value => value.name !== undefined || value.description !== undefined);
@@ -90,7 +92,7 @@ export interface ServiceDependencies {
 }
 /** Request bodies of the owner routes below; `api-reference.ts` publishes them as JSON Schema. */
 export const emptyRequest = z.object({}).strict();
-export const createAgentRequest = z.object({ name: agentName }).strict();
+export const createAgentRequest = z.object({ name: agentProfileName }).strict();
 export const nativeSessionRequest = z.object({ action: z.enum(["read", "history", "items", "rename", "archive", "unarchive", "delete", "commands", "background-events"]),
   name: z.string().min(1).max(1000).optional(), limit: z.number().int().min(1).max(1000).optional(),
   cursor: z.string().max(10000).optional(), turnId: z.string().max(160).optional(),
@@ -209,12 +211,12 @@ export class ManagedService {
     if (!user.endsWith(`:${this.config.serverName}`) || user.startsWith("@_ar_")) throw new WorkError("local_owner_account_required", 403);
     return user;
   }
-  private address(owner: string, name: string) {
-    return owner.slice(1, owner.indexOf(":")) + "/" + name + "@" + this.config.serverName;
+  private address(owner: string, id: string) {
+    return owner.slice(1, owner.indexOf(":")) + "/" + id + "@" + this.config.serverName;
   }
   private assertNameAvailable(owner: string, name: string, except?: string) {
-    const folded = name.toLowerCase(), address = this.address(owner, folded);
-    if (this.agents(owner).some(agent => agent.id !== except && (agent.name.toLowerCase() === folded || agent.address === address)))
+    const folded = name.toLowerCase();
+    if (this.agents(owner).some(agent => agent.id !== except && normalizeAgentName(agent.name).toLowerCase() === folded))
       throw new WorkError("partner_name_taken", 409);
   }
   updateProfile(owner: string, id: string, input: { name?: string; description?: string | null }) {
@@ -231,13 +233,13 @@ export class ManagedService {
     return agent;
   }
   async create(owner: string, name: string): Promise<ManagedAgent> {
-    agentName.parse(name);
-    let agent = this.agents(owner).find((a) => a.name === name);
+    name = agentProfileName.parse(name);
+    let agent = this.agents(owner).find((a) => normalizeAgentName(a.name) === name);
     if (!agent) {
       if (this.agents(owner).length >= 50) throw new WorkError("agent_limit_reached", 429);
       const id = randomUUID();
       this.assertNameAvailable(owner, name);
-      agent = this.agentProfile({ id, owner, name, address: this.address(owner, name),
+      agent = this.agentProfile({ id, owner, name, address: this.address(owner, id),
         createdAt: new Date().toISOString(), status: "provisioning" });
       this.store.set("agents", id, agent);
     }
@@ -366,7 +368,7 @@ export class ManagedService {
    * the Host scope and of Host session ids; the token only proves the instance still exists.
    */
   issue(agentId: string, name: string): { instance: ReturnType<typeof publicInstance>; token: string } {
-    this.agent(agentId); agentName.parse(name);
+    this.agent(agentId); instanceName.parse(name);
     const instances = this.store.entries<Instance>("instances").map((r) => r.value).filter((i) => i.agentId === agentId);
     const same = instances.find((i) => i.name === name);
     if (!same && instances.length >= 50) throw new WorkError("instance_limit_reached", 429);

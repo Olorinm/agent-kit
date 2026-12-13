@@ -108,6 +108,8 @@ export class CommunicationCore {
   control?: (input: ChannelInput) => Promise<boolean>;
   readonly ledger: AgentLedger;
   ownerPersonId: string | undefined;
+  /** Linked runtimes present their own local paths. Keep generated file labels out of their message text. */
+  includeAttachmentNames = true;
   persons: ((connectionId: string, sender: string) => string | undefined) | undefined;
   identity: CoreIdentity | undefined;
   /** A browser has the session's chat open (owner presence); such a chat needs no push. */
@@ -377,7 +379,7 @@ export class CommunicationCore {
         const prepared = this.connection(value.connectionId).adapter.turnContext?.(value.source);
         let text = [prepared?.text ?? "", quote ? `引用消息：${quote}` : value.source.quoted?.messageId ? `引用消息 ID：${value.source.quoted.messageId}` : "", value.source.text,
           value.source.event ? JSON.stringify(value.source.event) : "",
-          ...(value.source.attachments ?? []).map((item) => `附件：${item.name} (${item.mediaType})`)].filter(Boolean).join("\n");
+          ...(this.includeAttachmentNames ? value.source.attachments ?? [] : []).map((item) => `附件：${item.name} (${item.mediaType})`)].filter(Boolean).join("\n");
         if (Buffer.byteLength(text) > 24_000) text = Buffer.from(text).subarray(0, 23_500).toString("utf8") + "\n[消息上下文已截短；原始消息可通过 channel message 工具读取。]";
         // Routing facts reach the model only where it needs them: a group, where who spoke and which room matter,
         // and a quoted message, whose ID the channel tool reads history with. A direct chat's IDs repeat its session.

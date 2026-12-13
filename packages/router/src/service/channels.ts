@@ -143,6 +143,7 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
     const instance = issue(config.host.instanceName);
     if (config.host.binding && !suppliedHost) throw new Error("host_binding_provider_required");
     const host = suppliedHost ?? new HttpAgentHost(new ServiceHttp(config.host.url!, secret(directory, config.host.tokenFile!)));
+    core.includeAttachmentNames = suppliedHost?.restricted !== true;
     const channelTools = new ChannelTools(core, host);
     worker = new HostWorker(agent.id, instance.id, runtime.store, runtime.work,
       host, config.host.runtimeId,

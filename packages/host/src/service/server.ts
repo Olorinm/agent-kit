@@ -63,10 +63,10 @@ function linkAllows(method: string | undefined, path: string[]): boolean {
   return area === "runs" && (path.length === 2 || (path.length === 4 && (third === "cancel" || third === "steer")) ||
     (path.length === 6 && third === "calls" && last === "result"));
 }
-/** A linked submission is a message for the linked runtime: it defines no instructions, tools, native items or files. */
+/** A message can carry attachment bytes. The Host alone chooses the destination. */
 function linkStart(value: unknown, runtimeId: string): unknown {
   const input = z.record(z.string(), z.unknown()).parse(value);
-  for (const field of ["instructions", "tools", "toolOutput", "inputItems", "attachments"]) {
+  for (const field of ["instructions", "tools", "toolOutput", "inputItems"]) {
     const supplied = input[field];
     if (supplied !== undefined && supplied !== "" && !(Array.isArray(supplied) && !supplied.length))
       throw new HostError(403, `link_field_not_allowed:${field}`);
@@ -561,7 +561,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
     }
     if (method === "GET" && path.length === 2 && path[1] === "health")
       return answer(200, { ok: true, protocolVersion: 1,
-        capabilities: linked ? { runIdempotency: true } : { runIdempotency: true, nativeSessionManagement: true, nativeRpc: true, inputItems: true } });
+        capabilities: linked ? { runIdempotency: true, linkAttachments: visible(linked).inputs?.attachments === true } : { runIdempotency: true, nativeSessionManagement: true, nativeRpc: true, inputItems: true } });
     if (method === "GET" && path.length === 2 && path[1] === "runtimes")
       return answer(200, {
         runtimes: await Promise.all([...runtimes.values()].filter((runtime) => !linked || runtime.id === linked).map(outline)),

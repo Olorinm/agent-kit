@@ -5,6 +5,12 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.34] - 2026-12-14
+
+- Router uses stable IDs in new agent addresses. Existing addresses stay unchanged, and a former name can be reused after a rename. Creation and profile edits now accept the same Unicode names, including spaces and emoji, up to 48 grapheme clusters.
+- Router and Host support attachments on Host Link when the linked runtime advertises support. Upgrade both sides to this version to send files. Router checks the capability before sending bytes and rejects unsupported submissions as a whole.
+- Host chooses file destinations and enforces the same limits as HTTP runs, up to 30 files and 30 MiB total. The link still excludes workspace file routes, instructions, tools and native input items.
+
 ## [0.11.0-alpha.33] - 2026-12-13
 
 - Host keeps ACP tools bound to their own sessions across forks and concurrent runs. OpenCode 2 uses separate processes when the product tool scope changes.

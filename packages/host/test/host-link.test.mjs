@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { WebSocketServer } from "ws";
 import { configSchema, createNativeRuntime, routerBaseUrl, startAgentHostServer } from "../dist/service/index.js";
 
@@ -82,7 +82,7 @@ const finished = (router, id) => until(async () => (await router.request("GET", 
 
 test("a link reaches health, its one runtime and its runs; every other operation is refused", async (t) => {
   const router = await fakeRouter(t), { local } = await linkedHost(t, router);
-  assert.deepEqual((await router.request("GET", "/v1/health")).body, { ok: true, protocolVersion: 1, capabilities: { runIdempotency: true } });
+  assert.deepEqual((await router.request("GET", "/v1/health")).body, { ok: true, protocolVersion: 1, capabilities: { runIdempotency: true, linkAttachments: true } });
   const { body: listed } = await router.request("GET", "/v1/runtimes");
   assert.deepEqual(listed.runtimes.map((runtime) => runtime.id), ["linked"]);
   const { body: inspected } = await router.request("POST", "/v1/runtimes/inspect", { runtimeId: "linked" });
@@ -110,7 +110,21 @@ test("a link reaches health, its one runtime and its runs; every other operation
   assert.equal((await router.request("GET", "/v2/health")).status, 404);
 });
 
-test("a linked submission is a message: instructions, tools, native items, tool output and files are refused", async (t) => {
+test("a linked message may carry bytes but cannot name a destination", async (t) => {
+  const router = await fakeRouter(t), { root } = await linkedHost(t, router);
+  const message = { sessionId: "upload", runtimeId: "linked", input: "" };
+  const item = { name: "a.txt", mediaType: "text/plain", data: "aGk=" };
+  const forged = await router.request("POST", "/v1/runs", { ...message, attachments: [{ ...item, path: "/etc/invalid" }] });
+  assert.equal(forged.status, 400);
+  const sent = await router.request("POST", "/v1/runs", { ...message, attachments: [item] });
+  assert.equal(sent.status, 202);
+  assert.equal((await finished(router, sent.body.id)).status, "completed");
+  const dir = join(root, ".agent-host", "attachments", "upload");
+  const file = (await readdir(dir, { recursive: true })).find((path) => basename(path) === "a.txt");
+  assert.equal(await readFile(join(dir, file), "utf8"), "hi");
+});
+
+test("a linked submission refuses instructions, tools, native items and tool output", async (t) => {
   const router = await fakeRouter(t), { local } = await linkedHost(t, router);
   const message = { sessionId: "cloud", runtimeId: "linked", input: "hello" };
   for (const [field, value] of [
@@ -118,7 +132,6 @@ test("a linked submission is a message: instructions, tools, native items, tool 
     ["tools", [{ name: "edit_document", description: "Edit", inputSchema: { type: "object" } }]],
     ["toolOutput", { name: "work_sessions", output: "{}" }],
     ["inputItems", [{ type: "skill", name: "s", path: "/tmp/s" }]],
-    ["attachments", [{ name: "a.txt", mediaType: "text/plain", data: "aGk=" }]],
   ]) assert.deepEqual(await router.request("POST", "/v1/runs", { ...message, ...(field === "toolOutput" ? { input: "" } : {}), [field]: value }),
     { status: 403, body: { error: `link_field_not_allowed:${field}` } });
   assert.deepEqual(await router.request("POST", "/v1/runs", { ...message, runtimeId: "private" }), { status: 403, body: { error: "link_runtime_not_allowed" } });
