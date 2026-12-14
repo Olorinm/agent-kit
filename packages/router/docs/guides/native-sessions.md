@@ -165,6 +165,21 @@ accepted. The stable delivery intent and the delivery are committed together.
 `lookupDelivery` reports the actual receipt: `queued` is not delivery, and an uncertain
 result is not automatically resent as a new message.
 
+## Reading a run’s execution history
+
+Router keeps the run binding, delivered result and a tool count when available. Finishing
+or viewing a run does not create an event archive. The owner reads the Host through
+`communication/runs/:claimId` and `communication/runs/:claimId/events?after=0&limit=200`.
+For terminal runs, Host adapters receive `readOnly: true` on run and call lookups so
+that replay cannot dispatch product tools or settle approvals.
+
+If the Host is unavailable, a matching legacy archive can supply a finished run.
+Authorization failures and scope mismatches propagate. When an event page returns
+`historySource`, include its value as `source=host` or `source=archive` on later
+pages. Each source numbers its own events. Restart at zero to change sources.
+A legacy archive can report `historyTruncated` on every page. Keep all retrieved pages
+and show a single warning for lost steps.
+
 ## The owner conversation
 
 Every owner channel of an agent shares one session, the owner conversation. The functions in

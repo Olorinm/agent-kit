@@ -390,7 +390,7 @@ export class ClaudeAgent {
         systemPrompt: {
           type: "preset",
           preset: "claude_code",
-          append: [request.instructions, request.context].filter(Boolean).join("\n\n"),
+          append: request.instructions,
         },
         ...(binding
           ? { resume: sessionId, sessionId: undefined }
@@ -512,6 +512,23 @@ export class ClaudeAgent {
           return { action: "accept", content };
         },
       };
+      // A resumed CLI can reuse its first system prompt. Attach current data to the
+      // initial submission only, preserving user content, steering and native hooks.
+      if (request.context && request.mode !== "compact") {
+        let pending = request.context;
+        options.hooks = {
+          ...native.hooks,
+          UserPromptSubmit: [
+            ...(native.hooks?.UserPromptSubmit ?? []),
+            { hooks: [async (input) => {
+              if (!pending || input.session_id !== sessionId) return {};
+              const additionalContext = pending;
+              pending = "";
+              return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } };
+            }] },
+          ],
+        };
+      }
       const prompt =
         request.mode === "compact"
           ? `/compact${request.input ? " " + request.input : ""}`

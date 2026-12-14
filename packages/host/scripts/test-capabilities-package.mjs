@@ -32,7 +32,12 @@ export async function testCapabilitiesPackage(consumer) {
     getKernelCapabilities("pi").features["sessions.delete"].reason,
     "native_not_supported",
   );
-  for (const kernel of ["opencode", "kimi"]) {
+  const controls = {
+    opencode: ["acp-v2-server.mjs", "native-v2"],
+    kimi: ["acp-control-server.mjs", "native-control-session"],
+    agy: ["agy-acp-server.mjs", "agy-session-1"],
+  };
+  for (const [kernel, [fixture, expectedId]] of Object.entries(controls)) {
     const root = join(consumer, kernel + "-controls");
     await mkdir(root, { recursive: true });
     const config = {
@@ -41,7 +46,8 @@ export async function testCapabilitiesPackage(consumer) {
       cwd: root,
       options: {
         command: process.execPath,
-        args: [resolve(kernel === "opencode" ? "test/fixtures/acp-v2-server.mjs" : "test/fixtures/acp-control-server.mjs")],
+        args: [resolve("test/fixtures", fixture)],
+        ...(kernel === "agy" && { env: { HOME: root, AGY_TEST_PROFILE: join(root, ".gemini", "antigravity-cli") } }),
         requestTimeoutMs: 5_000,
       },
     };
@@ -86,13 +92,13 @@ export async function testCapabilitiesPackage(consumer) {
       });
       assert.equal(result.status, "completed", JSON.stringify(result));
       assert.equal(binding.resumed, true);
-      assert.equal(binding.threadId, kernel === "opencode" ? "native-v2" : "native-control-session");
+      assert.equal(binding.threadId, expectedId);
     } finally {
       await server?.close();
     }
   }
   console.log(
-    "PASS installed capability API and OpenCode/Kimi HTTP compaction after restart (protocol fixtures)",
+    "PASS installed capability API and OpenCode/Kimi/Antigravity HTTP compaction after restart (protocol fixtures)",
   );
   const cwd = join(consumer, "opencode-v2-controls");
   await mkdir(cwd, { recursive: true });

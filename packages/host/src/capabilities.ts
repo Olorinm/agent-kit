@@ -246,8 +246,9 @@ export function getKernelCapabilities(
           : "Configure compaction: 'opencode'; OpenCode 2 uses native ACP /compact with a completion receipt.",
       );
     if (kernel === "agy")
-      f["controls.compact"] = missing(
-        "Antigravity lists a native /compact command, but Host has no verified completion receipt for it.",
+      f["controls.compact"] = conditional(
+        "configuration_required",
+        "Native /compact requires an existing session and local read access to its Antigravity transcript to verify a new completed checkpoint.",
       );
     if (kernel === "agy")
       f["interactions.approval"] = supported(
@@ -391,7 +392,7 @@ export function getHermesGatewayCapabilities(
     };
   f["controls.compact"] = {
     status: "unsupported",
-    reason: "native_not_supported",
+    reason: "host_not_integrated",
     details:
       "Native /compress executes through ACP, but its end_turn response omits the compression receipt. The Host cannot confirm a completed compaction.",
   };

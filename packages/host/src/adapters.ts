@@ -54,17 +54,13 @@ export function createAgent(config: AgentConfig): AgentsByKernel[Kernel] {
       return new PiAgent(config.options);
     case "opencode":
     case "kimi":
-      return new AcpAgent({
-        ...config.options,
-        command: config.options?.command ?? config.kernel,
-        compaction: config.kernel,
-      });
     case "agy":
     case "dsh":
       return new AcpAgent({
         ...config.options,
         args: config.options?.args ?? (config.kernel === "agy" ? ["acp", "--process-per-session"] : undefined),
         command: config.options?.command ?? config.kernel,
+        compaction: config.kernel === "dsh" ? undefined : config.kernel,
       });
     case "hermes":
       return new HermesGatewayAgent(config.options);

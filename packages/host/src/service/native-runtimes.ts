@@ -330,7 +330,7 @@ export function createNativeRuntime(
     case "dsh": {
       command = config.options?.command ?? config.kernel;
       env = config.options?.env;
-      const compaction = config.kernel === "kimi" || config.kernel === "opencode" ? config.kernel : undefined;
+      const compaction = config.kernel === "dsh" ? undefined : config.kernel;
       const agent = new AcpAgent({
         elicitation: { form: {} },
         ...config.options,

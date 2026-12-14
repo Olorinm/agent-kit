@@ -1,7 +1,8 @@
 // Protocol fixture shaped after `agy acp` of Antigravity CLI 1.5.15 (initialize, session/new, config options,
 // permission requests). It contacts no model. Field names and error texts follow a recorded local handshake.
 import { createInterface } from "node:readline";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -153,6 +154,36 @@ async function handle({ id, method, params, result }) {
   if (method === "session/prompt") {
     const state = sessions.get(params.sessionId);
     const text = params.prompt.map((item) => item.text ?? "").join("\n");
+    // Synthetic 1.5.28 outcomes: executor errors and successful prompts share end_turn.
+    if (["executor-error", "tool-error", "quote-error", "/compact fail"].includes(text)) {
+      const diagnostic = "\n⚠ agent executor error: generating and executing: Error 400, Message: rejected\n";
+      notify(params.sessionId, {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: diagnostic },
+        messageId: text === "quote-error" ? "step-2" : "step-3",
+      });
+      return reply(id, { stopReason: "end_turn",
+        ...(["tool-error", "quote-error"].includes(text) && { usage: { inputTokens: 10 } }) });
+    }
+    if ((text === "hello" || text.startsWith("/compact")) && process.env.AGY_TEST_PROFILE) {
+      const dir = join(process.env.AGY_TEST_PROFILE, "brain", params.sessionId, ".system_generated", "logs");
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, "transcript.jsonl");
+      if (text === "hello") {
+        appendFileSync(file, '{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE"}\n');
+        return reply(id, { stopReason: "end_turn" });
+      }
+      let idx = JSON.parse(readFileSync(file, "utf8").trim().split("\n").at(-1)).step_index;
+      const write = (type, source = "SYSTEM", content) =>
+        appendFileSync(file, JSON.stringify({ step_index: ++idx, source, type, status: "DONE", content }) + "\n");
+      write("USER_INPUT", "USER_EXPLICIT", "<USER_REQUEST>\n" + text + "\n</USER_REQUEST>");
+      if (text === "/compact cancel") return reply(id, { stopReason: "cancelled" });
+      if (text === "/compact stale") return reply(id, { stopReason: "end_turn" });
+      if (text === "/compact other") write("USER_INPUT", "USER_EXPLICIT", "another user message");
+      write("SYSTEM_MESSAGE");
+      if (text === "/compact delayed") setTimeout(() => write("CHECKPOINT"), 40);
+      else write("CHECKPOINT", text === "/compact fake" ? "MODEL" : "SYSTEM");
+      return reply(id, { stopReason: "end_turn" });
+    }
     let answer = `model=${state.model} effort=${state.effort} mode=${state.mode}`;
     if (text.includes("command")) {
       // Shell commands: asked in default mode; auto mode and the skip flag run them.

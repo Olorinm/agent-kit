@@ -1,3 +1,4 @@
+import { eventBlockSchema, readEventBlocks, sealEvents } from "./event-blocks.js";
 import { randomUUID } from "node:crypto";
 import type { JsonObject } from "../types.js";
 import { DatabaseSync } from "node:sqlite";
@@ -57,6 +58,7 @@ export class TaskStore {
         CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, run_id TEXT NOT NULL, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS submissions (runtime_id TEXT NOT NULL, request_key TEXT NOT NULL, hash TEXT NOT NULL, run_id TEXT NOT NULL, PRIMARY KEY(runtime_id, request_key));
         CREATE TABLE IF NOT EXISTS events (run_id TEXT NOT NULL, sequence INTEGER NOT NULL, data TEXT NOT NULL, transient INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run_id, sequence));
+        ${eventBlockSchema}
         CREATE TABLE IF NOT EXISTS native_event_bindings (session_id TEXT PRIMARY KEY, runtime_id TEXT NOT NULL, thread_id TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS native_event_threads ON native_event_bindings(runtime_id, thread_id);
         CREATE TABLE IF NOT EXISTS native_event_logs (runtime_id TEXT PRIMARY KEY, epoch TEXT NOT NULL);
@@ -152,6 +154,7 @@ export class TaskStore {
       .run(call.id, call.runId, JSON.stringify(callSchema.parse(call)));
   }
   append(run: RunRecord, event: ServiceEvent) {
+    if (run.status !== "running" && event.type !== "turn.finished") throw new Error("run_finished");
     this.db.exec("BEGIN");
     try {
       run.sequence++;
@@ -163,6 +166,13 @@ export class TaskStore {
       if (dropped !== undefined) {
         if (transient) run.liveDroppedThrough = Math.max(run.liveDroppedThrough ?? 0, dropped);
         else run.lostThrough = Math.max(run.lostThrough ?? 0, dropped);
+      }
+      if (event.type === "turn.finished") {
+        // The final items supersede the live stream. Persist the gap and the
+        // terminal event together, even if the optional compression fails.
+        const superseded = this.trim(run.id, 1, 0);
+        if (superseded !== undefined)
+          run.liveDroppedThrough = Math.max(run.liveDroppedThrough ?? 0, superseded);
       }
       this.saveRun(run);
       this.db.exec("COMMIT");
@@ -185,11 +195,15 @@ export class TaskStore {
     run.outcome = outcome;
     run.finishedAt = new Date().toISOString();
     this.append(run, { type: "turn.finished", runId: run.id, outcome });
-    // Completed items supersede the streaming fragments; keep only durable history.
-    const dropped = this.trim(run.id, 1, 0);
-    if (dropped !== undefined) {
-      run.liveDroppedThrough = Math.max(run.liveDroppedThrough ?? 0, dropped);
-      this.saveRun(run);
+    // Finish is already durable. A crash or compression error leaves the
+    // original rows readable through the same cursor and does not fail the run.
+    try {
+      this.db.exec("BEGIN");
+      sealEvents(this.db, run.id);
+      this.db.exec("COMMIT");
+    } catch {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      process.emitWarning("Finished run retained in uncompressed event storage", { code: "HOST_EVENT_COMPRESSION_FAILED" });
     }
   }
   bindNativeEvents(runtimeId: string, sessionId: string, threadId: string) {
@@ -224,15 +238,12 @@ export class TaskStore {
     return { epoch, events, cursor, hasMore: cursor < Number(bounds.last ?? 0), historyTruncated: after < Number(bounds.first ?? 0) - 1 };
   }
   events(run: RunRecord, after: number, limit: number): EventPage {
-    const rows = this.db
-      .prepare(
-        "SELECT sequence, data FROM events WHERE run_id = ? AND sequence > ? ORDER BY sequence LIMIT ?",
-      )
-      .all(run.id, after, limit);
-    const events = rows.map((row) => ({
-      sequence: Number(row.sequence),
-      event: JSON.parse(String(row.data)) as ServiceEvent,
-    }));
+    const sealed = run.status !== "running" && after < run.sequence
+      ? readEventBlocks(this.db, run.id, after, limit) : undefined;
+    const events = sealed ?? this.db
+      .prepare("SELECT sequence, data FROM events WHERE run_id=? AND sequence>? ORDER BY sequence LIMIT ?")
+      .all(run.id, after, limit)
+      .map(row => ({ sequence: Number(row.sequence), event: JSON.parse(String(row.data)) as ServiceEvent }));
     const cursor = events.at(-1)?.sequence ?? after;
     return {
       events,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createAgent } from "../dist/adapters.js";
@@ -31,8 +32,8 @@ function configured(root, profile = {}, log) {
         cwd: root,
         command: process.execPath,
         args: [fixture, ...args],
-        ...(log ? { env: { ...process.env, ACP_TEST_LOG: log } } : {}),
         ...rest,
+        ...(log ? { env: { ...rest.env, ACP_TEST_LOG: log } } : {}),
       },
     ],
   });
@@ -42,6 +43,7 @@ async function turn(runtime, input, options = {}) {
   const requests = [];
   let text = "",
     outcome,
+    control,
     bound;
   for await (const event of runtime.run({
     sessionId: options.sessionId ?? "product",
@@ -60,9 +62,10 @@ async function turn(runtime, input, options = {}) {
   })) {
     if (event.type === "assistant.delta") text += event.text;
     if (event.type === "session.bound") bound = event;
+    if (event.type === "control.result") control = event.result;
     if (event.type === "turn.finished") outcome = event.outcome;
   }
-  return { text, outcome, bound, requests };
+  return { text, outcome, bound, requests, control };
 }
 const choose = (optionId) => async () => ({
   outcome: { outcome: "selected", optionId },
@@ -125,7 +128,7 @@ test("agy is a Host kernel with ACP profile fields and caller-selectable model, 
   }
 });
 
-test("agy capabilities declare negotiated ACP paths, native approvals, and negotiated steering and no compaction", () => {
+test("agy capabilities declare negotiated ACP paths and local transcript compaction", () => {
   for (const mode of ["embedded", "http"]) {
     const f = getKernelCapabilities("agy", mode).features;
     assert.equal(f["interactions.approval"].status, "supported");
@@ -143,13 +146,13 @@ test("agy capabilities declare negotiated ACP paths, native approvals, and negot
     assert.equal(f["controls.steer"].reason, "native_negotiation_required");
     assert.deepEqual(
       [f["controls.compact"].status, f["controls.compact"].reason],
-      ["unsupported", "host_not_integrated"],
+      ["conditional", "configuration_required"],
     );
     assert.equal(f["input.nativeItems"].status, "unsupported");
   }
 });
 
-test("the agy adapter starts `agy acp` by default and has no compaction path", {
+test("the agy adapter starts `agy acp` by default and selects transcript verification", {
   // The default command is found on PATH; a shell-script stand-in needs a POSIX system.
   skip: process.platform === "win32",
 }, async (t) => {
@@ -178,8 +181,8 @@ test("the agy adapter starts `agy acp` by default and has no compaction path", {
       resume: true,
       history: true,
       delete: false,
-      compact: false,
-      compactionTransport: undefined,
+      compact: true,
+      compactionTransport: "agy-transcript",
     });
   } finally {
     await cleanup(root, agent);
@@ -342,11 +345,12 @@ test("agy asks about Host product tools in auto mode; --dangerously-skip-permiss
   );
 });
 
-test("agy discovery reports what the native server negotiated, and compaction is refused", async (t) => {
+test("agy discovery explains the transcript requirement and fails closed without a transcript", async (t) => {
   const root = await workspace();
-  const runtime = configured(root);
+  const log = join(root, "calls");
+  const runtime = configured(root, { env: { HOME: root } }, log);
   t.after(() => cleanup(root, runtime));
-  assert.equal(runtime.supportsCompaction, false);
+  assert.equal(runtime.supportsCompaction, true);
   assert.deepEqual(runtime.inputs, { attachments: true, images: "negotiated" });
   const { capabilities, native } = await runtime.discover();
   const status = (name) => capabilities.features[name].status;
@@ -363,21 +367,63 @@ test("agy discovery reports what the native server negotiated, and compaction is
     "input.audio",
     "sessions.fork",
     "sessions.delete",
-    "controls.compact",
   ])
     assert.equal(status(name), "unsupported", name);
+  assert.deepEqual(capabilities.features["controls.compact"], runtime.capabilities.features["controls.compact"]);
   assert.equal(status("controls.steer"), "supported");
   assert.equal(native.initialization.agentInfo.version, "1.5.15");
   assert.deepEqual(native._meta, {
     antigravity: { tier: true, systemPrompt: { append: true } },
   });
+  assert.equal((await turn(runtime, "/compact")).outcome.error, "session_not_found");
   await turn(runtime, "hello");
-  await assert.rejects(
-    turn(runtime, "", { mode: "compact" }),
-    /compaction_unsupported/,
-  );
+  assert.equal((await turn(runtime, "", { mode: "compact" })).outcome.error, "agy_compaction_transcript_unavailable");
+  assert.equal((await calls(log, "session/prompt")).length, 1);
+  assert.equal((await turn(runtime, "/compact")).outcome.outcomeUnknown, true);
 });
 
+test("agy checks both compact entry points against only the new command in the bound session", async t => {
+  const root = await workspace(), log = join(root, "calls");
+  const profile = join(root, "custom", "native");
+  const runtime = configured(root, {
+    env: { AGY_TEST_PROFILE: profile },
+    args: ["--gemini-dir", join(root, "custom"), "--app_data_dir=native"],
+  }, log);
+  t.after(() => cleanup(root, runtime));
+  const { bound } = await turn(runtime, "hello");
+  const compact = await turn(runtime, "", { mode: "compact", context: "do not prepend" });
+  assert.deepEqual(compact.outcome, { status: "completed" });
+  assert.deepEqual(compact.control, { ok: true, compacted: true });
+  assert.deepEqual((await calls(log, "session/prompt")).at(-1).params.prompt, [{ type: "text", text: "/compact" }]);
+  assert.equal((await turn(runtime, "/compact delayed")).control.compacted, true);
+  for (const suffix of ["stale", "fake", "other"]) {
+    const result = await turn(runtime, "/compact " + suffix);
+    assert.deepEqual(result.outcome, { status: "failed", error: "agy_compaction_not_confirmed", outcomeUnknown: true });
+    assert.equal(result.control.compacted, false);
+  }
+  assert.equal((await turn(runtime, "/compact fail")).outcome.error, "agy_compaction_failed");
+  assert.equal((await turn(runtime, "/compact cancel")).outcome.status, "cancelled");
+  assert.equal((await turn(runtime, "next")).bound.threadId, bound.threadId);
+  assert.equal((await calls(log, "session/new")).length, 1);
+  assert.equal((await calls(log, "session/resume")).length, 0);
+});
+
+test("agy recognizes native errors, including after a tool, and preserves quoted diagnostics", async t => {
+  const root = await workspace(), runtime = configured(root, { env: { HOME: root } });
+  t.after(() => cleanup(root, runtime));
+  const { bound, text, outcome } = await turn(runtime, "executor-error");
+  assert.deepEqual(outcome, { status: "failed", error: "agy_executor_error" });
+  assert.equal(text, "");
+  const dir = join(root, ".gemini", "antigravity-cli", "conversations");
+  await mkdir(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, bound.threadId + ".db"));
+  db.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER); INSERT INTO steps VALUES(2,15),(3,17)");
+  db.close();
+  assert.equal((await turn(runtime, "tool-error")).outcome.error, "agy_executor_error");
+  const quote = await turn(runtime, "quote-error");
+  assert.equal(quote.outcome.status, "completed");
+  assert.match(quote.text, /agent executor error/);
+});
 
 test("a steer is directed to the active Antigravity conversation while it awaits approval", async t => {
   const root = await workspace(), log = join(root, "steer.log");

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { getKernelCapabilities } from "../dist/capabilities.js";
 import {
   createNativeRuntime,
@@ -36,6 +36,32 @@ test("DSH distinguishes native resume from history replay and unavailable sessio
     for (const feature of ["sessions.history", "sessions.fork", "sessions.delete", "controls.compact", "controls.steer"])
       assert.equal(features[feature].reason, "native_not_supported", feature);
     assert.equal(features["interactions.approval"].status, "supported");
+  }
+});
+
+test("inspect and discover preserve compaction requirements and native versus Host limits", async t => {
+  const root = await mkdtemp(join(tmpdir(), "agent-host-controls-"));
+  const kernels = ["agy", "hermes", "dsh"];
+  const token = "capabilities-owner-token";
+  const host = await startAgentHostServer({
+    stateDirectory: root, token,
+    runtimes: kernels.map(kernel => createNativeRuntime({
+      id: kernel, kernel, cwd: root,
+      options: { command: process.execPath, args: [resolve("test/fixtures/" + (kernel === "agy" ? "agy-acp-server.mjs" : "acp-server.mjs"))] },
+    }, root)),
+  });
+  t.after(async () => {
+    await host.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  const client = new AgentHostClient({ baseUrl: host.url, token });
+  for (const kernel of kernels) {
+    const declared = getKernelCapabilities(kernel, "http").features["controls.compact"];
+    const described = await client.inspect(kernel);
+    assert.equal(described.controls.compact, kernel === "agy");
+    assert.deepEqual(described.capabilities.features["controls.compact"], declared);
+    assert.deepEqual((await client.discover(kernel)).capabilities.features["controls.compact"], declared);
+    if (kernel === "hermes") assert.equal(declared.reason, "host_not_integrated");
   }
 });
 

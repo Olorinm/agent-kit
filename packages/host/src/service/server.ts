@@ -191,7 +191,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
       ["controls.compact", Boolean(runtime.supportsCompaction)],
       ["input.nativeItems", Boolean(runtime.inputItems)],
     ] as const) {
-      if (!enabled)
+      if (!enabled && capabilities.features[name].status !== "unsupported")
         capabilities.features[name] = {
           status: "unsupported",
           reason: "host_not_integrated",

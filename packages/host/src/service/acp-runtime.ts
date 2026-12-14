@@ -111,10 +111,10 @@ export function createAcpServiceRuntime(
         ? { status: "supported", details: "Steering is scoped to an active native prompt." }
         : { status: "unsupported", reason: "native_not_supported", details: "The connected harness offers no steering method." };
     }
-    if (!operations.compact)
+    if (!operations.compact && capabilities.features["controls.compact"].status !== "unsupported")
       capabilities.features["controls.compact"] = {
         status: "unsupported",
-        reason: "native_not_supported",
+        reason: "host_not_integrated",
         details:
           "No configured native compaction path with a verifiable completion receipt.",
       };

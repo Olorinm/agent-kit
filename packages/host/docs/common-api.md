@@ -134,6 +134,6 @@ Trusted programmatic `runOptions` retain Codex thread/turn/beforeTurn; Claude SD
 
 HTTP `task.steer(text)` targets active native turns in Codex, Claude, Pi, OpenCode, Antigravity and OpenClaw. Native scheduling still applies. OpenClaw uses `chat.send` with `queueMode: "steer"` while Host continues to observe the original run.
 
-`client.session(...).compact()` requires a native completion receipt from Codex, Claude, Pi, OpenCode, Kimi or OpenClaw. Pi can explicitly finish with `compacted:false` when there is nothing to compact. A Kimi summary can grow. Hermes, Antigravity and DeepSeek Harness lack a confirmed completion path.
+`client.session(...).compact()` requires a native completion receipt from Codex, Claude, Pi, OpenCode, Kimi, Antigravity or OpenClaw. Pi can explicitly finish with `compacted:false` when there is nothing to compact. A Kimi summary can grow. Antigravity requires [local checkpoint verification](api.md#acp-controls-and-questions). Hermes and DeepSeek Harness lack a confirmed completion path.
 
 See [kernel support](kernel-support.md) for tested versions, what the tests establish and upgrade boundaries.

@@ -55,9 +55,10 @@ export interface HostPort {
   nativeEvents?(runtimeId: string, after?: number, limit?: number, epoch?: string): Promise<unknown>;
   nativeRequests?(runtimeId: string): Promise<unknown>;
   resolveNativeRequest?(runtimeId: string, requestId: string, response: { result?: unknown; error?: unknown }): Promise<void>;
-  get(id: string): Promise<HostRun>;
+  /** A finished history read must not run work or settle pending product calls. */
+  get(id: string, options?: { readOnly: true }): Promise<HostRun>;
   cancel(id: string): Promise<void>;
-  calls(id: string): Promise<HostCall[]>;
+  calls(id: string, options?: { readOnly: true }): Promise<HostCall[]>;
   resolve(id: string, callId: string, result: unknown): Promise<void>;
   /** `historyTruncated`: events were lost. `liveGap`: superseded streaming fragments are gone. */
   events?(id: string, after: number, limit?: number): Promise<{ events: Array<{ sequence: number; event: Record<string, unknown> }>; cursor: number; hasMore: boolean; historyTruncated: boolean; liveGap: boolean; contentTruncated?: boolean }>;

@@ -362,7 +362,8 @@ export class OwnerHub {
   }
   turnDetail(ledger: AgentLedger, turnId: string) {
     return { inputEventIds: ledger.turnInputs(turnId), finalEventId: ledger.turn(turnId)?.finalEventId ?? null, cardIds: ledger.cardsForTurn(turnId),
-      runs: runBindings(ledger, { taskId: turnId }).map((run) => ({ claimId: run.claimId, runId: run.runId ?? null, phase: run.phase, error: run.error ?? null })) };
+      runs: runBindings(ledger, { taskId: turnId }).map((run) => ({ claimId: run.claimId, runId: run.runId ?? null, phase: run.phase, error: run.error ?? null,
+        ...(run.toolCount ? { toolCount: run.toolCount } : {}) })) };
   }
 
   appendRoomEvent(roomId: string, input: { kind: string; role: string; senderType: string; senderId: string; refEventId?: string | null | undefined;

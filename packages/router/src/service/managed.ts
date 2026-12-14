@@ -494,9 +494,9 @@ export function createManagedApp(service: ManagedService, setup?: express.Router
   });
   app.get(`${communication}/runs/:claimId`, async (req, res) => res.json(await (await observation(req.params.agentId)).run(req.params.claimId)));
   app.get(`${communication}/runs/:claimId/events`, async (req, res) => {
-    const { after, limit } = z.object({ after: z.coerce.number().int().min(0).default(0),
-      limit: z.coerce.number().int().min(1).max(1000).default(200) }).strict().parse(req.query);
-    res.json(await (await observation(req.params.agentId)).events(req.params.claimId, after, limit));
+    const { after, limit, source } = z.object({ after: z.coerce.number().int().min(0).default(0),
+      limit: z.coerce.number().int().min(1).max(1000).default(200), source: z.enum(["host", "archive"]).optional() }).strict().parse(req.query);
+    res.json(await (await observation(req.params.agentId)).events(req.params.claimId, after, limit, source));
   });
   app.post(`${communication}/runs/:claimId/calls/:callId/result`, async (req, res) => {
     const body = callResultRequest.parse(req.body);

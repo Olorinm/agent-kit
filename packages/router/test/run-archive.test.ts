@@ -1,81 +1,76 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { DurableStore } from "../src/communication/store.js";
-import { CliWork } from "../src/execution/work.js";
+import { CliWork, WorkError } from "../src/execution/work.js";
 import { RunObservation } from "../src/execution/observation.js";
-import { archiveRun, archivedEvents, compactRunEvents, runArchive } from "../src/execution/run-archive.js";
+import { runArchive } from "../src/execution/run-archive.js";
 import { ChannelHttpError } from "../src/http.js";
 import type { HostPort } from "../src/execution/host.js";
 
-const close: Array<() => void> = [];
-afterEach(() => { close.splice(0).forEach((fn) => fn()); });
-const note = (method: string, params: Record<string, unknown>) => ({ type: "native.notification", runId: "run-1", notification: { method, params } });
+const close: DurableStore[] = [];
+afterEach(() => { for (const store of close.splice(0)) store.close(); });
 
-it("compacts streaming fragments in order, drops usage noise and bounds large values", () => {
-  const { events, historyTruncated, contentTruncated } = compactRunEvents([
-    { type: "assistant.delta", runId: "run-1", text: "Let me " }, { type: "assistant.delta", runId: "run-1", text: "check." },
-    note("thread/tokenUsage/updated", { usage: 1 }),
-    note("item/agentMessage/delta", { itemId: "a", delta: "Pl" }), note("item/agentMessage/delta", { itemId: "a", delta: "an" }),
-    { type: "native.tool", runId: "run-1", phase: "finished", callId: "cmd", native: { aggregatedOutput: "x".repeat(70_000) + "END" } },
-    { type: "assistant.delta", runId: "run-1", text: "Done." },
-  ]);
-  expect(events.map(({ event }) => event.type)).toEqual(["assistant.delta", "native.notification", "native.tool", "assistant.delta"]);
-  expect(events[0]!.event.text).toBe("Let me check.");
-  expect((events[1]!.event.notification as any).params.delta).toBe("Plan");
-  // Long output keeps its head and tail; the event itself is kept.
-  expect(String((events[2]!.event.native as any).aggregatedOutput)).toMatch(/^x{48000}\n…\[truncated\] 10003 characters omitted\nx+END$/);
-  expect(events.map(({ sequence }) => sequence)).toEqual([1, 2, 3, 4]);
-  expect({ historyTruncated, contentTruncated }).toEqual({ historyTruncated: false, contentTruncated: true });
-});
-
-it("omits inline media without reporting truncation, and separates lost events from shortened values", () => {
-  const image = "data:image/png;base64," + "A".repeat(40_000);
-  const media = compactRunEvents([note("item/completed", { item: { id: "u", type: "userMessage", content: [{ type: "image", url: image }] } })]);
-  expect((media.events[0]!.event.notification as any).params.item.content[0].url).toBe("data:image/png;omitted");
-  expect(media).toMatchObject({ historyTruncated: false, contentTruncated: false });
-  // Archives written before the split: a clip marker means shortened, otherwise lost.
-
-});
-
-it("treats a Host liveGap as superseded fragments, not lost history", async () => {
-  const store = new DurableStore(":memory:", "archive-gap"); close.push(() => store.close());
+function fixture(legacy = true) {
+  const store = new DurableStore(":memory:", "history");
+  close.push(store);
+  const binding = { claimId: "c", taskId: "t", contextId: "ctx", sessionId: "s", phase: "finished", runId: "r" };
+  store.set("communication_runs", "c", binding);
+  store.set("execution_sessions", "ctx", { sessionId: "s", runtimeId: "native" });
+  const run = { id: "r", sessionId: "s", runtimeId: "native", status: "completed", answer: "delivered" };
+  const call = { id: "choice", runId: "r", kind: "interaction", name: "approval", input: {}, status: "completed", deadlineAt: "2026-10-30T00:00:00Z" };
+  const event = (sequence: number) => ({ sequence, event: { runId: "r", type: "native.tool", text: "data" } });
+  const archive = { runId: "r", run, calls: [call], events: [event(1), event(2)], historyTruncated: true, contentTruncated: false };
+  if (legacy) store.set("communication_run_archives", "c", archive);
   const host = {
-    get: async (id: string) => ({ id, sessionId: "h", runtimeId: "native", status: "completed", answer: "ok" }),
-    calls: async () => [],
-    events: async () => ({ events: [{ sequence: 7, event: note("item/completed", { item: { id: "a", type: "agentMessage", text: "ok" } }) }],
-      cursor: 7, hasMore: false, historyTruncated: false, liveGap: true }),
-  } as unknown as HostPort;
-  const archive = await archiveRun(store, host, "claim-gap", "run-1");
-  expect(archive).toMatchObject({ historyTruncated: false, contentTruncated: false });
+    get: vi.fn(async () => run),
+    calls: vi.fn(async () => [call]),
+    events: vi.fn(async () => ({ events: [event(10)], cursor: 10, hasMore: false, historyTruncated: false, liveGap: true })),
+  };
+  const reader = new RunObservation(store, new CliWork(store), host as unknown as HostPort);
+  return { reader, store, host, binding, archive, run, event };
+}
+
+it("reads the complete terminal Host history without creating a Router copy or dispatching calls", async () => {
+  const { reader, store, host, event } = fixture(false);
+  const huge = { ...event(10), event: { ...event(10).event, text: "x".repeat(2_200_000) } };
+  host.events.mockResolvedValue({ events: [huge], cursor: 10, hasMore: false, historyTruncated: false, liveGap: true });
+  expect((await reader.run("c")).calls).toHaveLength(1);
+  const page = await reader.events("c");
+  expect(page.events).toEqual([huge]);
+  expect(page).toMatchObject({ cursor: 10, historyTruncated: false, liveGap: true, historySource: "host" });
+  expect(host.get).toHaveBeenCalledWith("r", { readOnly: true });
+  expect(host.calls).toHaveBeenCalledWith("r", { readOnly: true });
+  expect(runArchive(store, "c")).toBeUndefined();
+  host.get.mockRejectedValue(new WorkError("environment_not_ready", 409));
+  await expect(reader.run("c")).rejects.toThrow("environment_not_ready");
 });
 
-it("serves a finished run's history from Router while the Host is asleep", async () => {
-  const store = new DurableStore(":memory:", "archive"); close.push(() => store.close());
-  const work = new CliWork(store);
-  store.set("communication_runs", "claim-1", { claimId: "claim-1", taskId: "task-1", contextId: "c-main", sessionId: "h-main", phase: "finished", runId: "run-1" });
-  store.set("execution_sessions", "c-main", { sessionId: "h-main", runtimeId: "native" });
-  let asleep = false, eventReads = 0;
-  const sleeping = () => { if (asleep) throw new ChannelHttpError(409, "environment_not_ready"); };
-  const host = {
-    get: async (id: string) => { sleeping(); return { id, sessionId: "h-main", runtimeId: "native", status: "completed", answer: "Plan ready." }; },
-    calls: async () => { sleeping(); return [{ id: "approval", runId: "run-1", kind: "interaction", name: "approval", input: {}, status: "completed", deadlineAt: "2026-10-30T00:00:00Z" }]; },
-    events: async (_id: string, after: number) => {
-      sleeping(); eventReads++;
-      const all = [{ type: "turn.started", runId: "run-1" }, note("item/completed", { item: { id: "f", type: "agentMessage", phase: "final_answer", text: "Plan ready." } }), { type: "other-run", runId: "run-2" }];
-      return { events: all.map((event, index) => ({ sequence: index + 1, event })).filter((item) => item.sequence > after), cursor: 3, hasMore: false, historyTruncated: false, liveGap: false };
-    },
-  } as unknown as HostPort;
-  const observation = new RunObservation(store, work, host);
-  const first = await observation.events("claim-1", 0, 200);
-  expect(first.events.map(({ event }) => event.type)).toEqual(["turn.started", "native.notification"]);
-  expect(runArchive(store, "claim-1")?.runId).toBe("run-1");
-  asleep = true;
-  expect((await observation.run("claim-1")).run.answer).toBe("Plan ready.");
-  expect((await observation.run("claim-1")).calls).toHaveLength(1);
-  expect(await observation.events("claim-1", 1, 200)).toMatchObject({ cursor: 2, hasMore: false, historyTruncated: false, contentTruncated: false, liveGap: false });
-  expect(eventReads).toBe(1);
+it("prefers Host history and preserves an existing copy as a scoped fallback without mixing cursors", async () => {
+  const { reader, store, host, archive, event } = fixture();
+  expect((await reader.events("c")).events).toEqual([event(10)]);
+  host.get.mockRejectedValueOnce(new ChannelHttpError(409, "environment_not_ready"))
+    .mockRejectedValueOnce(new ChannelHttpError(503, "host_offline"))
+    .mockRejectedValueOnce(new WorkError("environment_not_ready"));
+  await expect(reader.events("c", 10, 1, "host")).rejects.toThrow("environment_not_ready");
+  expect((await reader.run("c")).run.answer).toBe("delivered");
+  expect(await reader.events("c", 0, 1)).toMatchObject({ historySource: "archive", cursor: 1, hasMore: true, historyTruncated: true });
+  expect(await reader.events("c", 1, 1, "archive")).toMatchObject({ events: [event(2)], hasMore: false });
+  host.get.mockRejectedValueOnce(new TypeError("fetch failed"));
+  expect((await reader.events("c")).historySource).toBe("archive");
+  expect(runArchive(store, "c")).toEqual(archive);
+});
 
-  // A running run is never served from (or written to) the archive.
-  store.set("communication_runs", "claim-2", { claimId: "claim-2", taskId: "task-2", contextId: "c-main", sessionId: "h-main", phase: "running", runId: "run-2" });
-  await expect(observation.events("claim-2", 0, 200)).rejects.toThrow("environment_not_ready");
-  expect(runArchive(store, "claim-2")).toBeUndefined();
+it("does not fall back on access errors or expose a stale or foreign run", async () => {
+  const { reader, host, store, run, archive, binding } = fixture();
+  host.get.mockResolvedValueOnce({ ...run, sessionId: "other" });
+  await expect(reader.run("c")).rejects.toThrow("host_run_scope_mismatch");
+  host.get.mockRejectedValueOnce(new ChannelHttpError(403, "forbidden"));
+  await expect(reader.events("c")).rejects.toThrow("forbidden");
+  store.set("communication_run_archives", "c", { ...archive, run: { ...run, runtimeId: "other" } });
+  await expect(reader.events("c", 0, 1, "archive")).rejects.toThrow("host_run_scope_mismatch");
+  store.set("communication_run_archives", "c", { ...archive, events: [{ sequence: 1, event: { runId: "other" } }] });
+  await expect(reader.events("c", 0, 1, "archive")).rejects.toThrow("host_run_scope_mismatch");
+  store.set("communication_runs", "c", { ...binding, phase: "running" });
+  await expect(reader.events("c", 0, 1, "archive")).rejects.toThrow("run_archive_unavailable");
+  host.get.mockRejectedValue(new WorkError("environment_not_ready", 409));
+  await expect(reader.run("c")).rejects.toThrow("environment_not_ready");
 });

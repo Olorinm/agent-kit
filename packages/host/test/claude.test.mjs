@@ -66,7 +66,9 @@ test("Claude keeps stable instructions separate from current context across nati
   const observed = [];
   const bindings = new MemoryBindingStore();
   const query = createClaudeQueryFixture(observed);
-  const a = agent(t, { bindings, query });
+  const existing = { hooks: [async () => ({})] };
+  const native = { hooks: { UserPromptSubmit: [existing], Stop: [existing] } };
+  const a = agent(t, { bindings, query, native });
   assert.equal(terminal(await run(a)).status, "completed");
   const session = await bindings.get(base.sessionId);
   await a.close();
@@ -74,7 +76,20 @@ test("Claude keeps stable instructions separate from current context across nati
     context: "Updated contents",
   });
   assert.equal(observed[1].resume, session.threadId);
-  assert.equal(observed[1].systemPrompt.append, "Stable instructions\n\nUpdated contents");
+  assert.deepEqual(observed[0].hooks.Stop, [existing]);
+  assert.equal(observed[0].hooks.UserPromptSubmit[0], existing);
+  assert.equal(native.hooks.UserPromptSubmit.length, 1);
+  for (const [index, additionalContext] of [base.context, "Updated contents"].entries()) {
+    assert.equal(observed[index].systemPrompt.append, base.instructions);
+    const submit = observed[index].hooks.UserPromptSubmit.at(-1).hooks[0];
+    assert.deepEqual(await submit({ session_id: "other" }), {});
+    assert.deepEqual(await submit({ session_id: session.threadId }), {
+      hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext },
+    });
+    assert.deepEqual(await submit({ session_id: session.threadId }), {});
+  }
+  await run(agent(t, { bindings, query }), { context: undefined });
+  assert.equal(observed[2].hooks?.UserPromptSubmit, undefined);
   assert.equal(
     events.find((event) => event.type === "model.response").text,
     "hello",

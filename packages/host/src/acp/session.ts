@@ -27,6 +27,7 @@ import {
   compactKimi,
   compactOpenCodeAcp,
 } from "./compaction.js";
+import { agyExecutorFailed, watchAgyCompaction } from "./antigravity.js";
 
 export type AcpEvent =
   | AgentEvent
@@ -75,7 +76,7 @@ export interface AcpAgentOptions {
   /** Caller-owned tool transport. Keep its native MCP descriptor stable when the harness freezes session configuration. */
   toolBridgeProvider?: AcpHostToolBridgeProvider;
   /** Select the native compaction implementation; no substitute conversation is created. */
-  compaction?: "opencode" | "kimi";
+  compaction?: "opencode" | "kimi" | "agy";
 }
 
 /** ACP process/session lifecycle extracted from OpenGrove's AcpCliRuntime. */
@@ -418,6 +419,12 @@ export class AcpAgent {
   /** Implemented native ACP paths for capability discovery. */
   getOperationSupport(client: StdioJsonRpcClient) {
     const native = this.getCapabilities(client);
+    const transport = this.options.compaction && {
+      agy: object(this.getInitialization(client).agentInfo).name === "Antigravity ACP Server"
+        ? "agy-transcript" as const : undefined,
+      kimi: "kimi-command" as const,
+      opencode: "opencode-acp" as const,
+    }[this.options.compaction];
     return {
       resume:
         this.options.resumeSessions !== false &&
@@ -426,13 +433,8 @@ export class AcpAgent {
       history: native.loadSession === true,
       delete:
         object(native.sessionCapabilities).delete != null,
-      compact: this.options.compaction !== undefined,
-      compactionTransport:
-        this.options.compaction === "kimi"
-          ? ("kimi-command" as const)
-          : this.options.compaction === "opencode"
-            ? ("opencode-acp" as const)
-            : undefined,
+      compact: transport !== undefined,
+      compactionTransport: transport,
     };
   }
   /** Native commands are an extension surface, not Host-defined model prompts. */
@@ -623,7 +625,14 @@ export class AcpAgent {
           .digest("hex");
       const bindingStore = request.bindings ?? this.bindings;
       const binding = await bindingStore.get(request.sessionId);
-      if (request.mode === "compact" && !binding)
+      const agy = object(this.getInitialization(client).agentInfo).name === "Antigravity ACP Server";
+      const agyControl = request.mode === "compact" && this.options.compaction === "agy";
+      if (agyControl && !agy) throw new Error("compaction_unsupported");
+      // An empty Antigravity session would send /compact to the model as a normal prompt.
+      const firstText = typeof request.input === "string" ? request.input : request.input[0]?.text;
+      const agyCommand = agyControl ? "/compact"
+        : agy && typeof firstText === "string" && /^\/compact(?:\s|$)/.test(firstText) ? firstText : undefined;
+      if ((request.mode === "compact" || agyCommand) && !binding)
         throw new Error("session_not_found");
       if (binding && binding.fingerprint !== fingerprint)
         throw new Error("session_configuration_changed");
@@ -762,6 +771,11 @@ export class AcpAgent {
         commands: [...this.getSessionCommands(client, threadId)],
       });
       const children = new Set<string>();
+      let warning: { messageId: string; text: string } | undefined;
+      const emitText = (value: string) => {
+        text += value;
+        queue.push({ type: "assistant.delta", runId, text: value });
+      };
       // Replayed updates from session/load are deliberately excluded from the new turn.
       cleanup.push(
         client.addNotificationHandler((notification) => {
@@ -787,12 +801,12 @@ export class AcpAgent {
           ) {
             const content = object(update.content);
             if (content.type === "text" && typeof content.text === "string") {
-              text += content.text;
-              queue.push({
-                type: "assistant.delta",
-                runId,
-                text: content.text,
-              });
+              // Defer only a potential terminal diagnostic. Native notifications stay intact.
+              if (warning) { emitText(warning.text); warning = undefined; }
+              if (agy && typeof update.messageId === "string" &&
+                  /^\n⚠\uFE0F? agent executor error: /.test(content.text))
+                warning = { messageId: update.messageId, text: content.text };
+              else emitText(content.text);
             }
           }
         }),
@@ -827,7 +841,7 @@ export class AcpAgent {
         imageSupported,
       });
       signal.throwIfAborted();
-      if (request.mode === "compact") {
+      if (request.mode === "compact" && !agyControl) {
         sent = true;
         const compactSignal = AbortSignal.any([
           signal,
@@ -883,10 +897,8 @@ export class AcpAgent {
         ? request.instructions || (binding?.instructionsHash ? "The previous role instructions have been withdrawn." : undefined)
         : undefined;
       const prefix = [duty, request.context].filter(Boolean).join("\n\n");
-      const input =
-        typeof request.input === "string"
-          ? [{ type: "text", text: request.input }]
-          : request.input;
+      const value = agyControl ? "/compact" : request.input;
+      const input = typeof value === "string" ? [{ type: "text", text: value }] : value;
       if (input.some((block) => block.type === "image") && !imageSupported)
         throw new Error("native_image_input_unsupported");
       const promptCapabilities = object(
@@ -932,8 +944,9 @@ export class AcpAgent {
         prompt.splice(0, 2, { ...first, text: prefix + "\n\n" + first.text });
       }
       const extensionSteer = object(object(this.getCapabilities(client)._meta).steering).supported === true;
-      const agySteer = object(this.getInitialization(client).agentInfo).name === "Antigravity ACP Server";
-      if (extensionSteer || agySteer) {
+      const verify = agyCommand ? await watchAgyCompaction(this.options, threadId, agyCommand) : undefined;
+      if (agyControl && !verify) throw new Error("agy_compaction_transcript_unavailable");
+      if (!agyCommand && (extensionSteer || agy)) {
         const transport = client;
         const sessionId = threadId;
         this.steering.set(request.sessionId, async text => {
@@ -945,6 +958,7 @@ export class AcpAgent {
         });
         cleanup.push(() => this.steering.delete(request.sessionId));
       }
+      signal.throwIfAborted();
       sent = true;
       const response = await client.request(
         "session/prompt",
@@ -954,7 +968,7 @@ export class AcpAgent {
         },
         {
           signal: promptController.signal,
-          timeoutMs: this.options.requestTimeoutMs,
+          timeoutMs: this.options.requestTimeoutMs ?? (agyCommand ? 120_000 : undefined),
         },
       );
       queue.push({ type: "native.response", runId, response });
@@ -982,9 +996,19 @@ export class AcpAgent {
         });
       }
       const stopReason = object(response).stopReason;
+      const executorFailed = warning && await agyExecutorFailed(
+        this.options, threadId, warning.messageId, Object.keys(usage).length > 0,
+      );
+      if (warning && !executorFailed) emitText(warning.text);
       if (stopReason === "cancelled") outcome = { status: "cancelled" };
       else if (stopReason === "refusal") outcome = { status: "failed", error: "model_refusal" };
-      else if (
+      else if (executorFailed)
+        outcome = { status: "failed", error: agyCommand ? "agy_compaction_failed" : "agy_executor_error" };
+      else if (agyCommand) {
+        const confirmed = stopReason === "end_turn" && await verify?.(signal);
+        outcome = confirmed ? { status: "completed" }
+          : { status: "failed", error: "agy_compaction_not_confirmed", outcomeUnknown: true };
+      } else if (
         ["end_turn", "max_tokens", "max_turn_requests"].includes(
           String(stopReason),
         )
@@ -996,6 +1020,15 @@ export class AcpAgent {
           error: "acp_stop_reason_missing",
           outcomeUnknown: true,
         };
+      if (agyCommand) {
+        const { status, ...details } = outcome;
+        const confirmed = status === "completed";
+        queue.push({
+          type: "control.result", runId, control: "compact",
+          result: { ok: confirmed, compacted: confirmed, ...details,
+            ...(status === "cancelled" && { cancelled: true }) },
+        });
+      }
     } catch (error) {
       const remoteReply = error instanceof JsonRpcRequestFailure && error.kind === "remote" && error.method === "session/prompt";
       const cancelled = signal.aborted && (!sent || (remoteReply && error.code === -32800));

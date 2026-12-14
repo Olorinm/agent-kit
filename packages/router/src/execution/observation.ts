@@ -4,7 +4,7 @@ import type { DurableStore } from "../communication/store.js";
 import type { HostPort, HostRun } from "./host.js";
 import type { ExecutionSession, RunBinding } from "./host-worker.js";
 import { CliWork, WorkError } from "./work.js";
-import { archiveRun, archivedEvents, runArchive } from "./run-archive.js";
+import { archivedEvents, runArchive } from "./run-archive.js";
 import { AgentLedger } from "../ledger/ledger.js";
 
 export interface TaskFilter {
@@ -36,8 +36,8 @@ export interface CommunicationTask {
 }
 
 /** Owner-scoped observation of Router bindings through the Host's public protocol.
- * Host owns live event history, sequence numbers and interaction decisions. Finished runs
- * are served from Router's compact archive so history stays readable while the Host sleeps.
+ * Host owns event history for both live and finished runs. Old Router archives
+ * remain a read-only fallback when a Host is unavailable.
  */
 export class RunObservation {
   constructor(readonly store: DurableStore, readonly work: CliWork, readonly host: HostPort) {}
@@ -82,40 +82,68 @@ export class RunObservation {
       throw error;
     }
   }
+  private verifyScope(binding: RunBinding, run: HostRun) {
+    const session = this.store.get<ExecutionSession>("execution_sessions", binding.contextId);
+    if (!binding.runId || run.id !== binding.runId || run.sessionId !== binding.sessionId ||
+      session?.sessionId !== binding.sessionId || run.runtimeId !== session.runtimeId)
+      throw new WorkError("host_run_scope_mismatch", 409);
+  }
   private async scopedRun(binding: RunBinding): Promise<HostRun> {
     if (!binding.runId) throw new WorkError("host_run_unavailable", 409);
-    const run = await this.request(() => this.host.get(binding.runId!));
-    const session = this.store.get<ExecutionSession>("execution_sessions", binding.contextId);
-    if (run.id !== binding.runId || run.sessionId !== binding.sessionId || run.runtimeId !== session?.runtimeId)
-      throw new WorkError("host_run_scope_mismatch", 409);
+    const run = await this.request(() => this.host.get(binding.runId!, binding.phase === "running" ? undefined : { readOnly: true }));
+    this.verifyScope(binding, run);
     return run;
   }
-  /** A finished run's archive; created from the Host once, after the usual scope checks. */
-  private async archived(binding: RunBinding) {
-    if (binding.phase !== "finished" || !binding.runId) return undefined;
-    const saved = runArchive(this.store, binding.claimId);
-    if (saved?.runId === binding.runId) return saved;
-    try {
-      await this.scopedRun(binding);
-      return await archiveRun(this.store, this.host, binding.claimId, binding.runId);
-    } catch { return undefined; }
+  private saved(binding: RunBinding) {
+    const archive = binding.phase === "finished" && binding.runId ? runArchive(this.store, binding.claimId) : undefined;
+    if (!archive || archive.runId !== binding.runId) return undefined;
+    this.verifyScope(binding, archive.run);
+    if (archive.calls.some(call => call.runId !== archive.runId) ||
+      archive.events.some(item => item.event.runId !== archive.runId)) throw new WorkError("host_run_scope_mismatch", 409);
+    return archive;
+  }
+  private fallback(binding: RunBinding, error: unknown) {
+    // Permission failures, malformed responses and scope mismatches must propagate.
+    const unavailable = (error instanceof TypeError && error.message === "fetch failed") ||
+      (error instanceof DOMException && error.name === "TimeoutError") ||
+      (error instanceof WorkError || error instanceof ChannelHttpError) &&
+      (error.status === 404 || [502, 503, 504].includes(error.status) ||
+        ["environment_not_ready", "environment_host_not_ready", "host_offline", "host_events_unsupported"].includes(error.message));
+    const saved = unavailable ? this.saved(binding) : undefined;
+    if (!saved) throw error;
+    return saved;
   }
   async run(claimId: string) {
-    const binding = this.binding(claimId), archive = await this.archived(binding);
-    if (archive) return { ...this.reference(binding), run: archive.run, calls: archive.calls };
-    const run = await this.scopedRun(binding);
-    const calls = await this.request(() => this.host.calls(run.id));
-    if (calls.some((call) => call.runId !== run.id)) throw new WorkError("host_call_scope_mismatch", 409);
-    return { ...this.reference(binding), run, calls };
+    const binding = this.binding(claimId);
+    try {
+      const run = await this.scopedRun(binding);
+      const calls = await this.request(() => this.host.calls(run.id, binding.phase === "running" ? undefined : { readOnly: true }));
+      if (calls.some((call) => call.runId !== run.id)) throw new WorkError("host_call_scope_mismatch", 409);
+      return { ...this.reference(binding), run, calls };
+    } catch (error) {
+      const saved = this.fallback(binding, error);
+      return { ...this.reference(binding), run: saved.run, calls: saved.calls };
+    }
   }
-  async events(claimId: string, after = 0, limit = 200) {
-    const binding = this.binding(claimId), archive = await this.archived(binding);
-    if (archive) return archivedEvents(archive, after, limit);
-    await this.scopedRun(binding);
-    if (!this.host.events) throw new WorkError("host_events_unsupported", 409);
-    const page = await this.request(() => this.host.events!(binding.runId!, after, limit));
-    if (page.events.some(({ event }) => event.runId !== binding.runId)) throw new WorkError("host_event_scope_mismatch", 409);
-    return page;
+  async events(claimId: string, after = 0, limit = 200, source?: "host" | "archive") {
+    const binding = this.binding(claimId);
+    // New readers pin the first page's source. A Host cursor cannot be used
+    // against an old compact archive (or the other way around).
+    if (source === "archive") {
+      const archive = this.saved(binding);
+      if (!archive) throw new WorkError("run_archive_unavailable", 404);
+      return archivedEvents(archive, after, limit);
+    }
+    try {
+      const run = await this.scopedRun(binding);
+      if (!this.host.events) throw new WorkError("host_events_unsupported", 409);
+      const page = await this.request(() => this.host.events!(run.id, after, limit));
+      if (page.events.some(({ event }) => event.runId !== run.id)) throw new WorkError("host_event_scope_mismatch", 409);
+      return binding.phase === "running" && !source ? page : { ...page, historySource: "host" as const };
+    } catch (error) {
+      if (source === "host") throw error;
+      return archivedEvents(this.fallback(binding, error), after, limit);
+    }
   }
   async resolve(claimId: string, callId: string, result: unknown) {
     const { run, calls } = await this.run(claimId);

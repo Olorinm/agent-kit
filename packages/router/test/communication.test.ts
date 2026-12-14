@@ -66,6 +66,32 @@ function message(id: string, sender = "owner-feishu", overrides: Partial<Channel
 async function complete(h: ReturnType<typeof harness>) { await h.core.dispatch(); await h.worker().tick(); await h.core.dispatch(); await h.core.flush(); }
 
 describe("communication receipt and routing", () => {
+  it("keeps the finished tool count without copying the process or reading it a second time", async () => {
+    const h = harness();
+    let reads = 0;
+    const host: HostPort = h.host;
+    host.events = async (id, after) => {
+      reads++;
+      const events = [
+        { sequence: 1, event: { runId: id, type: "native.tool", phase: "started", callId: "one" } },
+        { sequence: 2, event: { runId: id, type: "tool.started", callId: "one" } },
+        { sequence: 3, event: { runId: id, type: "tool.finished", callId: "one", data: "payload" } },
+        { sequence: 4, event: { runId: id, type: "native.tool", phase: "started", callId: "interrupted" } },
+      ].filter(item => item.sequence > after);
+      return { events, cursor: 4, hasMore: false, historyTruncated: false, liveGap: false };
+    };
+    await h.core.start();
+    h.core.receive("feishu", message("process"));
+    await h.core.dispatch();
+    const worker = new HostWorker("agent", "instance", h.store, h.work, host, "fixture", "instructions",
+      () => {}, (id, text) => h.core.saveResult(id, text), undefined, h.core);
+    await worker.tick();
+    expect(h.store.entries("communication_runs")).toMatchObject([{ value: { phase: "finished", toolCount: 2 } }]);
+    expect(h.store.entries("communication_run_archives")).toHaveLength(0);
+    expect(reads).toBe(1);
+    await h.core.stop();
+  });
+
   it("keeps a Feishu owner on owner-main when the session's newest turns came through a connection that is gone", async () => {
     const h = harness(); await h.core.start();
     h.core.receive("feishu", message("older")); await complete(h);

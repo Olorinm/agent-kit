@@ -5,6 +5,13 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.35] - 2026-12-14
+
+- Host verifies Antigravity compaction against a new native checkpoint when the local session record is available. Failed commands and executor errors no longer count as completed work.
+- Host delivers current Claude context on each user submission while retaining stable system instructions across turns.
+- Host compresses completed event streams in SQLite and keeps the original events readable if compression fails.
+- Router loads execution details from Host on demand. It preserves paging across reconnects and falls back to existing archives when Host is unavailable. Reading a finished run cannot dispatch tools or settle approvals.
+
 ## [0.11.0-alpha.34] - 2026-12-14
 
 - Router uses stable IDs in new agent addresses. Existing addresses stay unchanged, and a former name can be reused after a rename. Creation and profile edits now accept the same Unicode names, including spaces and emoji, up to 48 grapheme clusters.
