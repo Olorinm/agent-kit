@@ -197,6 +197,14 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
     const body = redactRequest.parse(req.body ?? {});
     const chatId = req.params.chatId as string, { target, resolved, channel } = await writable(res, chatId);
     const result = channel.redact(principal(res).personId, resolved.sessionKey, req.params.eventId as string, body.idempotencyKey);
+    const redactedTarget = resolved.ledger.event(req.params.eventId as string);
+    if (redactedTarget?.turnId && resolved.ledger.turn(redactedTarget.turnId)?.state === "queued" && resolved.ledger.allInputsRedacted(redactedTarget.turnId)) {
+      const control = await dependencies.control(resolved.agentId);
+      if (control && resolved.ledger.turn(redactedTarget.turnId)?.state === "queued"
+          && resolved.ledger.allInputsRedacted(redactedTarget.turnId)) {
+        result.dropped = await control.cancelUnsubmitted(redactedTarget.turnId);
+      }
+    }
     res.json({ status: result.duplicate ? "duplicate" : "accepted", event: rendered(target, chatId, resolved, result.event), dropped: result.dropped });
   });
   const commands = rateLimit({ windowMs: 60_000, limit: baseLimits.sendsPerMinute, standardHeaders: "draft-8", legacyHeaders: false,

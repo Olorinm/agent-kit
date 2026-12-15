@@ -116,6 +116,8 @@ export class WebChannel implements ChannelAdapter, WebIngress {
       throw new WorkError("redaction_not_allowed", 403);
     const externalId = `${personId}:redact:${idempotencyKey}`;
     const duplicate = Boolean(ledger.claimFor(WEB_CONNECTION, externalId));
+    if (duplicate && ledger.eventByKey(sessionKey, `${WEB_CONNECTION}:${externalId}`)?.refEventId !== eventId)
+      throw new WorkError("idempotency_key_reused", 409);
     const existing = ledger.references(eventId, "redaction")[0];
     if (!duplicate && existing) return { duplicate: true, event: existing, dropped: false };
     let dropped = false, released: string[] = [];

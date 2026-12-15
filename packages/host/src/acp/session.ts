@@ -127,7 +127,10 @@ export class AcpAgent {
 
   async steer(sessionId: string, text: string) {
     const send = this.steering.get(sessionId);
-    if (!send) throw new Error("no_active_turn");
+    if (!send) {
+      if (this.active.has(sessionId)) throw new Error("native_steering_unsupported");
+      throw new Error("no_active_turn");
+    }
     return send(text);
   }
 
@@ -263,6 +266,8 @@ export class AcpAgent {
         if (typeof root === "string") this.options.onSessionNotification?.(root, notification.method, params);
         if (typeof params.sessionId !== "string") return;
         const update = object(params.update);
+        if (update.sessionUpdate === "current_mode_update" && typeof update.currentModeId === "string")
+          this.rememberMode(client, params.sessionId, update.currentModeId);
         if (update.sessionUpdate === "config_option_update")
           this.rememberModels(client, params.sessionId, update);
         if (
@@ -334,12 +339,12 @@ export class AcpAgent {
     return this.capabilities.get(client) ?? {};
   }
   /** Discover the model menu without submitting a prompt. */
-  async modelOptions(client: StdioJsonRpcClient, cwd: string) {
+  async modelOptions(client: StdioJsonRpcClient, cwd: string, refresh = false) {
     const latest = () => ([...(this.selectors.get(client)?.values() ?? [])].at(-1)?.options ?? []).map(option => {
       const efforts = this.efforts.get(client)?.get(option.id);
       return efforts ? { ...option, efforts } : option;
     });
-    if (Date.now() - (this.catalogUpdated.get(client) ?? 0) < 60_000) return latest();
+    if (!refresh && Date.now() - (this.catalogUpdated.get(client) ?? 0) < 60_000) return latest();
     let pending = this.catalogRead.get(client);
     if (!pending) {
       const read = async () => {
@@ -753,13 +758,19 @@ export class AcpAgent {
         if (object(this.getInitialization(client).agentInfo).name === "hermes-agent"
           && configId !== "mode" && !options.some(option => option.id === configId))
           throw new Error(`native_config_option_unavailable:${configId}`);
+        const currentOption = options.find((item) => item.id === configId);
+        if (currentOption && currentOption.currentValue === value) continue;
         const nativeMode = configId === "mode" && this.modes.get(client)?.has(threadId)
           && !options.some(item => item.id === configId);
+        if (nativeMode && this.modes.get(client)?.get(threadId)?.currentModeId === value) continue;
         const result = await client.request(
           nativeMode ? "session/set_mode" : "session/set_config_option",
           nativeMode ? { sessionId: threadId, modeId: value } : { sessionId: threadId, configId, value },
           { signal, timeoutMs: this.options.controlRequestTimeoutMs ?? 15_000 },
         );
+        if (nativeMode) this.rememberMode(client, threadId, value);
+        else if (currentOption && this.getSessionConfiguration(client, threadId) === options)
+          this.configuration.get(client)?.set(threadId, options.map(item => item === currentOption ? { ...item, currentValue: value } : item));
         this.rememberModels(client, threadId, object(result));
       }
       queue.push({
@@ -946,14 +957,14 @@ export class AcpAgent {
       const extensionSteer = object(object(this.getCapabilities(client)._meta).steering).supported === true;
       const verify = agyCommand ? await watchAgyCompaction(this.options, threadId, agyCommand) : undefined;
       if (agyControl && !verify) throw new Error("agy_compaction_transcript_unavailable");
-      if (!agyCommand && (extensionSteer || agy)) {
+      if (!agyCommand && extensionSteer) {
         const transport = client;
         const sessionId = threadId;
         this.steering.set(request.sessionId, async text => {
           signal.throwIfAborted();
-          const response = await transport.request(extensionSteer ? "_session/steering" : "session/prompt",
+          const response = await transport.request("_session/steering",
             { sessionId, prompt: [{ type: "text", text }] }, { signal, timeoutMs: this.options.controlRequestTimeoutMs ?? 30_000 });
-          if (extensionSteer && object(response).outcome !== "injected") throw new Error("steer_not_applied");
+          if (object(response).outcome !== "injected") throw new Error("steer_not_applied");
           return response;
         });
         cleanup.push(() => this.steering.delete(request.sessionId));
@@ -1060,6 +1071,10 @@ export class AcpAgent {
   ): readonly JsonObject[] {
     return this.configuration.get(client)?.get(sessionId) ?? [];
   }
+  private rememberMode(client: StdioJsonRpcClient, sessionId: string, value: unknown) {
+    const sessions = this.modes.get(client), modes = sessions?.get(sessionId);
+    if (sessions && modes) sessions.set(sessionId, { ...modes, currentModeId: typeof value === "string" ? value : null });
+  }
   private rememberModels(
     client: StdioJsonRpcClient,
     sessionId: string,
@@ -1145,6 +1160,10 @@ export class AcpAgent {
       named.length !== 1
         ? model
         : named[0]!.id;
+    const currentConfig = selector?.configId
+      ? this.getSessionConfiguration(client, sessionId).find((item) => item.id === selector.configId)
+      : undefined;
+    if (currentConfig && currentConfig.currentValue === modelId) return;
     const result = await client.request(
       selector?.configId ? "session/set_config_option" : "session/set_model",
       selector?.configId

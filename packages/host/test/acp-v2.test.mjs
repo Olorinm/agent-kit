@@ -215,12 +215,14 @@ test("ACP caches configuration updates while no Host turn is active", async (t) 
   ).request("fixture/config-change", { sessionId: "native-v2" });
   const events = await run(agent, { effort: "high" });
   assert.equal(events.at(-1).outcome.status, "completed");
+  assert.equal((await entries()).some(e => e.method === "session/set_config_option" && e.params.configId === "thinking"), false);
+  await run(agent, { effort: "low" });
   assert.ok(
     (await entries()).some(
       (entry) =>
         entry.method === "session/set_config_option" &&
         entry.params.configId === "thinking" &&
-        entry.params.value === "high",
+        entry.params.value === "low",
     ),
   );
 });
@@ -304,4 +306,16 @@ test("a native fork and its source use independent, stable product tool bindings
   assert.ok(specs[0] !== specs[3]);
   assert.equal(specs.slice(1, 3).filter(s => s === specs[0]).length, 1);
   assert.equal(specs.slice(1, 3).filter(s => s === specs[3]).length, 1);
+});
+
+test("ACP tracks mode changes from writes and idle notifications", async t => {
+  const { agent, entries } = await setup(t);
+  const select = mode => run(agent, { config: { mode } });
+  await select("default");
+  await select("plan");
+  await select("plan");
+  await select("default");
+  await (await agent.connect()).request("fixture/mode", { sessionId: "native-v2", mode: "plan" });
+  await select("default");
+  assert.deepEqual((await entries()).filter(e => e.method === "session/set_mode").map(e => e.params.modeId), ["plan", "default", "default"]);
 });

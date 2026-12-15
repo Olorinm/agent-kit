@@ -94,8 +94,8 @@ describe("owner send via Router (web channel)", () => {
     const reply = await s.wait((frame) => frame.event === "chat.event" && frame.data.kind === "message" && frame.data.role === "assistant");
     expect(reply.data).toMatchObject({ chatId: t.chatId, text: "回答-1", final: true, channel: { kind: "web" }, sender: { type: "agent", id: t.agent.id } });
     expect(t.host.starts[0]!.input).toContain("你好");
-    const kinds = (await t.events()).map((event) => [event.kind, event.state ?? event.text ?? null]);
-    expect(kinds).toEqual([["message", "你好"], ["turn", "queued"], ["turn", "running"], ["message", "回答-1"], ["turn", "completed"]]);
+    const kinds = (await t.events()).map((event) => [event.kind, event.phase ?? event.state ?? event.text ?? null]);
+    expect(kinds).toEqual([["message", "你好"], ["turn", "queued"], ["turn", "starting"], ["turn", "running"], ["message", "回答-1"], ["turn", "completed"]]);
     expect((await t.events())[1].turnId).toBe(reply.data.turnId);
     expect((await t.api(`${root}/web/chats/${enc(t.chatId)}/turns/${reply.data.turnId}`)).data).toMatchObject({ state: "completed", admission: "owner",
       inputEventIds: [sent.data.event.eventId], finalEventId: reply.data.eventId });
@@ -117,10 +117,13 @@ describe("owner send via Router (web channel)", () => {
     expect(await t.send({ idempotencyKey: `${key}5`, text: "x", mentions: { agentIds: ["someone"] } })).toEqual({ status: 422, data: { error: "mention_not_member" } });
     expect(await t.send({ idempotencyKey: `${key}6`, text: "x", replyTo: "ev_missing" })).toEqual({ status: 422, data: { error: "reply_target_not_found" } });
     const replied = await t.send({ idempotencyKey: `${key}7`, text: "接着说", replyTo: first.data.event.eventId });
-    expect(replied.data.event).toMatchObject({ seq: 2, replyTo: first.data.event.eventId });
+    expect(replied.data.event.seq).toBeGreaterThan(first.data.event.seq);
+    expect(replied.data.event).toMatchObject({ replyTo: first.data.event.eventId });
     await until(() => t.host.starts.length, (n) => n >= 1);
     await new Promise((r) => setTimeout(r, 300));
-    expect(t.host.starts.filter((start) => start.input.includes("一次"))).toHaveLength(1);
+    // A reply can quote the first message once the worker has already finished it.
+    expect(t.host.starts.filter(start => start.input.includes("一次") && !start.input.includes("接着说"))).toHaveLength(1);
+    expect((await t.events()).filter(event => event.kind === "message" && event.text === "一次")).toHaveLength(1);
   }, 20_000);
   it("isolates owners: a foreign chat, send and redaction are not found", async () => {
     const t = await setup();

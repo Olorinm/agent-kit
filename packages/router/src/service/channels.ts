@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { ManagedAgent, ServiceExtension } from "./managed.js";
 import type { AgentRuntime } from "../agents/runtime.js";
@@ -160,26 +159,77 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
         });
   }
   const observation = worker ? new RunObservation(runtime.store, runtime.work, worker.host) : undefined;
+  const controller = new AbortController();
+  const createWake = () => {
+    let wake: (() => void) | undefined;
+    let pending = false;
+    return {
+      kick: () => {
+        if (wake) { const fn = wake; wake = undefined; fn(); }
+        else pending = true;
+      },
+      wait: async (ms: number) => {
+        if (pending) { pending = false; return; }
+        await new Promise<void>((resolve) => {
+          const onAbort = () => { clearTimeout(timer); wake = undefined; resolve(); };
+          const timer = setTimeout(() => { controller.signal.removeEventListener("abort", onAbort); wake = undefined; resolve(); }, ms);
+          timer.unref?.();
+          controller.signal.addEventListener("abort", onAbort, { once: true });
+          wake = () => { clearTimeout(timer); controller.signal.removeEventListener("abort", onAbort); resolve(); };
+        });
+      },
+    };
+  };
+  const dispatchWake = createWake(), workerWake = createWake();
+  core.onDispatched = workerWake.kick;
+  const wakeAll = () => { dispatchWake.kick(); workerWake.kick(); };
+  const sessions = worker ? new WorkSessions(agent.id, agent.owner, config.host!.runtimeId, worker.instanceId,
+    runtime.store, runtime.work, worker.host, core, () => runtime.assertLease(), input => worker!.dependencyWait(input), options.guard) : undefined;
   // Phase 4 (ADR 0005 section 16): one card record for every answer surface, and owner control over the session.
   const control = new LedgerControl({ agentId: agent.id, ownerPersonId: owner, store: runtime.store, ledger: core.ledger, core,
     work: runtime.work, observation, host: worker?.host, ...(worker ? { closeUnknown: (claimId: string) => worker!.closeUnknown(claimId) } : {}),
-    ...(options.attachments ? { releaseAttachments: (ids: string[]) => options.attachments!.releaseAgent(agent.owner, agent.id, ids) } : {}) });
+    ...(options.attachments ? { releaseAttachments: (ids: string[]) => options.attachments!.releaseAgent(agent.owner, agent.id, ids) } : {}),
+    onWake: wakeAll,
+    ...(sessions ? {
+      resubmitOwnerWork: async (sessionKey, retry) => {
+        const eventId = `po-retry-${retry.retryOfTurnId}`;
+        await sessions.submit({ eventId, sessionId: sessionKey, input: retry.text, retryOfTurnId: retry.retryOfTurnId,
+          admission: { ...retry.admission, reference: eventId } });
+      },
+    } : {}) });
   if (worker) worker.control = control;
   core.control = async (input) => Boolean(await control.command(input)) || Boolean(await worker?.handleInput(input));
-  const sessions = worker ? new WorkSessions(agent.id, agent.owner, config.host!.runtimeId, worker.instanceId,
-    runtime.store, runtime.work, worker.host, core, () => runtime.assertLease(), input => worker!.dependencyWait(input), options.guard) : undefined;
   if (worker && sessions) worker.prepareSession = (contextId, taskId) => sessions.prepareChannelSession(contextId, taskId);
-  const controller = new AbortController();
+  // Wake dispatch/worker immediately on web or work submission so idle turns skip polling delay.
+  const origWebSubmit = web.submit.bind(web);
+  web.submit = (input) => { const res = origWebSubmit(input); wakeAll(); return res; };
+  const origWebRedact = web.redact.bind(web);
+  web.redact = (person, sessionKey, eventId, idempotencyKey) => { const res = origWebRedact(person, sessionKey, eventId, idempotencyKey); wakeAll(); return res; };
+  if (sessions) {
+    const origSessionSubmit = sessions.submit.bind(sessions);
+    sessions.submit = async (input) => { const res = await origSessionSubmit(input); workerWake.kick(); return res; };
+  }
   let loops: Promise<void>[] = [];
-  const loop = async (operation: () => Promise<void>, interval: number) => {
+  const loop = async (operation: () => Promise<void>, interval: number, wake: ReturnType<typeof createWake>) => {
     while (!controller.signal.aborted) {
       try { await operation(); } catch { /* Durable records remain pending; status exposes channel/Host failures. */ }
-      try { await sleep(interval, undefined, { signal: controller.signal }); } catch { break; }
+      if (controller.signal.aborted) break;
+      await wake.wait(interval);
     }
   };
   return {
-    start: async () => { await core.start(); loops = [loop(async () => { await core.reconnect(); await core.dispatch(); expireRequests(core.ledger, core); await core.flush(); }, 250),
-      ...(worker ? [loop(() => worker!.tick(), 1000)] : [])]; },
+    start: async () => {
+      await core.start();
+      loops = [
+        loop(async () => {
+          await core.reconnect();
+          await core.dispatch();
+          expireRequests(core.ledger, core);
+          await core.flush();
+        }, 250, dispatchWake),
+        ...(worker ? [loop(() => worker!.tick(), 1000, workerWake)] : []),
+      ];
+    },
     stop: async () => { controller.abort(); await core.stop(); await Promise.allSettled(loops); },
     status: () => {
       return { ...core.status(), host: worker?.status() ?? null };

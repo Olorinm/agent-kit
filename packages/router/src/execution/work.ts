@@ -154,6 +154,18 @@ export class CliWork implements ExecutionBackend {
       released?.();
     });
   }
+  /** A worker abandoning an unsubmitted claim records both the request and acknowledgement atomically. */
+  cancelBeforeDispatch(claimId: string, worker: string) {
+    this.store.transaction(() => {
+      const receipt = this.store.get<Receipt>("cli_claims", claimId);
+      if (!receipt || receipt.worker !== worker) throw new WorkError("claim_not_found", 404);
+      const work = this.load(receipt.workId);
+      if (work.claim?.id !== claimId || terminal(work.task)) throw new WorkError("claim_closed");
+      work.cancelRequested = true;
+      delete work.claim;
+      this.change(work, TaskState.TASK_STATE_CANCELED, "Canceled before execution.");
+    });
+  }
   async cancel(id: string, onCancel?: () => void): Promise<Task> {
     return this.store.transaction(() => {
       const work = this.load(id);

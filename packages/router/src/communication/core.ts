@@ -103,6 +103,7 @@ interface Connection { definition: ConnectionDefinition; adapter: ChannelAdapter
  */
 export class CommunicationCore {
   private readonly connections = new Map<string, Connection>();
+  onDispatched?: () => void;
   private dispatching = false;
   private flushing = false;
   private lastError = "";
@@ -396,6 +397,10 @@ export class CommunicationCore {
           parts: [{ text }, ...(channelContext ? [{ text: `Channel context (provider routing IDs): ${JSON.stringify(channelContext)}` }] : [])] }, configuration: { returnImmediately: true } });
         // A reset or purge that ran during the awaits above dropped this input; it must not start now.
         if (!["queued", "starting"].includes(String(ledger.input(id)?.state))) continue;
+        if (pending.event_id && ledger.event(String(pending.event_id))?.body.redacted === true && !this.work.taskForMessage(`channel-${id}`)) {
+          ledger.updateInput(id, "dropped", { reason: "redacted" });
+          continue;
+        }
         // Both steps are independently durable. The stable message ID closes the restart window: after a crash between
         // them the same message id returns the task that exists. What the message says may differ by then (a redaction,
         // other group context), which the work ledger refuses; the task that was created stands.
@@ -411,6 +416,7 @@ export class CommunicationCore {
         const taskId = task.id;
         ledger.atomic(() => recordStart(ledger, this.facts, value, taskId, this.isOwnerInput(value)));
         prepared?.commit();
+        this.onDispatched?.();
       }
       this.publishResults();
       this.lastError = "";

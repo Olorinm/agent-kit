@@ -157,15 +157,15 @@ describe("ledger turns and deliveries", () => {
     await complete(h);
     const task = h.core.inputById(input.id)!.taskId!;
     expect(h.ledger.turn(task)).toMatchObject({ state: "completed", admission: "owner", sessionKey: ownerMain, originConversationId: expect.stringMatching(/^cv_/) });
-    expect(kinds(h)).toEqual(["message", "turn", "turn", "message", "turn", "delivery"]);
+    expect(kinds(h)).toEqual(["message", "turn", "turn", "turn", "message", "turn", "delivery"]);
     const events = h.ledger.events(ownerMain);
-    expect(events.filter((event) => event.kind === "turn").map((event) => event.body.state)).toEqual(["queued", "running", "completed"]);
-    const final = events[3]!;
+    expect(events.filter((event) => event.kind === "turn").map((event) => event.body.phase ?? event.body.state)).toEqual(["queued", "starting", "running", "completed"]);
+    const final = events[4]!;
     expect(final).toMatchObject({ role: "assistant", senderType: "agent", senderId: "agent", turnId: task, idempotencyKey: `turn:${task}:final`, body: { text: "回答", final: true } });
     expect(h.ledger.turn(task)!.finalEventId).toBe(final.eventId);
     expect(events[0]!.turnId).toBe(task);
     expect(h.ledger.deliveriesFor(final.eventId)).toMatchObject([{ purpose: "reply", status: "sent", attempts: 1, platformMessageId: expect.stringContaining("accepted-") }]);
-    expect(events[5]!.body).toMatchObject({ targetEventId: final.eventId, delivery: { status: "sent", channel: "matrix" } });
+    expect(events[6]!.body).toMatchObject({ targetEventId: final.eventId, delivery: { status: "sent", channel: "matrix" } });
     expect(h.ledger.platformEvent("matrix", h.matrix.sent[0]!.key.replace(/^/, "accepted-"))).toBe(final.eventId);
     expect(h.ledger.input(input.id)).toMatchObject({ state: "started", turn_id: task });
   });
@@ -207,8 +207,8 @@ describe("ledger turns and deliveries", () => {
     const submitted = await sessions.submit({ eventId: "evt-1", input: "整理日程", admission: { kind: "owner", owner: "@owner:example.test", agentId: "agent", reference: "evt-1" } });
     await h.worker().tick(); await h.worker().tick();
     expect(h.ledger.session(submitted.sessionId)).toMatchObject({ kind: "work" });
-    expect(h.ledger.events(submitted.sessionId).map((event) => [event.kind, event.body.state ?? event.body.text])).toEqual([
-      ["message", "整理日程"], ["turn", "queued"], ["turn", "running"], ["message", "回答"], ["turn", "completed"]]);
+    expect(h.ledger.events(submitted.sessionId).map((event) => [event.kind, event.body.phase ?? event.body.state ?? event.body.text])).toEqual([
+      ["message", "整理日程"], ["turn", "queued"], ["turn", "starting"], ["turn", "running"], ["message", "回答"], ["turn", "completed"]]);
     expect(h.ledger.events(submitted.sessionId)[0]).toMatchObject({ senderType: "person", senderId: ownerPerson, body: { origin: "work" } });
     h.core.receive("feishu", message("one")); await complete(h);
     sessions.deliver({ eventId: "remind-1", targetSessionId: ownerMain, text: "该开会了" });

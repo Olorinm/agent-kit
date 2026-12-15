@@ -61,6 +61,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({
       ...(method === "session/new" ? { sessionId } : {}),
       configOptions: config,
+      modes: {currentModeId: "default"},
     });
   } else if (method === "session/list")
     reply({
@@ -75,6 +76,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   else if (method === "session/fork") reply({ sessionId: "native-fork" });
   else if (method === "session/delete") reply({});
   else if (method === "fixture/ping") reply({});
+  else if (method === "fixture/mode") {
+    update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: params.mode });
+    reply({});
+  } else if (method === "session/set_mode") reply({});
   else if (method === "fixture/order") {
     process.stdout.write(
       JSON.stringify({ jsonrpc: "2.0", method: "fixture/notice", params: {} }) +
@@ -92,7 +97,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           category: "thought_level",
           type: "select",
           currentValue: "high",
-          options: [{ value: "high", name: "High" }],
+          options: [{ value: "high", name: "High" }, { value: "low", name: "Low" }],
         },
       ],
     });

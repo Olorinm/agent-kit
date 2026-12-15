@@ -64,7 +64,7 @@ export function createAcpServiceRuntime(
       },
     });
   };
-  const discover: NonNullable<ServiceRuntime["discover"]> = async () => {
+  const discover = async (refresh = false) => {
     const client = await agent.connect();
     const native = agent.getCapabilities(client);
     const operations = agent.getOperationSupport(client);
@@ -105,11 +105,12 @@ export function createAcpServiceRuntime(
       };
     if (capabilities.kernel === "opencode" || capabilities.kernel === "agy") {
       const meta = native._meta as JsonObject | undefined;
-      const info = agent.getInitialization(client).agentInfo as JsonObject | undefined;
-      const supported = (meta?.steering as JsonObject | undefined)?.supported === true || info?.name === "Antigravity ACP Server";
+      // Only advertise steering when the ACP server explicitly negotiates `_meta.steering.supported`.
+      // Sending a second `session/prompt` to Antigravity ACP aborts the active tool step.
+      const supported = (meta?.steering as JsonObject | undefined)?.supported === true;
       capabilities.features["controls.steer"] = supported
         ? { status: "supported", details: "Steering is scoped to an active native prompt." }
-        : { status: "unsupported", reason: "native_not_supported", details: "The connected harness offers no steering method." };
+        : { status: "unsupported", reason: "native_not_supported", details: "The connected harness offers no safe steering method." };
     }
     if (!operations.compact && capabilities.features["controls.compact"].status !== "unsupported")
       capabilities.features["controls.compact"] = {
@@ -123,7 +124,7 @@ export function createAcpServiceRuntime(
       native: {
         ...native,
         initialization: agent.getInitialization(client),
-        models: (await agent.modelOptions(client, config.cwd)).map(({ id, name, ...levels }) => ({ id, displayName: name, ...levels })),
+        models: (await agent.modelOptions(client, config.cwd, refresh)).map(({ id, name, ...levels }) => ({ id, displayName: name, ...levels })),
       },
     };
   };

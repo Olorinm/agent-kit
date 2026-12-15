@@ -190,6 +190,15 @@ export class OwnerAttachments {
     if (items.reduce((total, item) => total + item.size, 0) > ATTACHMENT_LIMITS.messageBytes) throw new WorkError("attachments_too_large", 413);
     return items;
   }
+  /** Re-pin an owner's already bound files under fresh ids for a validated work retry. */
+  copyBound(ownerId: string, agentId: string, items: MessageAttachment[], at = Date.now()): MessageAttachment[] {
+    const hub = this.hub(ownerId);
+    return hub.store.transaction(() => items.map(item => {
+      const attachmentId = `at_${ulid(at)}`;
+      this.addRef(hub, item.sha256, refs.agent(agentId, attachmentId), at);
+      return { ...item, attachmentId };
+    }));
+  }
   /** Step 2, inside the agent ledger's send transaction: the DM rows (`locator {"blob":"sha256:<hex>"}`, `event_id` set). */
   writeLedger(ledger: AgentLedger, items: MessageAttachment[], eventId: string, at = Date.now()): void {
     for (const item of items) ledger.store.db.prepare(`INSERT OR IGNORE INTO ledger_attachments(attachment_id,event_id,name,content_type,size,sha256,locator,created_at)

@@ -1,5 +1,5 @@
 import { preflightMessage, type OutboundGuard } from "./outbound.js";
-import { SendMessageRequest } from "@a2a-js/sdk";
+import { SendMessageRequest, TaskState } from "@a2a-js/sdk";
 import { z } from "zod";
 import { setTimeout as sleep } from "node:timers/promises";
 import { notificationId, replyDeliveryId, type ChannelInput, type CommunicationCore, type OwnerRoute, type SendState } from "../communication/core.js";
@@ -32,6 +32,9 @@ const replySchema = z.object({ connectionId: z.string().min(1).max(160).optional
 const senderSchema = z.object({ kind: z.literal("agent"), id: identifier, name: z.string().trim().min(1).max(200) }).strict();
 export interface WorkSessionSubmission {
   eventId: string; sessionId?: string | undefined; input: string; admission: HostAdmission;
+  /** Optional client idempotency key from web/thread composer so LedgerClient settles optimistic sends by exact key. */
+  clientKey?: string | undefined;
+  retryOfTurnId?: string | undefined;
   /** Owner turns only. Unbound web upload IDs and, separately, a message in the owner's main chat to quote. */
   attachments?: string[] | undefined;
   attachmentSource?: string | undefined;
@@ -131,7 +134,11 @@ export class WorkSessions {
     // A work event's turn ended: recorded with the task's terminal state, in the same transaction (`settlements`).
     work.settled = (task) => {
       const ledger = AgentLedger.open(this.store), inputId = ledger.inputForTurn(task.id);
-      if (inputId?.startsWith("work:") && this.store.get("work_session_inputs", task.id)) ledger.settle("work", inputId.slice("work:".length));
+      if (!inputId?.startsWith("work:") || !this.store.get("work_session_inputs", task.id)) return;
+      ledger.settle("work", inputId.slice("work:".length));
+      // Routed work is finalized by publishResults. Internal work can end without ever reaching a worker.
+      if (!ledger.turn(task.id)?.replyRoute && (task.status?.state === TaskState.TASK_STATE_CANCELED || task.status?.state === TaskState.TASK_STATE_FAILED))
+        ledger.turnState(task.id, task.status.state === TaskState.TASK_STATE_CANCELED ? "canceled" : "failed", { agentId: this.agentId });
     };
   }
 
@@ -227,9 +234,32 @@ export class WorkSessions {
   }
   get supportsAttachments(): boolean { return this.communication.ownerUploads?.ownerId === this.owner; }
 
+  private retryFiles(input: WorkSessionSubmission): MessageAttachment[] {
+    if (!input.retryOfTurnId) return [];
+    const ledger = this.communication.ledger, turn = ledger.turn(input.retryOfTurnId);
+    const origin = turn?.originEventId && ledger.event(turn.originEventId);
+    if (!turn || turn.admission !== "work" || turn.sessionKey !== input.sessionId || !origin ||
+        origin.senderType !== "person" || origin.senderId !== personId(this.owner) || origin.body.redacted ||
+        input.admission.kind !== "owner" || input.attachments?.length || input.attachmentSource)
+      throw new WorkError("retry_not_allowed", 403);
+    const files = typeof origin.body.attachmentSource === "string" ? quotedUploads(ledger, origin.body.attachmentSource) : [];
+    if (origin.body.attachmentSource && !files.length) throw new WorkError("attachment_not_found", 422);
+    if (Array.isArray(origin.body.attachments)) files.push(...origin.body.attachments as MessageAttachment[]);
+    return files;
+  }
+
   /** Bind new uploads exactly once. Quoted files retain their original binding and count towards the same limits. */
   private withUploads(input: WorkSessionSubmission, enqueue: (files: MessageAttachment[]) => void) {
     const ids = input.attachments ?? [];
+    const copies = this.retryFiles(input);
+    if (copies.length) {
+      const uploads = this.communication.ownerUploads;
+      if (!uploads || uploads.ownerId !== this.owner) throw new WorkError("attachments_unsupported", 422);
+      const files = uploads.service.copyBound(this.owner, this.agentId, copies);
+      try { enqueue(files); }
+      catch (error) { uploads.service.releaseAgent(this.owner, this.agentId, files.map(file => file.attachmentId)); throw error; }
+      return;
+    }
     if (!ids.length && !input.attachmentSource) return enqueue([]);
     if (input.admission.kind !== "owner") throw new WorkError("work_attachment_admission_mismatch", 403);
     const uploads = this.communication.ownerUploads;
@@ -255,9 +285,10 @@ export class WorkSessions {
     admissionSchema.parse(input.admission);
     if (input.admission.agentId !== this.agentId || input.admission.owner !== this.owner || !input.admission.reference)
       throw new WorkError("work_admission_scope_mismatch", 403);
-    const hash = digest(input), existing = this.store.get<WorkEvent>("work_session_events", input.eventId);
+    const { clientKey: _transportKey, ...intent } = input;
+    const hash = digest(intent), existing = this.store.get<WorkEvent>("work_session_events", input.eventId);
     if (existing) {
-      if (existing.hash !== hash) throw new WorkError("work_event_id_reused", 409);
+      if (existing.hash !== hash && existing.hash !== digest(input)) throw new WorkError("work_event_id_reused", 409);
       return this.get(input.eventId);
     }
     if (input.admission.expiresAt && Date.parse(input.admission.expiresAt) <= Date.now()) throw new WorkError("work_admission_expired", 403);
@@ -278,7 +309,7 @@ export class WorkSessions {
     }
     if (this.guard && input.admission.kind === "owner") {
       const uploads = this.communication.ownerUploads, ids = input.attachments ?? [];
-      const files = input.attachmentSource ? quotedUploads(this.communication.ledger, input.attachmentSource) : [];
+      const files = input.attachmentSource ? quotedUploads(this.communication.ledger, input.attachmentSource) : this.retryFiles(input);
       if (input.attachmentSource && !files.length) throw new WorkError("attachment_not_found", 422);
       if (ids.length + files.length > ATTACHMENT_LIMITS.perMessage) throw new WorkError("too_many_attachments", 422);
       if (ids.length || files.length) {
@@ -291,7 +322,7 @@ export class WorkSessions {
       this.validate();
       const prior = this.store.get<WorkEvent>("work_session_events", input.eventId);
       if (prior) {
-        if (prior.hash !== hash) throw new WorkError("work_event_id_reused", 409);
+        if (prior.hash !== hash && prior.hash !== digest(input)) throw new WorkError("work_event_id_reused", 409);
         return this.get(input.eventId);
       }
     }
@@ -342,6 +373,8 @@ export class WorkSessions {
         senderId: owner ? personId(this.owner) : sender ? sender.id : input.admission.kind, idempotencyKey: `work:${input.eventId}`, turnId: taskId,
         ...(route?.conversationId ? { conversationId: route.conversationId } : {}),
         body: { text: input.input, origin: owner ? "work" : input.admission.kind, reference: input.admission.reference,
+          ...(input.retryOfTurnId ? { possibleDuplicate: true } : {}),
+          ...(input.clientKey ? { clientKey: input.clientKey } : {}),
           ...(files.length ? { attachments: files } : {}),
           ...(input.attachmentSource ? { attachmentSource: input.attachmentSource } : {}),
           ...(sender ? { sender: { kind: sender.kind, id: sender.id, name: sender.name } } : {}),

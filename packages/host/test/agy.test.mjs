@@ -370,7 +370,7 @@ test("agy discovery explains the transcript requirement and fails closed without
   ])
     assert.equal(status(name), "unsupported", name);
   assert.deepEqual(capabilities.features["controls.compact"], runtime.capabilities.features["controls.compact"]);
-  assert.equal(status("controls.steer"), "supported");
+  assert.equal(status("controls.steer"), "unsupported");
   assert.equal(native.initialization.agentInfo.version, "1.5.15");
   assert.deepEqual(native._meta, {
     antigravity: { tier: true, systemPrompt: { append: true } },
@@ -425,18 +425,71 @@ test("agy recognizes native errors, including after a tool, and preserves quoted
   assert.match(quote.text, /agent executor error/);
 });
 
-test("a steer is directed to the active Antigravity conversation while it awaits approval", async t => {
+test("Antigravity refuses unsafe steer when _meta.steering.supported is absent, without sending a second prompt", async t => {
   const root = await workspace(), log = join(root, "steer.log");
   const runtime = configured(root, {}, log);
   t.after(() => cleanup(root, runtime));
   await assert.rejects(runtime.steer("product", "earlier"), /no_active_turn/);
   const turnResult = await turn(runtime, "command", { answer: async () => {
-    await runtime.steer("product", "Follow up");
+    await assert.rejects(runtime.steer("product", "Follow up"), /native_steering_unsupported/);
     return { outcome: { outcome: "selected", optionId: "deny" } };
   } });
   assert.equal(turnResult.outcome.status, "completed");
-  const [first, second] = await calls(log, "session/prompt");
-  assert.equal(second.params.sessionId, first.params.sessionId);
-  assert.deepEqual(second.params.prompt, [{ type: "text", text: "Follow up" }]);
+  assert.equal((await calls(log, "session/prompt")).length, 1);
   await assert.rejects(runtime.steer("product", "later"), /no_active_turn/);
+});
+
+test("native mode cache follows successful empty set_mode responses", async () => {
+  const { AcpAgent } = await import("../dist/acp/session.js");
+  const agent = new AcpAgent({ command: "mock" });
+  let currentModeId = "default";
+  const changes = [];
+  const client = {
+    onDiagnostic: () => () => {}, addRequestHandler: () => () => {}, addNotificationHandler: () => () => {},
+    async request(method, params) {
+      if (method === "session/new") return { sessionId: "native", modes: { currentModeId } };
+      if (method === "session/set_mode") { changes.push(params.modeId); currentModeId = params.modeId; return {}; }
+      assert.equal(method, "session/prompt");
+      return { stopReason: "end_turn" };
+    },
+  };
+  agent.openedSessions.set(client, new Set());
+  agent.connect = async () => client;
+  for (const mode of ["default", "auto", "auto", "default"]) {
+    for await (const event of agent.run({ sessionId: "demo", cwd: process.cwd(), input: "test", config: { mode } }))
+      if (event.type === "turn.finished") assert.equal(event.outcome.status, "completed");
+    assert.equal(currentModeId, mode);
+  }
+  assert.deepEqual(changes, ["auto", "default"]);
+});
+
+test("model refusal invalidates discovery even during a stale refresh, never retries the prompt", async t => {
+  const { AcpAgent } = await import("../dist/acp/session.js");
+  const { createNativeRuntime } = await import("../dist/service/native-runtimes.js");
+  let count = 0, runs = 0, reason = "native_effort_unsupported";
+  const gate = Promise.withResolvers();
+  t.mock.method(AcpAgent.prototype, "connect", async () => ({}));
+  t.mock.method(AcpAgent.prototype, "modelOptions", async () => {
+    const index = ++count;
+    if (index === 2) await gate.promise;
+    return [{ id: index > 2 ? "fresh" : "old", name: "model" }];
+  });
+  t.mock.method(AcpAgent.prototype, "run", async function* () {
+    runs++;
+    yield { type: "turn.finished", outcome: { status: "failed", error: reason } };
+  });
+  const root = await workspace(), runtime = createNativeRuntime({ id: "demo", kernel: "agy", cwd: root }, root);
+  t.after(() => cleanup(root, runtime));
+  const settings = { model: "old" };
+  await turn(runtime, "one", { settings });
+  await runtime.validateSettings(settings);
+  assert.equal(count, 1);
+  const old = runtime.discover();
+  reason = "Unknown model ID: old";
+  await turn(runtime, "two", { settings });
+  gate.resolve();
+  await old;
+  await runtime.validateSettings({ model: "fresh" });
+  assert.equal(count, 3);
+  assert.equal(runs, 2);
 });

@@ -208,7 +208,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
       capabilities,
       allowedSettings: runtime.allowedSettings,
       controls: {
-        steer: Boolean(runtime.steer),
+        steer: !!runtime.steer && capabilities.features["controls.steer"].status === "supported",
         compact: Boolean(runtime.supportsCompaction),
       },
       ...(runtime.inputs ? { inputs: runtime.inputs } : {}),
@@ -580,9 +580,12 @@ export async function startAgentHostServer(options: HostServerOptions) {
         .parse(await call.body());
       const runtime = getRuntime(input.runtimeId);
       const discovered = await runtime.discover?.();
+      const description = await describe(runtime);
       return answer(200, {
-        ...(await describe(runtime)),
+        ...description,
         ...discovered,
+        controls: { ...description.controls, steer: !!runtime.steer &&
+          (discovered?.capabilities ?? description.capabilities).features["controls.steer"].status === "supported" },
         discovery: discovered ? "native" : "static",
       });
     }
@@ -750,10 +753,18 @@ export async function startAgentHostServer(options: HostServerOptions) {
           .strict()
           .parse(await call.body());
         const task = active.get(run.id);
-        if (!task) throw new HostError(409, "run_not_active");
+        if (!task) throw new HostError(409, "turn_not_running");
         if (!task.runtime.steer)
           throw new HostError(409, "steering_unsupported");
-        await task.runtime.steer(run.sessionId, input);
+        try {
+          await task.runtime.steer(run.sessionId, input);
+        } catch (error) {
+          if (error instanceof Error && ["no_active_turn", "run_not_found", "active_turn_not_ready", "native_steering_unsupported", "steering_unsupported", "steer_not_applied", "steer_busy"].includes(error.message)) {
+            throw new HostError(409, ["no_active_turn", "run_not_found", "active_turn_not_ready"].includes(error.message)
+              ? "turn_not_running" : error.message);
+          }
+          throw error;
+        }
         return answer(200, { ok: true });
       }
       if (path.length === 4 && path[3] === "calls" && method === "GET")

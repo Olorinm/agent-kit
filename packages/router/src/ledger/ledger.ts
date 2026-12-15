@@ -251,7 +251,10 @@ export class AgentLedger {
   redactBody(eventId: string, at = Date.now()): void {
     const event = this.event(eventId); if (!event) return;
     this.run("UPDATE ledger_events SET body=? WHERE event_id=?", JSON.stringify({ text: "", redacted: true, redactedAt: new Date(at).toISOString(),
-      ...(typeof event.body.channel === "string" ? { channel: event.body.channel } : {}) }), eventId);
+      ...(typeof event.body.channel === "string" ? { channel: event.body.channel } : {}),
+      ...(event.body.steer === true ? { steer: true } : {}),
+      ...(typeof event.body.origin === "string" ? { origin: event.body.origin } : {}),
+      ...(typeof event.body.clientKey === "string" ? { clientKey: event.body.clientKey } : {}) }), eventId);
   }
 
 
@@ -377,6 +380,10 @@ export class AgentLedger {
       filter.target ?? null, filter.target ?? null, before ?? null, before ?? null, filter.limit)
       .map((row) => ({ turnId: row.origin_turn_id as string, claim: claimRow(row) }));
   }
+  allInputsRedacted(turnId: string): boolean {
+    const inputs = this.turnInputs(turnId);
+    return inputs.length > 0 && inputs.every(id => this.event(id)?.body.redacted === true);
+  }
   turnInputs(turnId: string): string[] {
     return this.rows("SELECT event_id FROM ledger_pending_inputs WHERE turn_id=? ORDER BY created_at", turnId).map((row) => row.event_id as string);
   }
@@ -401,6 +408,7 @@ export class AgentLedger {
    */
   turnState(turnId: string, state: TurnState, fields: { error?: string; finalEventId?: string; agentId?: string; at?: number } = {}): LedgerEvent | undefined {
     const turn = this.turn(turnId); if (!turn) return undefined;
+    if (state !== "queued") this.store.delete("turn_starting", turnId);
     if (terminalTurn.has(turn.state) && !(turn.state === state)) return undefined;
     const at = fields.at ?? Date.now();
     this.run(`UPDATE ledger_turns SET state=?, error=COALESCE(?,error), final_event_id=COALESCE(?,final_event_id),
@@ -414,6 +422,17 @@ export class AgentLedger {
     return this.append(turn.sessionKey, { kind: "turn", role: "system", senderType: "system", senderId: "router", turnId,
       idempotencyKey: `turn:${turnId}:${state}`, createdAt: at,
       body: { agentId: fields.agentId ?? "", state, inputEventIds: this.turnInputs(turnId), ...(fields.error ? { error: fields.error } : {}) } }).event;
+  }
+  /** Mark a queued turn as actively starting (claimed by worker, preparing session/host) without changing the SQLite state column. */
+  turnPhase(turnId: string, phase: "starting" | "queued", fields: { claimId: string; agentId?: string; at?: number }): LedgerEvent | undefined {
+    const turn = this.turn(turnId);
+    if (!turn || turn.state !== "queued") return undefined;
+    const at = fields.at ?? Date.now();
+    if (phase === "starting") this.store.set("turn_starting", turnId, fields.claimId);
+    else this.store.delete("turn_starting", turnId);
+    return this.append(turn.sessionKey, { kind: "turn", role: "system", senderType: "system", senderId: "router", turnId,
+      idempotencyKey: `turn:${turnId}:phase:${fields.claimId}:${phase}`, createdAt: at,
+      body: { agentId: fields.agentId ?? "", state: "queued", ...(phase === "starting" ? { phase } : {}), inputEventIds: this.turnInputs(turnId) } }).event;
   }
   activeTurns(sessionKey: string): number {
     return Number(this.row("SELECT COUNT(*) AS n FROM ledger_turns WHERE session_key=? AND state IN ('queued','running','waiting')", sessionKey)!.n);

@@ -529,10 +529,22 @@ export function createNativeRuntime(
   }
   const nativeDiscovery = discover!;
   const effortSetting = effortSettings[config.kernel];
+  const MODEL_CACHE_STALE_MS = 30 * 60_000;
   let cached: { at: number; models: Map<string, NativeModel> } | undefined;
+  let revision = 0, retryRefreshAt = 0;
   let pending: ReturnType<typeof nativeDiscovery> | undefined;
+  const invalidateModel = (reason: unknown, observed: number) => {
+    if (observed !== revision || typeof reason !== "string" ||
+        !/(?:\b(?:model_not_found|invalid_model|unsupported_model|unknown model id)\b|^setting_not_allowed:model$)/i.test(reason)) return;
+    revision++;
+    cached = pending = undefined;
+    retryRefreshAt = 0;
+  };
   const discoverModels: typeof nativeDiscovery = () => {
-    pending ??= nativeDiscovery().then(report => {
+    const observed = revision;
+    const discoverFresh: (refresh?: boolean) => ReturnType<typeof nativeDiscovery> = nativeDiscovery;
+    pending ??= discoverFresh(observed > 0 || !!cached).then(report => {
+      if (observed !== revision) return discoverModels();
       const models = new Map([...nativeModels(report.native)].flatMap(([id, model]): Array<[string, NativeModel]> => {
         if (config.limits?.model && !config.limits.model.includes(id)) return [];
         const efforts = config.limits?.effort ? model.efforts?.filter(level => config.limits!.effort!.includes(level)) : model.efforts;
@@ -553,7 +565,7 @@ export function createNativeRuntime(
           ...(effortSetting && levels.length ? { [effortSetting]: { values: levels } } : {}),
         },
       };
-    }).finally(() => { pending = undefined; });
+    }).finally(() => { if (observed === revision) pending = undefined; });
     return pending;
   };
   const validateRuntimeSettings = (
@@ -568,6 +580,14 @@ export function createNativeRuntime(
       || config.limits?.effort?.includes(effort) === false))
       throw new Error(`setting_not_allowed:${effortSetting}`);
     if (model === undefined && effort === undefined) return;
+    const matchesCache = () => {
+      if (!cached) return false;
+      if (model !== undefined && (typeof model !== "string" || !cached.models.has(model))) return false;
+      const selectedModel = model ?? (config.kernel === "codex" ? undefined : config.model);
+      const stated = typeof selectedModel === "string" ? cached.models.get(selectedModel)?.efforts : undefined;
+      if (effort !== undefined && stated && !stated.includes(effort as string)) return false;
+      return true;
+    };
     const check = () => {
       if (model !== undefined && (typeof model !== "string" || !cached?.models.has(model))) throw new Error("setting_not_allowed:model");
       // A level is refused here only where the harness stated the model's levels; otherwise the harness answers.
@@ -575,7 +595,15 @@ export function createNativeRuntime(
       const stated = typeof selectedModel === "string" ? cached?.models.get(selectedModel)?.efforts : undefined;
       if (effort !== undefined && stated && !stated.includes(effort as string)) throw new Error(`setting_not_allowed:${effortSetting}`);
     };
-    if (!cached || Date.now() - cached.at >= 60_000) return discoverModels().then(check);
+    if (cached && matchesCache()) {
+      // Previously verified settings never block the critical path; stale catalogs refresh in the background.
+      if (Date.now() - cached.at >= MODEL_CACHE_STALE_MS && Date.now() >= retryRefreshAt) {
+        const observed = revision;
+        void discoverModels().catch(() => { if (observed === revision) retryRefreshAt = Date.now() + 60_000; });
+      }
+      return;
+    }
+    if (!cached || Date.now() - cached.at >= 5_000) return discoverModels().then(check);
     check();
   };
   return {
@@ -634,7 +662,16 @@ export function createNativeRuntime(
             .join("\n"),
         };
       if (request.mode !== "compact" || nativeCompaction) {
-        yield* run(request);
+        const observed = revision;
+        try {
+          for await (const event of run(request)) {
+            if (event.type === "turn.finished" && event.outcome.status === "failed") invalidateModel(event.outcome.error, observed);
+            yield event;
+          }
+        } catch (error) {
+          invalidateModel(error instanceof Error ? error.message : error, observed);
+          throw error;
+        }
         return;
       }
       if (!compact) throw new Error("compaction_unsupported");

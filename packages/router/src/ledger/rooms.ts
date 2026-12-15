@@ -18,7 +18,7 @@ const roomIdPattern = /^rm_[0-9A-Za-z]{10,40}$/;
 const fields: Record<string, string[]> = {
   message: ["text", "html", "attachments", "mentions", "replyTo", "final", "agentId", "notice", "redacted", "truncated"],
   notice: ["text", "level", "agentId"], card: ["card", "agentId"], "card.update": ["cardId", "status", "answeredBy", "summary", "agentId"],
-  turn: ["agentId", "state", "inputEventIds", "error"], redaction: ["targetEventId"], edit: ["targetEventId", "text"],
+  turn: ["agentId", "state", "inputEventIds", "error", "phase"], redaction: ["targetEventId"], edit: ["targetEventId", "text"],
   reaction: ["targetEventId", "key", "removed"], window: ["window", "reason"], member: ["action", "member", "title"],
 };
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -247,7 +247,7 @@ export class HubRooms {
     // Room event ids, not the agent's own transcript ids.
     const origin = (turn.replyRoute as { messageId?: string } | null)?.messageId;
     const final = this.row("SELECT event_id FROM hub_room_events WHERE room_id=? AND turn_id=? AND kind='message' AND json_extract(body,'$.final')=1 ORDER BY seq DESC LIMIT 1", roomId, turnId);
-    return { turnId, chatId, agentId, state: turn.state, admission: turn.admission, ...this.hub.turnDetail(ledger, turnId),
+    return { turnId, chatId, agentId, state: turn.state, ...(turn.state === "queued" && ledger.store.get("turn_starting", turnId) ? { phase: "starting" } : {}), admission: turn.admission, ...this.hub.turnDetail(ledger, turnId),
       inputEventIds: origin ? [origin] : [], finalEventId: (final?.event_id as string | undefined) ?? null };
   }
 
@@ -536,8 +536,8 @@ export class HubRooms {
           if (event.kind === "turn" && event.turnId) {
             const state = String(body.state ?? ""), origin = (ledger.turn(event.turnId)?.replyRoute as { messageId?: string } | null)?.messageId;
             this.append(roomId, { kind: "turn", role: "system", senderType: "system", senderId: "router", turnId: event.turnId, refEventId: origin ?? null,
-              idempotencyKey: `turn:${event.turnId}:${state}`, createdAt: event.createdAt,
-              body: { agentId, state, inputEventIds: origin ? [origin] : [], ...(body.error ? { error: body.error } : {}) } });
+              idempotencyKey: event.idempotencyKey?.includes(":phase:") ? event.idempotencyKey : `turn:${event.turnId}:${state}`, createdAt: event.createdAt,
+              body: { agentId, state, ...(body.phase === "starting" ? { phase: "starting" } : {}), inputEventIds: origin ? [origin] : [], ...(body.error ? { error: body.error } : {}) } });
           } else if (event.kind === "card" && body.card) {
             const card = body.card as Record<string, unknown>;
             this.append(roomId, { kind: "card", role: "assistant", senderType: "agent", senderId: agentId, turnId: event.turnId,

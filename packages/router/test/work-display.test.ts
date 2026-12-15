@@ -69,7 +69,7 @@ describe("the display of a submitted input", () => {
     expect(JSON.stringify(h.ledger.events(sessionId))).toContain(MARK);
     // A redacted event keeps its place and none of its content.
     h.ledger.redactBody(event!.eventId);
-    expect(h.ledger.event(event!.eventId)!.body).toStrictEqual({ text: "", redacted: true, redactedAt: expect.any(String) });
+    expect(h.ledger.event(event!.eventId)!.body).toStrictEqual({ text: "", origin: "delegation", redacted: true, redactedAt: expect.any(String) });
     // Clearing the conversation deletes its events and its cards.
     await h.control.purge(sessionId, { cancelActive: true });
     expect(JSON.stringify(h.ledger.events(sessionId))).not.toContain(MARK);

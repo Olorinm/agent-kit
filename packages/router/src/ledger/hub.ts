@@ -40,8 +40,8 @@ export interface HubSocket {
 export const LIMITS = { pageEvents: 200, pageBytes: 1024 * 1024, deltaGap: 1000, socketReplayEvents: 500, socketReplayBytes: 1024 * 1024, subscriptions: 200 };
 const fields: Record<string, string[]> = {
   message: ["text", "html", "attachments", "mentions", "replyTo", "final", "possibleDuplicate", "quoted", "media", "event", "truncated", "redacted", "steer", "display"],
-  notice: ["text", "level"], action: ["targetCardId", "label"], card: ["card"], "card.update": ["cardId", "status", "answeredBy", "summary"],
-  turn: ["agentId", "state", "inputEventIds", "error"], delivery: ["targetEventId", "delivery"], edit: ["targetEventId", "text"],
+  notice: ["text", "level", "code"], action: ["targetCardId", "label"], card: ["card"], "card.update": ["cardId", "status", "answeredBy", "summary"],
+  turn: ["agentId", "state", "inputEventIds", "error", "phase"], delivery: ["targetEventId", "delivery"], edit: ["targetEventId", "text"],
   redaction: ["targetEventId"], reaction: ["targetEventId", "key", "removed"], window: ["window", "reason"], member: ["action", "member", "title"],
 };
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -116,8 +116,12 @@ export class OwnerHub {
     if (event.kind === "delivery" && picked.delivery) picked.delivery = deliveryState(picked.delivery as Record<string, unknown>);
     if (event.kind === "card" && picked.card) {
       const card = picked.card as Record<string, unknown>, current = history ? ledger.card(String(card.cardId)) : undefined;
-      picked.card = { ...card, source: card.source ?? cardSource(String(card.callId ?? "")), status: current?.status ?? "pending" };
+      const turn = event.turnId && ledger.turn(event.turnId);
+      const revoked = turn && turn.originEventId && ledger.event(turn.originEventId)?.body.redacted === true;
+      picked.card = { ...card, ...(card.canRetry && revoked ? { canRetry: false } : {}), source: card.source ?? cardSource(String(card.callId ?? "")), status: current?.status ?? "pending" };
     }
+    if (event.kind === "notice" && event.turnId && event.idempotencyKey === `cancel:${event.turnId}`)
+      picked.code = "cancel_requested";
     if (event.kind === "card.update" && typeof picked.answeredBy === "string")
       picked.answeredBy = this.actor(agentId, { senderType: "person", senderId: picked.answeredBy });
     if (history && event.kind === "message") {
@@ -128,9 +132,14 @@ export class OwnerHub {
     // What started an input that no channel message carried: `work`, `delegation` or `schedule`.
     if (event.kind === "message" && event.role === "user" && typeof body.origin === "string") picked.origin = body.origin;
     const channel = body.origin === "schedule" ? "schedule" : typeof body.channel === "string" ? body.channel : undefined;
-    // The client's key, on the sender's own web messages only (chats are owner-only, so the reader is the sender).
-    const own = event.senderType === "person" && event.idempotencyKey?.startsWith(`${WEB_CONNECTION}:${event.senderId}:`)
-      ? event.idempotencyKey.slice(WEB_CONNECTION.length + event.senderId.length + 2) : undefined;
+    // The client's key, on the sender's own web/thread messages only (chats are owner-only, so the reader is the sender).
+    const own = event.senderType === "person"
+      ? event.idempotencyKey?.startsWith(`${WEB_CONNECTION}:${event.senderId}:`)
+        ? event.idempotencyKey.slice(WEB_CONNECTION.length + event.senderId.length + 2)
+        : event.idempotencyKey?.startsWith("work:") && ledger.session(event.sessionKey)?.kind !== "owner_main"
+          ? (typeof body.clientKey === "string" ? body.clientKey : event.idempotencyKey.slice(5))
+          : undefined
+      : undefined;
     return { chatId, seq: event.seq, generation, eventId: event.eventId, at: iso(event.createdAt), sender: this.actor(agentId, event),
       ...(channel ? { channel: { kind: channel } } : {}), ...(event.turnId ? { turnId: event.turnId } : {}),
       ...(own && event.kind === "message" ? { idempotencyKey: own } : {}), kind: event.kind, ...picked };
@@ -363,7 +372,9 @@ export class OwnerHub {
     const { agentId, sessionKey, ledger } = this.resolve(chatId);
     const turn = ledger.turn(turnId);
     if (!turn || turn.sessionKey !== sessionKey) throw new WorkError("turn_not_found", 404);
-    return { turnId, chatId, agentId, state: turn.state, admission: turn.admission, ...this.turnDetail(ledger, turnId) };
+    const detail = this.turnDetail(ledger, turnId);
+    const starting = turn.state === "queued" && !!ledger.store.get("turn_starting", turnId);
+    return { turnId, chatId, agentId, state: turn.state, ...(starting ? { phase: "starting" as const } : {}), admission: turn.admission, ...detail };
   }
   turnDetail(ledger: AgentLedger, turnId: string) {
     return { inputEventIds: ledger.turnInputs(turnId), finalEventId: ledger.turn(turnId)?.finalEventId ?? null, cardIds: ledger.cardsForTurn(turnId),

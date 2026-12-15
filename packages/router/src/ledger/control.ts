@@ -4,7 +4,7 @@ import { ChannelHttpError } from "../http.js";
 import type { ChannelInput, CommunicationCore } from "../communication/core.js";
 import { interaction, type ApprovalOutcome } from "../communication/interaction.js";
 import type { DurableStore } from "../communication/store.js";
-import type { HostCall, HostPort } from "../execution/host.js";
+import type { HostAdmission, HostCall, HostPort } from "../execution/host.js";
 import type { RunBinding } from "../execution/host-worker.js";
 import type { RunObservation } from "../execution/observation.js";
 import { digest, key } from "../execution/protocol.js";
@@ -58,6 +58,7 @@ export interface CardView {
   display?: WorkDisplay;
   /** Set when the card's turn was started by delegated or scheduled work, not by the owner. */
   origin?: CardOrigin;
+  canRetry?: boolean;
 }
 export interface AnswerInput {
   key: string; by: string | null; surface: CardSurface;
@@ -70,13 +71,20 @@ export interface ControlDependencies {
   closeUnknown?: ((claimId: string) => Promise<void>) | undefined;
   /** Drop the blob references of purged ledger attachments (`OwnerAttachments.releaseAgent`); set with `attachments`. */
   releaseAttachments?: ((attachmentIds: string[]) => void) | undefined;
+  /** Wakes the worker loop immediately after a cancel or retry. */
+  onWake?: (() => void) | undefined;
+  /** Re-submit an owner-authored work turn (used by unknown-turn "重新执行" inside threads). */
+  resubmitOwnerWork?: ((sessionKey: string, input: { text: string; admission: HostAdmission; retryOfTurnId: string }) => Promise<void>) | undefined;
 }
 
 /**
  * Phase 4 owner control over the ledger (ADR 0005 section 16): card answers from every surface into one card record,
  * the unknown-turn retry card, cancel, steer, reset and purge. Network calls never run inside a ledger transaction.
  */
+type SteeringResult = { status: "accepted"; event: LedgerEvent } | { status: "unsupported" };
+
 export class LedgerControl {
+  private readonly steering = new Map<string, { hash: string; promise: Promise<SteeringResult> }>();
   /** A planned answer younger than this is still owned by its in-flight request. */
   replanGraceMs = 5_000;
   constructor(readonly deps: ControlDependencies) {}
@@ -89,6 +97,7 @@ export class LedgerControl {
     const record = this.card(cardId); if (!record) throw new WorkError("card_not_found", 404);
     const stored = (this.ledger.event(record.eventId)?.body.card ?? {}) as Partial<CardView>;
     const view = { ...stored, cardId, source: record.source, kind: record.kind, status: record.status } as CardView;
+    if (record.source === "router") view.canRetry = !!this.ownerRetry(record.turnId);
     if (live && record.status === "pending" && record.source === "mau-handoff") {
       const call = await this.liveCall(record).catch(() => undefined);
       if (call) return { ...view, text: interaction(call).text, native: { method: call.name, params: call.input ?? null } };
@@ -251,6 +260,15 @@ export class LedgerControl {
     }
   }
 
+  private ownerRetry(turnId: string) {
+    const turn = this.ledger.turn(turnId);
+    const origin = turn?.originEventId ? this.ledger.event(turn.originEventId) : undefined;
+    const saved = this.deps.store.get<{ admission?: HostAdmission; input?: string }>("work_session_inputs", turnId);
+    if (!this.deps.resubmitOwnerWork || turn?.admission !== "work" || turn.replyRoute || origin?.senderType !== "person"
+        || origin.senderId !== this.deps.ownerPersonId || origin.body.redacted || saved?.admission?.kind !== "owner"
+        || saved.admission.agentId !== this.deps.agentId || typeof saved.input !== "string") return;
+    return { sessionKey: turn.sessionKey, text: saved.input, admission: saved.admission, retryOfTurnId: turnId };
+  }
   /** ADR 6.2.4: an unknown turn gets a "重新执行 / 不用了" card. It is never replayed automatically. */
   unknownTurn(binding: Pick<RunBinding, "claimId" | "taskId" | "contextId">): void {
     const ledger = this.ledger, turn = ledger.turn(binding.taskId); if (!turn) return;
@@ -259,14 +277,14 @@ export class LedgerControl {
     if (ledger.card(cardId)) return;
     const text = "这一轮执行中断，结果无法确认，系统不会自动重复执行。要重新执行吗？";
     const labels = ["重新执行", "不用了"], results = [{ action: "retry" }, { action: "skip" }];
-    // Product work is not submitted again from this card (`retryDecision`), so its card stays on the transcript only.
+    // Work retries are available only on the owner transcript.
     const input = this.deps.core.input(binding.taskId), external = input && !input.routed && input.connectionId !== "web";
     const nativeButtons = external ? this.deps.core.capabilities(binding.taskId)?.buttons : undefined;
     const tokens = labels.map((_label, index) => digest(key(callId, String(index))).slice(0, 32));
     this.tx(() => {
       const event = ledger.append(turn.sessionKey, { kind: "card", role: "assistant", senderType: "system", senderId: "router", turnId: binding.taskId,
         idempotencyKey: `card:${cardId}`, body: { card: { cardId, agentId: this.deps.agentId, turnId: binding.taskId, claimId: binding.claimId, callId,
-          kind: "question", source: "router", text, choices: labels.map((label, index) => ({ choiceId: String(index), label, style: index ? "danger" : "primary" })),
+          kind: "question", source: "router", text, canRetry: !!this.ownerRetry(binding.taskId), choices: labels.map((label, index) => ({ choiceId: String(index), label, style: index ? "danger" : "primary" })),
           freeText: false, deadlineAt: null } } }).event;
       ledger.addCard({ cardId, callId, runId, claimId: binding.claimId, turnId: binding.taskId, sessionKey: turn.sessionKey, eventId: event.eventId,
         kind: "question", source: "router", deadlineAt: null });
@@ -285,16 +303,30 @@ export class LedgerControl {
   }
   /** "重新执行": close the unknown run, then queue a copy of the original input marked as a possible duplicate. */
   private async retryDecision(card: CardRecord, result: unknown): Promise<void> {
+    const retry = (result as { action?: unknown } | null)?.action === "retry";
+    const unplan = () => this.tx(() => this.ledger.unplanAnswer(card.cardId, card.answerKey ?? ""));
+    if (retry && this.ledger.turn(card.turnId)?.admission === "work" && !this.ownerRetry(card.turnId)) {
+      unplan();
+      throw new WorkError("retry_not_allowed", 403);
+    }
     try { await this.deps.closeUnknown?.(card.claimId); }
     catch (error) {
       const code = error instanceof Error ? error.message : "";
       if (code === "host_run_still_running") { this.tx(() => this.ledger.unplanAnswer(card.cardId, card.answerKey ?? "")); throw new WorkError("turn_still_running", 409); }
       if (code !== "unknown_run_not_found" && code !== "claim_not_current") throw new WorkError("card_answer_pending", 503).with({ retryAfterMs: 1000 });
     }
-    if ((result as { action?: unknown } | null)?.action !== "retry") return;
+    if (!retry) return;
     const original = this.deps.core.input(card.turnId);
+    if (!original) {
+      const input = this.ownerRetry(card.turnId);
+      if (!input || !this.deps.resubmitOwnerWork) { unplan(); throw new WorkError("retry_not_allowed", 403); }
+      try { await this.deps.resubmitOwnerWork(input.sessionKey, input); }
+      catch (error) { unplan(); throw error; }
+      this.deps.onWake?.();
+      return;
+    }
     // Product work is the product's to submit again; only a received message is queued a second time.
-    if (!original || original.routed) return;
+    if (original.routed) return;
     const ledger = this.ledger, externalId = `${original.source.externalId}:retry:${card.turnId}`.slice(0, 512);
     this.tx(() => {
       const record = this.deps.core.receive(original.connectionId, { ...original.source, externalId,
@@ -304,6 +336,59 @@ export class LedgerControl {
       ledger.annotate(claim.eventId, { body: { possibleDuplicate: true } });
       ledger.markRetry(record.id, original.id);
     });
+    this.deps.onWake?.();
+  }
+
+  /** A submitting or running Host may already have received the text. Withdrawal must not stop it. */
+  async cancelUnsubmitted(turnId: string): Promise<boolean> {
+    if (this.ledger.turn(turnId)?.state !== "queued" || !this.ledger.allInputsRedacted(turnId) || !this.deps.work.has(turnId)) return false;
+    const { claimId } = this.deps.work.inspect(turnId);
+    const binding = claimId && this.deps.store.get<RunBinding>("communication_runs", claimId);
+    if (binding && binding.phase !== "checking") return false;
+    await this.deps.work.cancel(turnId);
+    this.deps.onWake?.();
+    return true;
+  }
+
+  /** Redact an owner-authored message in a work/thread session, canceling its queued turn if it has not started yet. */
+  async redactWork(sessionKey: string, eventId: string, personId: string, idempotencyKey: string): Promise<{ duplicate: boolean; event: LedgerEvent; dropped: boolean }> {
+    const ledger = this.ledger, target = ledger.event(eventId);
+    if (!target || target.sessionKey !== sessionKey) throw new WorkError("event_not_found", 404);
+    const allowedKey = target.idempotencyKey?.startsWith("work:") || target.idempotencyKey?.startsWith(`web:${personId}:`);
+    if (target.kind !== "message" || target.senderType !== "person" || target.senderId !== personId || !allowedKey)
+      throw new WorkError("redaction_not_allowed", 403);
+    const keyName = `redact:${personId}:${idempotencyKey}`;
+    const prior = ledger.eventByKey(sessionKey, keyName);
+    if (prior && prior.refEventId !== eventId) throw new WorkError("idempotency_conflict", 409);
+    if (prior) return { duplicate: true, event: prior, dropped: false };
+    const existing = ledger.references(eventId, "redaction")[0];
+    if (existing) return { duplicate: true, event: existing, dropped: false };
+    let dropped = false, released: string[] = [];
+    const queuedTurnId = target.turnId && ledger.turn(target.turnId)?.state === "queued" ? target.turnId : undefined;
+    const event = this.tx(() => {
+      const pending = ledger.inputForEvent(eventId), inputId = pending?.input_id as string | undefined;
+      if (pending?.state === "queued" && inputId) {
+        ledger.updateInput(inputId, "dropped", { reason: "redacted" });
+        dropped = true;
+      }
+      if (inputId) ledger.clearText(inputId);
+      released = ledger.detachAttachments(eventId);
+      ledger.redactBody(eventId);
+      if (target.turnId && ledger.turn(target.turnId)?.originEventId === eventId) {
+        const saved = this.deps.store.get<Record<string, unknown>>("work_session_inputs", target.turnId);
+        if (saved) {
+          const { inputItems, context, ...rest } = saved;
+          this.deps.store.set("work_session_inputs", target.turnId, { ...rest, input: "" });
+        }
+      }
+      return ledger.append(sessionKey, {
+        kind: "redaction", role: "system", senderType: "person", senderId: personId,
+        refEventId: eventId, idempotencyKey: keyName, body: { targetEventId: eventId },
+      }).event;
+    });
+    if (released.length) this.deps.releaseAttachments?.(released);
+    if (queuedTurnId) dropped = await this.cancelUnsubmitted(queuedTurnId);
+    return { duplicate: false, event, dropped };
   }
 
   /** ADR 16.2 cancel. The Host cancel follows through the worker; the turn becomes `canceled` by its turn event. */
@@ -313,29 +398,63 @@ export class LedgerControl {
     if (["completed", "failed", "canceled"].includes(turn.state)) return { status: "already_finished", state: turn.state };
     await this.deps.work.cancel(turnId);
     this.tx(() => this.ledger.append(sessionKey, { kind: "notice", role: "system", senderType: "system", senderId: "router", turnId,
-      idempotencyKey: `cancel:${turnId}`, body: { text: "正在停止当前任务。", level: "info" } }));
+      idempotencyKey: `cancel:${turnId}`, body: { code: "cancel_requested", text: "正在停止当前任务。", level: "info" } }));
+    this.deps.onWake?.();
     return { status: "accepted" };
   }
   /** ADR 16.2 steer: requires a running binding; on success the steered text is a user message inside the turn. */
-  async steer(sessionKey: string, turnId: string, input: { personId: string; idempotencyKey: string; text: string }): Promise<{ status: "accepted"; event: LedgerEvent } | { status: "unsupported" }> {
+  async steer(sessionKey: string, turnId: string, input: { personId: string; idempotencyKey: string; text: string }): Promise<SteeringResult> {
+    const id = digest(key(sessionKey, input.personId, input.idempotencyKey)), hash = digest(key(turnId, input.text));
+    const active = this.steering.get(id);
+    if (active) {
+      if (active.hash !== hash) throw new WorkError("idempotency_conflict", 409);
+      return active.promise;
+    }
+    const promise = this.inject(sessionKey, turnId, input, id, hash);
+    this.steering.set(id, { hash, promise });
+    try { return await promise; } finally { this.steering.delete(id); }
+  }
+  private async inject(sessionKey: string, turnId: string, input: { personId: string; idempotencyKey: string; text: string }, id: string, hash: string): Promise<SteeringResult> {
     const turn = this.ledger.turn(turnId);
     if (!turn || turn.sessionKey !== sessionKey) throw new WorkError("turn_not_found", 404);
     const idempotencyKey = `web:${input.personId}:${input.idempotencyKey}`, prior = this.ledger.eventByKey(sessionKey, idempotencyKey);
+    if (prior && (prior.turnId !== turnId || !prior.body.steer || !prior.body.redacted && prior.body.text !== input.text))
+      throw new WorkError("idempotency_conflict", 409);
     if (prior) return { status: "accepted", event: prior };
+    const unresolved = this.deps.store.get<string>("steer_pending", id);
+    if (unresolved) {
+      if (unresolved !== hash) throw new WorkError("idempotency_conflict", 409);
+      throw new WorkError("steer_outcome_unknown", 503);
+    }
     const binding = this.deps.store.entries<RunBinding>("communication_runs").map(({ value }) => value)
       .find((item) => item.taskId === turnId && item.phase === "running" && item.runId);
     if (!binding?.runId || ["completed", "failed", "canceled"].includes(turn.state)) throw new WorkError("turn_not_running", 409);
+    const busy = this.ledger.busy(sessionKey);
+    if (busy.activeTurns.some(id => id !== turnId) || busy.queuedInputs.length ||
+        this.deps.work.has(turnId) && this.deps.work.inspect(turnId).cancelRequested)
+      return { status: "unsupported" };
     const host = this.deps.host;
     if (!host?.steer) return { status: "unsupported" };
+    // Write before the RPC. A crash or lost acknowledgement must never inject again.
+    this.deps.store.set("steer_pending", id, hash);
     try { await host.steer(binding.runId, input.text); }
     catch (error) {
-      if (error instanceof OutboundBlockedError) throw error;
       const status = error instanceof WorkError || error instanceof ChannelHttpError ? error.status : 0;
-      if ((error instanceof Error && error.message === "host_steer_unsupported") || status >= 400 && status < 500) return { status: "unsupported" };
-      throw new WorkError("steer_failed", 503);
+      const code = error instanceof Error ? error.message : "";
+      if (error instanceof OutboundBlockedError) throw error;
+      if ((!status || status === 409 || status === 400) && ["host_steer_unsupported", "native_steering_unsupported", "steering_unsupported", "turn_not_running"].includes(code)) {
+        this.deps.store.delete("steer_pending", id);
+        if (code === "turn_not_running") throw new WorkError(code, 409);
+        return { status: "unsupported" };
+      }
+      throw new WorkError("steer_failed", status >= 400 && status < 500 ? status : 503);
     }
-    const event = this.tx(() => this.ledger.append(sessionKey, { kind: "message", role: "user", senderType: "person", senderId: input.personId, turnId,
-      idempotencyKey, body: { text: input.text, steer: true, channel: "web" } }).event);
+    const event = this.tx(() => {
+      const result = this.ledger.append(sessionKey, { kind: "message", role: "user", senderType: "person", senderId: input.personId, turnId,
+        idempotencyKey, body: { text: input.text, steer: true, channel: "web" } }).event;
+      this.deps.store.delete("steer_pending", id);
+      return result;
+    });
     return { status: "accepted", event };
   }
   /**
