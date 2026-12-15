@@ -1,3 +1,4 @@
+import { RunSummaryBuilder, type RunSummary } from "./run-summary.js";
 import { APPROVAL_BY_BUTTON, APPROVAL_ELSEWHERE, interaction } from "../communication/interaction.js";
 import type { ChannelInput, CommunicationCore } from "../communication/core.js";
 import { Message } from "@a2a-js/sdk";
@@ -28,7 +29,7 @@ export interface ExecutionSession { sessionId: string; runtimeId: string; channe
 
 export interface RunBinding {
   claimId: string; taskId: string; contextId: string; sessionId: string; input: string;
-  toolCount?: number;
+  toolCount?: number; summary?: RunSummary;
   claimedAt?: number; submittedAt?: number; runningAt?: number;
   phase: "checking" | "submitting" | "running" | "finished" | "unknown"; runId?: string; error?: string; requestKey?: string;
 }
@@ -39,7 +40,7 @@ export class HostWorker {
   private readonly observing = new Map<string, Promise<void>>();
   private readonly executingTools = new Map<string, Promise<void>>();
   // Active runs only. The native adapter and Host can both announce one call.
-  private readonly toolStarts = new Map<string, Set<string>>();
+  private readonly toolStarts = new Map<string, RunSummaryBuilder>();
   private readonly pendingByRun = new Map<string, HostCall[]>();
   private readonly dependencyWaits = new Map<string, WorkDependencyWait>();
   lastError = "";
@@ -386,8 +387,12 @@ export class HostWorker {
       if (result.sessionId !== binding.sessionId || result.runtimeId !== this.session(binding.contextId).runtimeId) throw new Error("host_run_scope_mismatch");
       this.store.set("execution_results", binding.taskId, result);
       try {
-        const count = await this.observe(binding, result.answer);
-        if (result.status !== "running" && count) binding.toolCount = count;
+        const count = await this.observe(binding, result.answer, result.status !== "running");
+        if (result.status !== "running") {
+          if (count) binding.toolCount = count;
+          const durationMs = Date.parse(String(result.finishedAt)) - Date.parse(String(result.createdAt));
+          binding.summary = {...binding.summary,status:result.status,...(Number.isFinite(durationMs) && durationMs >= 0 && {durationMs})};
+        }
       } catch { this.lastError = "channel_progress_failed"; }
       finally { if (result.status !== "running") this.toolStarts.delete(binding.runId); }
       if (result.status === "running") {
@@ -423,7 +428,11 @@ export class HostWorker {
         if (Buffer.byteLength(result.answer) > 28_000 && !saved) this.work.update(claim.claimId, "fail", "回复超过 A2A 的消息长度限制；完整结果仍保存在执行服务。", undefined, this.instanceId);
         else this.work.update(claim.claimId, "reply", Buffer.byteLength(result.answer) > 28_000 ? "完整回复已保存。" : result.answer || "已完成。", undefined, this.instanceId);
       } else this.work.update(claim.claimId, "fail", result.outcome?.error === "model_refusal" ? "模型拒绝了这次请求。" : "本轮执行未完成，请查看运行状态。", undefined, this.instanceId);
-      if (current.cancelRequested) binding = this.store.get<RunBinding>("communication_runs", claim.claimId) ?? binding;
+      if (current.cancelRequested) {
+        const currentBinding = this.store.get<RunBinding>("communication_runs", claim.claimId);
+        binding = {...(currentBinding ?? binding), summary:{...binding.summary,status:"cancelled"},
+          ...(binding.toolCount && {toolCount:binding.toolCount})};
+      }
       this.store.set("communication_runs", claim.claimId, { ...binding, phase: "finished" });
       this.finishWork(claim.id, current.cancelRequested ? "canceled" : result.status === "completed" ? "completed" : "failed",
         !current.cancelRequested && result.status === "completed" ? result.answer || "已完成。" : undefined);
@@ -499,34 +508,32 @@ export class HostWorker {
     this.store.set("execution_sessions", contextId, session);
     return session;
   }
-  private async observe(binding: RunBinding, fallback: string) {
+  private async observe(binding: RunBinding, fallback: string, terminal = false) {
     if (!this.communication || !binding.runId) return;
     const prior = this.store.get<{ cursor: number; text: string }>("communication_run_events", binding.runId) ?? { cursor: 0, text: "" };
     let { cursor, text } = prior;
     // Count starts even when a call is interrupted. Omit the summary if we
     // resumed mid-run after a restart, missed events or cannot identify a call.
-    let starts = cursor === 0 ? new Set<string>() : this.toolStarts.get(binding.runId);
+    let starts = cursor === 0 ? new RunSummaryBuilder() : this.toolStarts.get(binding.runId);
     let caughtUp = false;
     if (this.host.events) {
       let pages = 0;
       for (;;) {
         const page = await this.host.events(binding.runId, cursor);
         // Missing fragments cannot be re-streamed; use the delivered text until the final answer.
-        if (page.historyTruncated) starts = undefined;
+        if (page.historyTruncated || page.liveGap) starts = undefined;
         const gap = page.historyTruncated || !!page.liveGap;
         if (gap) text = fallback;
         for (const { event } of page.events) {
-          if (event.type === "tool.started" || (event.type === "native.tool" && event.phase === "started")) {
-            // Claude's MCP bridge may assign a second ID to the same product call.
-            if (typeof event.callId !== "string" || !event.callId || String(event.tool).startsWith("mcp__agent_host__")) starts = undefined;
-            else starts?.add(event.callId);
-          }
+          starts?.observe(event);
+          if (event.type === "message.phase" && event.phase === "commentary" && event.source === "inferred") text = "";
           if (event.type === "assistant.delta" && !gap) text += String(event.text ?? "");
           if (event.type === "model.response") text = String(event.text ?? "");
         }
+        if (page.hasMore && page.cursor <= cursor) { starts = undefined; break; }
         cursor = page.cursor;
         if (!page.hasMore) { caughtUp = true; break; }
-        if (++pages >= 10) break;
+        if (++pages >= 10 && !terminal) break;
       }
     } else if (fallback) text = fallback;
     if (text && text !== prior.text) {
@@ -539,7 +546,8 @@ export class HostWorker {
     this.store.set("communication_run_events", binding.runId, { cursor, text });
     if (starts) this.toolStarts.set(binding.runId, starts);
     else this.toolStarts.delete(binding.runId);
-    return caughtUp ? starts?.size : undefined;
+    if (caughtUp && starts) binding.summary = starts.summary;
+    return caughtUp ? starts?.count() : undefined;
   }
   /** Who started the turn, when it was work the owner did not submit: the admission and sender of its submission. */
   private origin(taskId: string): CardOrigin | undefined {

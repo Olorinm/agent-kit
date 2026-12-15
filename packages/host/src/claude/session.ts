@@ -13,6 +13,7 @@ import {
   deleteSession as deleteNativeSession,
 } from "@anthropic-ai/claude-agent-sdk";
 import { SessionManager, sessionPage } from "../sessions.js";
+import { claudePlans } from "../plans.js";
 import { projectProgress } from "../progress.js";
 import {
   routeInteraction,
@@ -255,7 +256,11 @@ export class ClaudeAgent {
       queue.close(),
     );
     try {
-      for await (const event of queue) yield* projectProgress(event);
+      const plans = claudePlans();
+      for await (const event of queue) for (const row of projectProgress(event)) {
+        yield row;
+        yield* plans(row);
+      }
     } finally {
       controller.abort();
       request.signal?.removeEventListener("abort", abort);
@@ -607,7 +612,7 @@ export class ClaudeAgent {
           notification: { method: "claude.message", params: json(message) },
         });
         if (
-          message.type === "stream_event" &&
+          message.type === "stream_event" && !message.parent_tool_use_id &&
           message.event.type === "content_block_delta" &&
           message.event.delta.type === "text_delta"
         ) {

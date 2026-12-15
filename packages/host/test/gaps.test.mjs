@@ -305,7 +305,7 @@ test("progress keeps raw messages and marks usage scope rather than inventing to
   };
   assert.deepEqual(projectProgress(native), [
     native,
-    { type: "reasoning.delta", runId: "r", text: "A public reasoning update" },
+    { type: "reasoning.delta", threadId:"t",turnId:"u", runId: "r", text: "A public reasoning update" },
   ]);
   const usage = {
     ...native,

@@ -2,7 +2,17 @@ import { mcpFailure } from "./diagnostic.js";
 import type { AgentEvent } from "./agent.js";
 import type { JsonObject, JsonValue } from "./types.js";
 
-export type ProgressEvent =
+import { snapshot, type PlanStep } from "./plans.js";
+export type { PlanStep } from "./plans.js";
+type Scope = {threadId?: string; turnId?: string; parentCallId?: string};
+export type ProgressEvent = Scope & (
+  | {type:"plan";runId:string;steps:PlanStep[];callId?:string}
+  | {type:"session_info";runId:string;title:string}
+  | {type:"incoming";runId:string;itemId:string;source:string}
+  | {type:"tool.summary";runId:string;summary:string;callIds:string[]}
+  | {type:"message.phase";runId:string;phase:"commentary"|"final_answer";itemId?:string;source:"native"|"inferred"}
+  | {type:"diagnostic";runId:string;code:"hook_failed"|"tool_search_failed"|"retry"|"rate_limit"|"runtime_error"}
+
   | { type: "reasoning.delta"; runId: string; text: string; transient?: true }
   | {
       type: "usage";
@@ -12,7 +22,7 @@ export type ProgressEvent =
       outputTokens?: number;
       cachedInputTokens?: number;
       reasoningTokens?: number;
-      costUsd?: number;
+      costUsd?: number; contextUsed?:number; contextSize?:number;
       native: JsonValue;
     }
   | {
@@ -21,8 +31,10 @@ export type ProgressEvent =
       phase: "started" | "updated" | "finished";
       callId?: string;
       tool?: string;
+      server?:string; status?:string; durationMs?:number; exitCode?:number;
+      summary?:string; effect?:"none"|"external"|"local"; diffs?:JsonValue[];
       native: JsonValue;
-    };
+    });
 const obj = (v: unknown): JsonObject =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as JsonObject) : {};
 
@@ -32,6 +44,21 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
   const { method } = event.notification,
     p = obj(event.notification.params);
   const output: AgentEvent[] = [event];
+  const runId = event.runId;
+  const scope = {threadId:event.threadId,turnId:event.turnId,
+    ...(typeof p.parent_tool_use_id === "string" && {parentCallId:p.parent_tool_use_id})};
+  const plan = (rows: unknown, callId?: string) => {
+    const steps = snapshot(rows);
+    if (steps) output.push({type:"plan",runId,...scope,steps,callId});
+  };
+  const diagnostic = (code: Extract<ProgressEvent,{type:"diagnostic"}>["code"]) =>
+    output.push({type:"diagnostic",runId,...scope,code});
+  if (method === "turn/plan/updated") plan(p.plan);
+  if (method.startsWith("hook/") && ["failed","blocked","error"].includes(String(p.status ?? obj(p.hook).status ?? obj(p.run).status))) diagnostic("hook_failed");
+  if (method === "error") diagnostic(p.willRetry ? "retry" : "runtime_error");
+  if (method === "claude.message" && p.type === "rate_limit_event" && obj(p.rate_limit_info).status === "rejected") diagnostic("rate_limit");
+  if (method === "claude.message" && p.type === "tool_use_summary" && typeof p.summary === "string" && Array.isArray(p.preceding_tool_use_ids))
+    output.push({type:"tool.summary",runId,...scope,summary:p.summary.slice(0,240),callIds:p.preceding_tool_use_ids.filter((x): x is string => typeof x === "string")});
   // Emit a separate safe summary. Never copy the native error, arguments or result.
   const item = obj(p.item);
   const failure = method === "mcpServer/startupStatus/updated" && p.status === "failed"
@@ -42,7 +69,7 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
   if (failure) output.push({ ...event, notification: { method: "host/diagnostic", params: failure } });
   const reason = (v: unknown, transient = false) => {
     if (typeof v === "string" && v)
-      output.push({ type: "reasoning.delta", runId: event.runId, text: v, ...(transient ? { transient: true as const } : {}) });
+      output.push({ type: "reasoning.delta", ...scope, runId: event.runId, text: v, ...(transient ? { transient: true as const } : {}) });
   };
   const usage = (
     native: JsonObject,
@@ -57,6 +84,7 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
       type: "usage",
       runId: event.runId,
       scope,
+      threadId:event.threadId,turnId:event.turnId,
       native,
       ...counts,
     });
@@ -64,9 +92,23 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
   const tool = (
     native: JsonObject,
     phase: "started" | "updated" | "finished",
-  ) =>
+  ) => {
+    const input = obj(native.rawInput ?? native.input ?? native.args ?? native.arguments);
+    const result = obj(native.rawOutput ?? native.result);
+    const name = [native.name,native.toolName,native.tool_name,native.tool,native.type].find((x): x is string => typeof x === "string");
+    const server = typeof native.server === "string" ? native.server : /^mcp__(.+?)__/.exec(name ?? "")?.[1];
+    const exitCode = native.exitCode ?? result.exit_code ?? result.exitCode;
+    const summary = input.toolSummary ?? input.description ?? input.title;
+    const diffs = Array.isArray(native.content) ? native.content.filter(x=>obj(x).type==="diff") : [];
+    const external = server === "cua_repl" || /^(?:Run mcp_agent-host_|mcp__agent_host__)?(?:channel|partners|threads)$/.test(name ?? "");
     output.push({
-      type: "native.tool",
+      type: "native.tool",...scope,server,
+      status: native.isError || native.is_error || result.isError || native.error ? "failed" : typeof native.status==="string" ? native.status : undefined,
+      effect:external ? "external" : native.kind === "edit" || native.type === "fileChange" || input.run_in_background ? "local" : "none",
+      ...(typeof summary==="string" && {summary:summary.slice(0,240)}),
+      ...(typeof exitCode==="number" && {exitCode}),
+      ...(typeof native.durationMs==="number" && {durationMs:native.durationMs}),
+      ...(diffs.length && {diffs}),
       runId: event.runId,
       phase,
       callId: [
@@ -80,6 +122,14 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
       ),
       native,
     });
+  };
+  if (method === "item/completed") {
+    if (item.type==="agentMessage" && typeof item.id==="string" && (item.phase==="commentary" || item.phase==="final_answer"))
+      output.push({type:"message.phase",runId,...scope,itemId:item.id,phase:item.phase,source:"native"});
+    if (item.type==="functionCallOutput" && item.namespace==="mau" && typeof item.id==="string" && item.name==="partners")
+      output.push({type:"incoming",runId,...scope,itemId:item.id,source:"partners"});
+    if (item.type==="plan") plan(item.steps);
+  }
   if (
     method === "item/reasoning/textDelta" ||
     method === "item/reasoning/summaryTextDelta"
@@ -100,7 +150,7 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
         "fileChange",
         "mcpToolCall",
         "webSearch",
-        "dynamicToolCall",
+        "dynamicToolCall","imageView","imageGeneration","contextCompaction","collabAgentToolCall","subAgentActivity",
       ].includes(String(item.type))
     )
       tool(item, method.endsWith("started") ? "started" : "finished");
@@ -155,6 +205,11 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
     // Legacy OpenCode carries child events on the root session with native
     // attribution in _meta. Canonical progress has no child identity field.
     if (obj(update._meta)["opencode/child-session"]) return output;
+    if (update.sessionUpdate === "session_info_update" && typeof update.title === "string" && update.title.trim())
+      output.push({type:"session_info",runId,...scope,title:update.title.trim().replace(/\s+/g," ").slice(0,200)});
+    if (update.sessionUpdate === "plan") plan(update.entries);
+    if (update.status === "completed" && /^(Run )?update_steps$/.test(String(update.title)))
+      plan(obj(update.rawInput ?? update.args).steps, typeof update.toolCallId === "string" ? update.toolCallId : undefined);
     if (update.sessionUpdate === "agent_thought_chunk")
       reason(obj(update.content).text);
     if (update.sessionUpdate === "usage_update") {
@@ -165,6 +220,10 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
         outputTokens: "outputTokens",
       });
       const projected = output.at(-1);
+      if (projected?.type==="usage") {
+        if (typeof update.used==="number") projected.contextUsed = update.used;
+        if (typeof update.size==="number") projected.contextSize = update.size;
+      }
       if (
         projected?.type === "usage" &&
         cost.currency === "USD" &&
