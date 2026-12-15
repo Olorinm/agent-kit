@@ -1,4 +1,5 @@
 import { SessionManager, sessionPage } from "../sessions.js";
+import { acpPlans } from "../plans.js";
 import { projectProgress } from "../progress.js";
 import { routeInteraction, type InteractionHandler } from "../interactions.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -542,10 +543,14 @@ export class AcpAgent {
       queue.close(),
     );
     try {
-      for await (const event of queue)
-        yield* event.type === "native.response"
-          ? [event]
-          : projectProgress(event);
+      const plans = acpPlans();
+      for await (const event of queue) {
+        if (event.type === "native.response") { yield event; continue; }
+        for (const projected of projectProgress(event)) {
+          yield projected;
+          yield* plans(projected);
+        }
+      }
     } finally {
       controller.abort();
       request.signal?.removeEventListener("abort", abort);
@@ -573,7 +578,7 @@ export class AcpAgent {
       error: "native_terminal_missing",
       outcomeUnknown: true,
     };
-    let text = "";
+    let text = "", boundary = 0;
     let registered = false;
     let sent = false;
     let client: StdioJsonRpcClient | undefined;
@@ -804,6 +809,11 @@ export class AcpAgent {
             threadId,
             turnId: "",
           });
+          if (!childUpdate && !object(update._meta)["opencode/child-session"] &&
+            (update.sessionUpdate === "tool_call" || (agy && update.sessionUpdate === "tool_call_update")) && text.slice(boundary).trim()) {
+            boundary = text.length;
+            queue.push({type:"message.phase",runId,threadId,phase:"commentary",source:"inferred"});
+          }
           // Child output remains native and attributed; it is never the root answer.
           if (
             !childUpdate &&
@@ -1060,7 +1070,9 @@ export class AcpAgent {
       controller.abort();
       if (registered) this.active.delete(request.sessionId);
       if (client) this.release(client);
-      queue.push({ type: "model.response", runId, text });
+      const final = text.slice(boundary);
+      if (final.trim()) queue.push({type:"message.phase",runId,threadId:context.threadId,phase:"final_answer",source:"inferred"});
+      queue.push({ type: "model.response", runId, text: final.trim() ? final : text });
       queue.push({ type: "turn.finished", runId, outcome });
     }
   }
