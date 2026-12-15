@@ -41,7 +41,7 @@ Try Host right away with a coding agent already installed and signed in on your 
 
 ```sh
 mkdir my-agent && cd my-agent && npm init -y
-npm install https://github.com/Olorinm/agent-kit/releases/download/v0.11.0-alpha.35/olorinm-agent-host-0.11.0-alpha.35.tgz
+npm install https://github.com/Olorinm/agent-kit/releases/download/v0.11.0-alpha.36/olorinm-agent-host-0.11.0-alpha.36.tgz
 
 npx agent-host init --kernel codex --cwd . --config host.json
 npx agent-host doctor --config host.json

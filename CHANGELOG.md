@@ -7,6 +7,11 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [Unreleased]
 
+## [0.11.0-alpha.36] - 2026-12-15
+
+- Host and Router preserve tool progress, plan updates and response phases across live execution and history. Router records a compact summary for each run.
+- Host advertises model-specific speed options and applies native controls to resumed turns. It also reports bounded diagnostics and structured MCP failures.
+- Router distinguishes starting turns, handles steering and cancellation across turn transitions, and checks linked Host requests before dispatch. It recovers unsent work without dispatching it twice.
 - Router supports web uploads and quoted files on owner work turns. The executing Host receives the files and the web transcript shows them.
 
 ## [0.11.0-alpha.35] - 2026-12-14
