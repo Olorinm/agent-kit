@@ -115,6 +115,7 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
   // Ledger identity (ADR 0005 section 9): who is speaking, scoped by provider and namespace. Routing is unchanged.
   const owner = personId(agent.owner), namespaces = new Map<string, { provider: IdentityProvider; namespace: string }>();
   core.ownerPersonId = owner;
+  if (options.attachments) core.ownerUploads = { ownerId: agent.owner, service: options.attachments };
   core.watching = options.watching;
   if (options.persons) core.persons = (connectionId, sender) => {
     const scope = namespaces.get(connectionId); return scope ? options.persons!.resolve(scope.provider, scope.namespace, sender) : undefined;

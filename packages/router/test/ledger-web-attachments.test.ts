@@ -89,6 +89,36 @@ const key = "01JC9Z7Q4M0000000000000001";
 const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from("pixels")]);
 
 describe("web send with attachments", () => {
+  it("delivers uploads and a main-chat quote to one owner work turn, keeping their bindings separate", async () => {
+    const t = await setup(), sessions = t.extension().sessions!;
+    const image = (await t.upload(png, "image/png", "screen.png")).data;
+    const dm = await t.send({ idempotencyKey: key, text: "look", attachments: [image.attachmentId] });
+    const file = (await t.upload(Buffer.from("notes"), "text/plain", "notes.txt")).data;
+    const otherFile = (await t.upload(png, "image/png", "other.png", "bob")).data;
+    const admission = { kind: "owner" as const, owner, agentId: t.agent.id, reference: "opening" };
+    const input = { eventId: "opening", sessionId: "topic", input: "", admission, attachments: [file.attachmentId],
+      attachmentSource: dm.data.event.eventId };
+    await expect(sessions.submit({ ...input, admission: { ...admission, kind: "delegation" } })).rejects.toThrow("work_attachment_admission_mismatch");
+    await expect(sessions.submit({ ...input, attachments: [otherFile.attachmentId] })).rejects.toThrow("attachment_not_found");
+    await expect(sessions.submit({ ...input, attachments: [image.attachmentId] })).rejects.toThrow("attachment_not_found");
+    await expect(sessions.submit({ ...input, attachmentSource: "unknown" })).rejects.toThrow("attachment_not_found");
+    const sent = await sessions.submit(input);
+    expect((await sessions.submit(input)).taskId).toBe(sent.taskId);
+    await expect(sessions.submit({ ...input, attachments: [] })).rejects.toThrow("work_event_id_reused");
+    const events = async () => (await t.api(`${root}/web/chats/${enc("obs:" + t.agent.id + ":topic")}/events`)).data.events;
+    const first = (await events())[0];
+    expect(first).toMatchObject({ attachments: [file], quotedAttachments: [image] });
+    await expect(sessions.submit({ ...input, eventId: "another", attachments: [], attachmentSource: first.eventId })).rejects.toThrow("attachment_not_found");
+    const turn = await until(() => t.host.starts.find(start => start.admission?.reference === "opening"), Boolean);
+    expect(turn!.attachments).toEqual([{ name: "screen.png", mediaType: "image/png", data: png.toString("base64") },
+      { name: "notes.txt", mediaType: "text/plain", data: Buffer.from("notes").toString("base64") }]);
+    expect(t.host.starts.filter(start => start.admission?.reference === "opening")).toHaveLength(1);
+    const withdrawn = await t.api(`${root}/web/chats/${enc(t.chatId)}/events/${dm.data.event.eventId}/redact`, "alice", "POST", { idempotencyKey: key + "x" });
+    expect(withdrawn.status).toBe(200);
+    expect((await events())[0]).toMatchObject({ attachments: [file], quotedAttachments: [] });
+    expect((await t.download(file.url)).body.toString()).toBe("notes");
+  }, 20_000);
+
   it.each(["看图", ""])("keeps a linked Host's text verbatim alongside the file (%j)", async (text) => {
     const t = await setup({}, true);
     const image = (await t.upload(png, "image/png", "private.png")).data;

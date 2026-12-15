@@ -53,6 +53,13 @@ uses a cursor over these saved observations. It never resumes or wakes a native 
 Owner-authored native input items and per-turn context are forwarded separately from the
 session's stable instructions. Scheduled work requires explicit tool grants.
 
+For an owner turn, `sessions.supportsAttachments` indicates whether `submit` accepts
+`attachments` (unused upload IDs from the web API) and `attachmentSource` (an event ID
+in the same agent's main chat). The Host receives the quoted files followed by the
+new uploads, up to ten files and 30 MiB combined. Chat events expose the two lists as
+`quotedAttachments` and `attachments`. Quoted files remain bound to their original message.
+Withdrawing it removes them from subsequent history reads.
+
 ### Input that no human wrote
 
 Delegated and scheduled work is never delivered as a human user message. The model reads one

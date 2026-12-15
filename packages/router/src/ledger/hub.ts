@@ -7,6 +7,7 @@ import { cardSource, conversationKey, legacySession, ulid, type AgentLedger, typ
 import { WEB_CONNECTION, webAccount, webTarget } from "./surfaces.js";
 import { OWNER_HUB_SCHEMA } from "./schema.js";
 import { HubRooms, isRoomChat } from "./rooms.js";
+import { quotedUploads } from "./blobs-hub.js";
 
 export interface Actor { type: "person" | "agent" | "system" | "external"; id: string; name: string }
 export interface ChatSummary {
@@ -105,8 +106,12 @@ export class OwnerHub {
   render(chatId: string, agentId: string, ledger: AgentLedger, generation: number, event: LedgerEvent, history: boolean): ChatEvent {
     const body = event.body, picked: Record<string, unknown> = {};
     for (const name of fields[event.kind] ?? []) if (body[name] !== undefined && body[name] !== null) picked[name] = body[name];
-    if (Array.isArray(picked.attachments)) picked.attachments = (picked.attachments as Array<Record<string, unknown>>).map((item) =>
-      ({ ...item, url: `/_agent-router/v1/web/attachments/${String(item.attachmentId)}` }));
+    if (event.kind === "message" && typeof body.attachmentSource === "string")
+      picked.quotedAttachments = quotedUploads(ledger, body.attachmentSource);
+    for (const field of ["attachments", "quotedAttachments"]) {
+      if (Array.isArray(picked[field])) picked[field] = picked[field].map(item =>
+        ({ ...item, url: `/_agent-router/v1/web/attachments/${String(item.attachmentId)}` }));
+    }
     if (event.kind === "message") picked.role = event.role === "user" ? "user" : "assistant";
     if (event.kind === "delivery" && picked.delivery) picked.delivery = deliveryState(picked.delivery as Record<string, unknown>);
     if (event.kind === "card" && picked.card) {

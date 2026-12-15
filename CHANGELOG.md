@@ -5,6 +5,10 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [Unreleased]
+
+- Router supports web uploads and quoted files on owner work turns. The executing Host receives the files and the web transcript shows them.
+
 ## [0.11.0-alpha.35] - 2026-12-14
 
 - Host verifies Antigravity compaction against a new native checkpoint when the local session record is available. Failed commands and executor errors no longer count as completed work.

@@ -8,6 +8,7 @@ import { DurableStore } from "./store.js";
 import { AgentLedger, type Claim, type Delivery, type DeliveryPurpose, type DeliveryStatus, type EventInput } from "../ledger/ledger.js";
 import { recordReceipt, recordStart, type ChannelFacts } from "../ledger/ingress.js";
 import { WEB_CONNECTION, webTarget } from "../ledger/surfaces.js";
+import { quotedUploads, type MessageAttachment, type OwnerAttachments } from "../ledger/blobs-hub.js";
 
 const messageSchema = z.object({
   externalId: z.string().min(1).max(512), sender: z.string().min(1).max(512), threadId: z.string().min(1).max(1024),
@@ -108,6 +109,7 @@ export class CommunicationCore {
   control?: (input: ChannelInput) => Promise<boolean>;
   readonly ledger: AgentLedger;
   ownerPersonId: string | undefined;
+  ownerUploads?: { ownerId: string; service: OwnerAttachments };
   /** Linked runtimes present their own local paths. Keep generated file labels out of their message text. */
   includeAttachmentNames = true;
   persons: ((connectionId: string, sender: string) => string | undefined) | undefined;
@@ -545,7 +547,19 @@ export class CommunicationCore {
     return id;
   }
   async attachments(taskId: string): Promise<MediaContent[]> {
-    const input = this.input(taskId); if (!input || input.routed) return [];
+    const input = this.input(taskId);
+    if (!input || input.routed) {
+      // Owner work has no channel ingress. Only read files bound by WorkSessions on its input event.
+      const turn = this.ledger.turn(taskId);
+      if (turn?.admission !== "work" || !turn.originEventId) return [];
+      const body = this.ledger.event(turn.originEventId)?.body;
+      const files = typeof body?.attachmentSource === "string" ? quotedUploads(this.ledger, body.attachmentSource) : [];
+      if (Array.isArray(body?.attachments)) files.push(...body.attachments as MessageAttachment[]);
+      if (!files.length) return [];
+      const uploads = this.ownerUploads;
+      if (!uploads) throw new Error("attachments_unsupported");
+      return Promise.all(files.map(file => uploads.service.readMedia(uploads.ownerId, file)));
+    }
     const cached = this.store.get<MediaContent[]>("communication_media", input.id); if (cached) return cached;
     const adapter = this.connection(input.connectionId).adapter;
     const items: MediaContent[] = []; let size = 0;

@@ -20,6 +20,14 @@ export const ATTACHMENT_LIMITS = { uploadBytes: 25 * 1024 * 1024, perMessage: 10
 export interface AttachmentMeta { attachmentId: string; name: string; contentType: string; size: number; sha256: string }
 /** The body entry of a message event (`ChatEvent.attachments[]` without the `url`, which `render` adds). */
 export type MessageAttachment = AttachmentMeta;
+/** A quote borrows the original web message's files. A withdrawal or purge ends that access. */
+export function quotedUploads(ledger: AgentLedger, eventId: string): MessageAttachment[] {
+  const source = ledger.event(eventId);
+  if (source?.kind !== "message" || source.body.redacted || ledger.session(source.sessionKey)?.kind !== "owner_main"
+      || !(source.senderType === "person" && source.body.channel === "web" || source.senderType === "agent")) return [];
+  const files = source.body.attachments;
+  return Array.isArray(files) ? files.filter(item => typeof item.sha256 === "string" && typeof item.size === "number") : [];
+}
 export type AttachmentTarget = { agentId: string } | { roomId: string };
 export interface AttachmentDependencies {
   hubs: OwnerHubs;

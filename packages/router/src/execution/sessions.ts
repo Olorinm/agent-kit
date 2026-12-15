@@ -16,6 +16,7 @@ import { AgentLedger, legacySession, type CardKind } from "../ledger/ledger.js";
 import type { CardOrigin, CardView } from "../ledger/control.js";
 import { personId } from "../ledger/registry.js";
 import { WEB_CONNECTION } from "../ledger/surfaces.js";
+import { ATTACHMENT_LIMITS, quotedUploads, type MessageAttachment } from "../ledger/blobs-hub.js";
 
 const identifier = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}$/);
 const settingsSchema = z.record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,63}$/), z.json())
@@ -30,6 +31,9 @@ const replySchema = z.object({ connectionId: z.string().min(1).max(160).optional
 const senderSchema = z.object({ kind: z.literal("agent"), id: identifier, name: z.string().trim().min(1).max(200) }).strict();
 export interface WorkSessionSubmission {
   eventId: string; sessionId?: string | undefined; input: string; admission: HostAdmission;
+  /** Owner turns only. Unbound web upload IDs and, separately, a message in the owner's main chat to quote. */
+  attachments?: string[] | undefined;
+  attachmentSource?: string | undefined;
   context?: unknown | undefined; inputItems?: Record<string, unknown>[] | undefined; settings?: Record<string, unknown> | undefined; mode?: "turn" | "compact" | undefined;
   /**
    * Answer the owner: the turn's answer, notices and cards go to the owner as a channel turn's do. Only for the owner
@@ -219,6 +223,31 @@ export class WorkSessions {
     }
     return this.binding(sessionId);
   }
+  get supportsAttachments(): boolean { return this.communication.ownerUploads?.ownerId === this.owner; }
+
+  /** Bind new uploads exactly once. Quoted files retain their original binding and count towards the same limits. */
+  private withUploads(input: WorkSessionSubmission, enqueue: (files: MessageAttachment[]) => void) {
+    const ids = input.attachments ?? [];
+    if (!ids.length && !input.attachmentSource) return enqueue([]);
+    if (input.admission.kind !== "owner") throw new WorkError("work_attachment_admission_mismatch", 403);
+    const uploads = this.communication.ownerUploads;
+    if (!uploads || uploads.ownerId !== this.owner || input.mode === "compact") throw new WorkError("attachments_unsupported", 422);
+    const ledger = this.communication.ledger;
+    const quoted = input.attachmentSource ? quotedUploads(ledger, input.attachmentSource) : [];
+    if (input.attachmentSource && !quoted.length) throw new WorkError("attachment_not_found", 422);
+    if (ids.length + quoted.length > ATTACHMENT_LIMITS.perMessage) throw new WorkError("too_many_attachments", 422);
+    const owner = { ownerId: this.owner, personId: personId(this.owner) }, target = { agentId: this.agentId };
+    const files = uploads.service.reserve(owner, ids, target);
+    try {
+      if ([...quoted, ...files].reduce((sum, file) => sum + file.size, 0) > ATTACHMENT_LIMITS.messageBytes)
+        throw new WorkError("attachments_too_large", 413);
+      enqueue(files);
+    } catch (error) {
+      if (files.length) uploads.service.abort(this.owner, ids, target);
+      throw error;
+    }
+    uploads.service.commit(owner, ids);
+  }
   async submit(input: WorkSessionSubmission): Promise<WorkEventResult> {
     this.validate(); identifier.parse(input.eventId);
     admissionSchema.parse(input.admission);
@@ -253,16 +282,16 @@ export class WorkSessions {
     // The execution handler denies channel tools without a separately admitted channel message.
     if (contextId !== sessionId && !this.store.get<ExecutionSession>("execution_sessions", contextId) && this.ownerInput(sessionId))
       this.store.set("execution_sessions", contextId, { sessionId: this.hostSession(contextId), runtimeId: this.runtimeId, channelTools: true } satisfies ExecutionSession);
-    const binding = this.reserve(contextId);
     if (this.store.get<SessionMetadata>("work_sessions", sessionId)?.archived) throw new WorkError("session_archived", 409);
     // Frozen at submission, as a channel turn's reply route is frozen at receipt.
     const route = reply ? this.communication.ownerRoute(sessionId, reply.connectionId) : undefined;
-    this.work.submit(SendMessageRequest.fromJSON({ message: {
+    this.withUploads(input, files => this.work.submit(SendMessageRequest.fromJSON({ message: {
       messageId: `work-event-${digest(key(this.agentId, input.eventId))}`, contextId,
       role: input.admission.kind === "owner" ? "ROLE_USER" : "ROLE_AGENT", parts: [{ text: input.input }],
     }, configuration: { returnImmediately: true } }), {
       sender: `product:${this.agentId}`, room: `work:${sessionId}`, approved: true,
     }, task => {
+      const binding = this.reserve(contextId);
       this.store.set("work_session_inputs", task.id, { sessionId: binding.sessionId, runtimeId: binding.runtimeId,
         instructions: "", input: input.input, admission: input.admission,
         ...(input.context === undefined ? {} : { context: input.context }),
@@ -273,15 +302,15 @@ export class WorkSessions {
       } satisfies WorkInput);
       this.store.set("work_session_events", input.eventId, { eventId: input.eventId, sessionId, taskId: task.id, hash,
         ...(route ? { reply: routeFacts(route, reply!.connectionId) } : {}) } satisfies WorkEvent);
-      this.record({ ...input, sender, display }, sessionId, task.id, route);
-    });
+      this.record({ ...input, sender, display }, sessionId, task.id, files, route);
+    }));
     return this.get(input.eventId);
   }
   /**
    * ADR 0005 6.7: the submitted input and its turn, in the target or a fresh work session, with the admission. With an
    * owner route (ADR 20.2) the input keeps it, and the turn answers along it. `display` is kept here only: on the event.
    */
-  private record(input: WorkSessionSubmission, sessionId: string, taskId: string, route?: OwnerRoute) {
+  private record(input: WorkSessionSubmission, sessionId: string, taskId: string, files: MessageAttachment[], route?: OwnerRoute) {
     const ledger = AgentLedger.open(this.store);
     ledger.atomic(() => {
       const kind = input.admission.kind === "owner" ? "work" : input.admission.kind;
@@ -292,8 +321,11 @@ export class WorkSessions {
         senderId: owner ? personId(this.owner) : sender ? sender.id : input.admission.kind, idempotencyKey: `work:${input.eventId}`, turnId: taskId,
         ...(route?.conversationId ? { conversationId: route.conversationId } : {}),
         body: { text: input.input, origin: owner ? "work" : input.admission.kind, reference: input.admission.reference,
+          ...(files.length ? { attachments: files } : {}),
+          ...(input.attachmentSource ? { attachmentSource: input.attachmentSource } : {}),
           ...(sender ? { sender: { kind: sender.kind, id: sender.id, name: sender.name } } : {}),
           ...(input.display ? { display: input.display } : {}) } }).event;
+      if (files.length) this.communication.ownerUploads!.service.writeLedger(ledger, files, event.eventId);
       ledger.queueInput(`work:${input.eventId}`, sessionId, event.eventId, undefined, route ? { route } : {});
       ledger.updateInput(`work:${input.eventId}`, "started", { turnId: taskId });
       ledger.ensureTurn({ turnId: taskId, sessionKey: sessionId, admission: kind, originEventId: event.eventId, originConversationId: route?.conversationId ?? null,
