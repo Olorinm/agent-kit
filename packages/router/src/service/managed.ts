@@ -8,6 +8,7 @@ import { normalizeAgentName, validAgentName } from "../agent-name.js";
 import { AgentRuntime } from "../agents/runtime.js";
 import { DurableStore } from "../communication/store.js";
 import { digest } from "../execution/protocol.js";
+import { ObservationError } from "../execution/observation.js";
 import { WorkError } from "../execution/work.js";
 import { HostLinks, HOST_LINK_ENROLL_PATH, hostLinkCodeRequest, hostLinkEnrollRequest } from "../execution/host-links.js";
 import { AgentLedger } from "../ledger/ledger.js";
@@ -402,6 +403,7 @@ export function createManagedApp(service: ManagedService, setup?: express.Router
   app.set("trust proxy", service.config.trustedProxies ?? false);
   const jsonBody = express.json({ limit: "2mb" });
   app.use((req, res, next) => {
+    res.locals.startedAt = performance.now();
     // Attachment uploads stream their raw body (any content type, including application/json) to the blob store.
     if (req.method === "POST" && req.path === "/_agent-router/v1/web/attachments") next();
     else jsonBody(req, res, next);
@@ -493,6 +495,12 @@ export function createManagedApp(service: ManagedService, setup?: express.Router
       limit: z.coerce.number().int().min(1).max(100).default(50) }).strict().parse(req.query);
     res.json((await observation(req.params.agentId)).tasks(filter));
   });
+  // Express restores route parameters before entering the error middleware.
+  // Never log the request path, query, payload, or arbitrary upstream text.
+  app.use(`${communication}/runs/:claimId`, (req, res, next) => {
+    res.locals.runContext = { agent: digest(req.params.agentId).slice(0, 12), claim: digest(req.params.claimId).slice(0, 12) };
+    next();
+  });
   app.get(`${communication}/runs/:claimId`, async (req, res) => res.json(await (await observation(req.params.agentId)).run(req.params.claimId)));
   app.get(`${communication}/runs/:claimId/events`, async (req, res) => {
     const { after, limit, source } = z.object({ after: z.coerce.number().int().min(0).default(0),
@@ -523,8 +531,15 @@ export function createManagedApp(service: ManagedService, setup?: express.Router
     await (await extension(req.params.agentId)).closeUnknown(req.params.claimId); res.json({ status: "closed" });
   });
   app.use((_req, res) => res.status(404).json({ error: "not_found" }));
-  app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    res.status(error instanceof WorkError ? error.status : error instanceof z.ZodError ? 400 : 500)
+  app.use((error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const status = error instanceof WorkError ? error.status : error instanceof z.ZodError ? 400 : 500;
+    if (error instanceof ObservationError && error.retryAfter) res.set("Retry-After", error.retryAfter);
+    if (status >= 500) {
+      const diagnostics = error instanceof ObservationError ? error.diagnostics() : { category: "unexpected" };
+      console.error(JSON.stringify({ event: "router.error", route: req.route?.path ?? "middleware",
+        ...res.locals.runContext, status, durationMs: Math.round(performance.now() - res.locals.startedAt), ...diagnostics }));
+    }
+    res.status(status)
       .json({ error: error instanceof WorkError ? error.message : error instanceof z.ZodError ? "invalid_request" : "operation_failed",
         ...(error instanceof WorkError && error.nativeError !== undefined ? { nativeError: error.nativeError } : {}),
         ...(error instanceof WorkError && error.fields ? error.fields : {}),

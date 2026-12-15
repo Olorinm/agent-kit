@@ -9,6 +9,7 @@ import {
   createManagedApp,
   type ManagedAgent,
 } from "../src/service/managed.js";
+import { ChannelHttpError } from "../src/http.js";
 import { WorkError } from "../src/execution/work.js";
 import { ConnectionSetup } from "../src/connections/connections.js";
 import { ConnectionConfiguration } from "../src/connections/configuration.js";
@@ -423,4 +424,39 @@ describe("connection management over HTTP", () => {
     await vi.waitFor(async () => expect((await a.api(work + "/second")).data).toMatchObject({status: "completed", answer: "Fixture reply: continue"}), {timeout: 7000});
     expect([...f.hostRuns.values()][1].sessionId).toBe([...f.hostRuns.values()][0].sessionId);
   }, 20000);
+});
+
+it("distinguishes invalid Host data from bad requests and logs only safe run diagnostics", async () => {
+  const f = await fixture(), a = f.client("alice");
+  const agent = (await a.api("/agents", { name: "helper" })).data;
+  await f.host(agent);
+  const runtime = await f.service.runtime(agent.id);
+  const reader = runtime.extension!.observation!;
+  const claimId = "private-claim";
+  reader.store.set("communication_runs", claimId, { claimId, taskId: "t", contextId: "ctx",
+    sessionId: "s", phase: "running", runId: "private-run" });
+  const url = "/agents/" + agent.id + "/communication/runs/" + claimId;
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(await a.api(url + "/events?after=-1")).toEqual({status: 400, data: {error: "invalid_request"}});
+    expect(log).not.toHaveBeenCalled();
+    f.hostRuns.set("private-run", { private: "secret-payload" });
+    expect(await a.api(url)).toEqual({status: 502, data: {error: "invalid_response"}});
+    vi.spyOn(reader.host, "get").mockRejectedValueOnce(new Error("secret-payload"));
+    expect(await a.api(url + "/events")).toEqual({status: 500, data: {error: "operation_failed"}});
+    expect(JSON.parse(String(log.mock.calls.at(-1)![0]))).toMatchObject({ event: "router.error",
+      route: "/_agent-router/v1/agents/:agentId/communication/runs/:claimId/events",
+      category: "unexpected", stage: "get", status: 500, durationMs: expect.any(Number),
+      agent: expect.stringMatching(/^[a-f0-9]{12}$/), claim: expect.stringMatching(/^[a-f0-9]{12}$/) });
+    vi.spyOn(reader.host, "get").mockRejectedValueOnce(new ChannelHttpError(429, "busy", undefined, "45"));
+    const limited = await fetch(f.base + root + url, { headers: { authorization: "Bearer fixture-alice" } });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("45");
+    vi.spyOn(reader.host, "get").mockRejectedValueOnce(new ChannelHttpError(503, "secret-payload"))
+      .mockRejectedValueOnce(new ChannelHttpError(504, "host_link_timeout"));
+    for (let i = 0; i < 2; i++) expect(await a.api(url)).toEqual({status: 503, data: {error: "host_unavailable"}});
+    expect(JSON.parse(String(log.mock.calls.at(-1)![0]))).toMatchObject({upstreamStatus: 504, upstreamCode: "host_link_timeout"});
+    for (const secret of [agent.id, claimId, "private-run", "secret-payload", "fixture-alice", "fixture-host-token"])
+      expect(JSON.stringify(log.mock.calls)).not.toContain(secret);
+  } finally { log.mockRestore(); }
 });

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { guardedResolve } from "./outbound.js";
 import { ChannelHttpError } from "../http.js";
 import type { ChannelMessage } from "../communication/types.js";
@@ -7,6 +8,50 @@ import type { ExecutionSession, RunBinding } from "./host-worker.js";
 import { CliWork, WorkError } from "./work.js";
 import { archivedEvents, runArchive } from "./run-archive.js";
 import { AgentLedger } from "../ledger/ledger.js";
+
+type Stage = "get" | "calls" | "events";
+const knownCodes = new Set(["host_offline", "host_link_timeout", "host_link_interrupted",
+  "invalid_service_response", "invalid_host_event_cursor", "response_too_large", "rate_limited"]);
+
+/** Only classification data crosses the HTTP/log boundary. Keep the original
+ * failure private to the existing finished-history fallback decision. */
+export class ObservationError extends WorkError {
+  constructor(code: string, status: number, readonly stage: Stage, readonly category: string,
+    readonly upstream: unknown) { super(code, status); }
+  get retryAfter() {
+    const value = this.upstream instanceof ChannelHttpError ? this.upstream.retryAfter : undefined;
+    if (!value || this.status !== 429) return;
+    // Only propagate a normalized delay. Upstream headers may contain arbitrary text.
+    const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000);
+    return Number.isSafeInteger(seconds) && seconds >= 0 ? String(seconds) : undefined;
+  }
+  diagnostics() {
+    const http = this.upstream instanceof ChannelHttpError ? this.upstream : undefined;
+    const code = this.upstream instanceof Error ? this.upstream.message : "";
+    return { stage: this.stage, category: this.category, upstreamStatus: http?.status,
+      upstreamCode: knownCodes.has(code) ? code : undefined };
+  }
+}
+
+function observationError(stage: Stage, error: unknown) {
+  const failure = (code: string, status: number, category: string) =>
+    new ObservationError(code, status, stage, category, error);
+  if (error instanceof WorkError) return error;
+  if (error instanceof ChannelHttpError) {
+    if (error.status === 401 || error.status === 403) return failure("forbidden", 403, "access");
+    if (error.status === 429) return failure("rate_limited", 429, "rate_limit");
+    if (error.status === 413) return failure("host_response_too_large", 413, "size");
+    if (error.status >= 500 || error.status === 408) return failure("host_unavailable", 503, "http");
+  }
+  if (error instanceof TypeError && error.message === "fetch failed")
+    return failure("host_unavailable", 503, "network");
+  if (error instanceof DOMException && error.name === "TimeoutError")
+    return failure("host_unavailable", 503, "timeout");
+  if (error instanceof z.ZodError || (error instanceof Error &&
+    ["invalid_service_response", "invalid_host_event_cursor"].includes(error.message)))
+    return failure("invalid_response", 502, "protocol");
+  return failure("operation_failed", 500, "unexpected");
+}
 
 export interface TaskFilter {
   connectionId?: string | undefined;
@@ -75,12 +120,14 @@ export class RunObservation {
     return { claimId: binding.claimId, taskId: binding.taskId, conversationId: binding.contextId,
       sessionId: binding.sessionId, runId: binding.runId ?? null, phase: binding.phase, error: binding.error ?? null };
   }
-  private async request<T>(operation: () => Promise<T>): Promise<T> {
+  private async request<T>(stage: Stage | "resolve", operation: () => Promise<T>): Promise<T> {
     try { return await operation(); }
     catch (error) {
       if (error instanceof ChannelHttpError && [400, 404, 409, 422].includes(error.status))
         throw new WorkError(error.code, error.status);
-      throw error;
+      // Keep the existing mutation contract. Only progress reads are replayable.
+      if (stage === "resolve") throw error;
+      throw observationError(stage, error);
     }
   }
   private verifyScope(binding: RunBinding, run: HostRun) {
@@ -91,7 +138,7 @@ export class RunObservation {
   }
   private async scopedRun(binding: RunBinding): Promise<HostRun> {
     if (!binding.runId) throw new WorkError("host_run_unavailable", 409);
-    const run = await this.request(() => this.host.get(binding.runId!, binding.phase === "running" ? undefined : { readOnly: true }));
+    const run = await this.request("get", () => this.host.get(binding.runId!, binding.phase === "running" ? undefined : { readOnly: true }));
     this.verifyScope(binding, run);
     return run;
   }
@@ -103,7 +150,8 @@ export class RunObservation {
       archive.events.some(item => item.event.runId !== archive.runId)) throw new WorkError("host_run_scope_mismatch", 409);
     return archive;
   }
-  private fallback(binding: RunBinding, error: unknown) {
+  private fallback(binding: RunBinding, failure: unknown) {
+    const error = failure instanceof ObservationError ? failure.upstream : failure;
     // Permission failures, malformed responses and scope mismatches must propagate.
     const unavailable = (error instanceof TypeError && error.message === "fetch failed") ||
       (error instanceof DOMException && error.name === "TimeoutError") ||
@@ -111,14 +159,14 @@ export class RunObservation {
       (error.status === 404 || [502, 503, 504].includes(error.status) ||
         ["environment_not_ready", "environment_host_not_ready", "host_offline", "host_events_unsupported"].includes(error.message));
     const saved = unavailable ? this.saved(binding) : undefined;
-    if (!saved) throw error;
+    if (!saved) throw failure;
     return saved;
   }
   async run(claimId: string) {
     const binding = this.binding(claimId);
     try {
       const run = await this.scopedRun(binding);
-      const calls = await this.request(() => this.host.calls(run.id, binding.phase === "running" ? undefined : { readOnly: true }));
+      const calls = await this.request("calls", () => this.host.calls(run.id, binding.phase === "running" ? undefined : { readOnly: true }));
       if (calls.some((call) => call.runId !== run.id)) throw new WorkError("host_call_scope_mismatch", 409);
       return { ...this.reference(binding), run, calls };
     } catch (error) {
@@ -138,7 +186,7 @@ export class RunObservation {
     try {
       const run = await this.scopedRun(binding);
       if (!this.host.events) throw new WorkError("host_events_unsupported", 409);
-      const page = await this.request(() => this.host.events!(run.id, after, limit));
+      const page = await this.request("events", () => this.host.events!(run.id, after, limit));
       if (page.events.some(({ event }) => event.runId !== run.id)) throw new WorkError("host_event_scope_mismatch", 409);
       return binding.phase === "running" && !source ? page : { ...page, historySource: "host" as const };
     } catch (error) {
@@ -151,7 +199,7 @@ export class RunObservation {
     const call = calls.find((item) => item.id === callId && item.kind === "interaction");
     if (!call) throw new WorkError("interaction_not_found", 404);
     // The Host arbitrates expiry, repeated identical answers and conflicting answers.
-    await this.request(() => guardedResolve(this.work, this.host, run.id, callId, result));
+    await this.request("resolve", () => guardedResolve(this.work, this.host, run.id, callId, result));
   }
   async cancel(taskId: string) {
     // Turns of every admission (channel, work, schedule) are in the ledger (ADR 16.2).

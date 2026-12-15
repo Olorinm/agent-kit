@@ -74,3 +74,29 @@ it("does not fall back on access errors or expose a stale or foreign run", async
   host.get.mockRejectedValue(new WorkError("environment_not_ready", 409));
   await expect(reader.run("c")).rejects.toThrow("environment_not_ready");
 });
+
+it.each([
+  ["get", new TypeError("fetch failed"), "host_unavailable", 503],
+  ["get", new DOMException("timeout", "TimeoutError"), "host_unavailable", 503],
+  ["calls", new ChannelHttpError(500, "sensitive details"), "host_unavailable", 503],
+  ["events", new ChannelHttpError(502, "host_link_interrupted"), "host_unavailable", 503],
+  ["get", new ChannelHttpError(503, "host_offline"), "host_unavailable", 503],
+  ["events", new ChannelHttpError(504, "host_link_timeout"), "host_unavailable", 503],
+  ["calls", new ChannelHttpError(429, "busy"), "rate_limited", 429],
+  ["get", new ChannelHttpError(401, "bad_token"), "forbidden", 403],
+  ["events", new Error("invalid_host_event_cursor"), "invalid_response", 502],
+  ["calls", new Error("secret"), "operation_failed", 500],
+] as const)("classifies %s errors without exposing upstream messages", async (stage, error, message, status) => {
+  const { reader, store, host, binding } = fixture();
+  store.set("communication_runs", "c", { ...binding, phase: "running" });
+  host[stage].mockRejectedValueOnce(error);
+  await expect(stage === "events" ? reader.events("c") : reader.run("c")).rejects.toMatchObject({ message, status, stage });
+});
+
+it("does not broaden finished-history fallback to arbitrary Host failures", async () => {
+  const { reader, host } = fixture();
+  host.get.mockRejectedValueOnce(new ChannelHttpError(500, "unknown"));
+  await expect(reader.run("c")).rejects.toMatchObject({ message: "host_unavailable" });
+  host.events.mockRejectedValueOnce(new ChannelHttpError(503, "host_offline"));
+  await expect(reader.events("c", 10, 1, "host")).rejects.toMatchObject({ message: "host_unavailable" });
+});
