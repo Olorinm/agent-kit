@@ -55,7 +55,7 @@ export interface ServiceRuntime {
   inputItems?: boolean;
   allowedSettings?: AllowedSettings;
   validateSettings?(settings: SettingsSelection): void | Promise<void>;
-  discover?(): Promise<{ capabilities: AgentCapabilities; native?: JsonValue; modelCatalog?: string[]; modelOptions?: import("./protocol.js").ModelOption[]; effortSetting?: string; allowedSettings?: AllowedSettings }>;
+  discover?(): Promise<{ capabilities: AgentCapabilities; native?: JsonValue; modelCatalog?: string[]; modelOptions?: import("./protocol.js").ModelOption[]; effortSetting?: string; speedSetting?: "serviceTier" | "fastMode"; model?: string; allowedSettings?: AllowedSettings }>;
   inspect?(): Promise<Pick<RuntimeDescription, "available" | "reason">>;
   close(): void | Promise<void>;
 }

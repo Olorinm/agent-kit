@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -155,4 +155,81 @@ test("OpenClaw uses the gateway model menu", async (t) => {
     const report = await levels(runtime, "thinking", { "custom/model": ["off", "high"] });
     assert.equal(report.modelOptions[0].defaultEffort, "high");
   } finally { await gateway.close(); }
+});
+
+async function runWith(runtime, runId, settings) {
+  const events = await Array.fromAsync(runtime.run({ sessionId: "same", runId, settings, input: "hello",
+    instructions: "", mode: "turn", tools: [], signal: AbortSignal.timeout(15000), onRequest: async () => ({}) }));
+  assert.equal(events.at(-1).outcome.status, "completed", JSON.stringify(events.at(-1)));
+}
+const callsIn = async (path) => (await readFile(path, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+
+test("Codex switches speed and effort on an existing thread using each turn's settings", async t => {
+  let log;
+  const runtime = await setup(t, cwd => ({
+    kernel: "codex", allowedSettings: { serviceTier: { values: ["default", "priority"] } },
+    options: { ...command("codex-server"), env: { CODEX_TEST_SPEED: "1", CODEX_TEST_LOG: log = join(cwd, "log") } },
+  }));
+  const report = await runtime.discover();
+  assert.equal(report.model, "native/second");
+  assert.equal(report.speedSetting, "serviceTier");
+  assert.equal(JSON.stringify(report).includes("never forward"), false);
+  assert.deepEqual(report.modelOptions[1].speeds, ["default", "priority"]);
+  assert.equal(report.modelOptions[1].defaultSpeed, "priority");
+  assert.throws(() => runtime.validateSettings({ serviceTier: "ultrafast" }), /setting_not_allowed/);
+  for (const [id, serviceTier, effort] of [["a","default","low"], ["b","priority","high"], ["c","default","high"]])
+    await runWith(runtime, id, { model: "native/second", serviceTier, effort });
+  const calls = await callsIn(log);
+  const turns = calls.filter(c => c.method === "turn/start").map(c => c.params);
+  assert.deepEqual(turns.map(p => [p.serviceTier, p.effort]), [["default","low"], ["priority","high"], ["default","high"]]);
+  assert.equal(new Set(turns.map(p => p.threadId)).size, 1);
+  assert.equal(calls.filter(c => c.method === "thread/resume").length, 2);
+});
+
+test("Claude exposes only SDK-supported speeds and merges fastMode on resume", async t => {
+  const { createClaudeQueryFixture } = await import("./fixtures/claude-query.mjs");
+  const seen = [], query = createClaudeQueryFixture(seen);
+  const runtime = await setup(t, () => ({
+    kernel: "claude", allowedSettings: { fastMode: { values: [true, false] } },
+    options: { native: { settings: { fastMode: false, alwaysThinkingEnabled: true } }, query: args => ({
+      ...query(args), initializationResult: async () => ({ models: [
+        { value: "default", supportsFastMode: true }, { value: "plain" }
+      ] }),
+    }) },
+  }));
+  const report = await runtime.discover();
+  assert.equal(report.speedSetting, "fastMode");
+  assert.deepEqual(report.modelOptions.map(row => row.speeds), [[false, true], []]);
+  assert.throws(() => runtime.validateSettings({ model: "plain", fastMode: true }), /setting_not_allowed/);
+  seen.length = 0;
+  await runWith(runtime, "a", { fastMode: true });
+  await runWith(runtime, "b", { fastMode: false });
+  assert.equal(seen[1].resume, seen[0].sessionId);
+  assert.deepEqual(seen.map(o => o.settings), [true, false].map(fastMode => ({ fastMode, alwaysThinkingEnabled: true })));
+  assert.ok(seen.every(o => !("fastMode" in o)));
+});
+
+test("Hermes intersects per-model ACP service tiers with the owner's list", async t => {
+  let log;
+  const runtime = await setup(t, cwd => ({
+    kernel: "hermes", allowedSettings: { fastMode: { values: ["normal", "fast", "auto"] } },
+    options: { ...command("acp-server"), env: { ACP_TEST_SPEED: "1", ACP_TEST_LOG: log = join(cwd, "log") } },
+  }));
+  const report = await runtime.discover();
+  assert.deepEqual(report.modelOptions[0].speeds, ["normal", "fast"]);
+  assert.throws(() => runtime.validateSettings({ model: "opaque-model", fastMode: "auto" }), /setting_not_allowed/);
+  await runWith(runtime, "a", { model: "opaque-model", fastMode: "fast" });
+  assert.ok((await callsIn(log)).some(c => c.method === "session/set_config_option" && c.params.configId === "service_tier" && c.params.value === "fast"));
+});
+
+test("OpenClaw keeps the native boolean off and advertises the Gateway's extra tiers", async t => {
+  const gateway = await startOpenClawFixture();
+  t.after(() => gateway.close());
+  const runtime = await setup(t, () => ({
+    kernel: "openclaw", allowedSettings: { fastMode: { values: [true, false, "auto", "ultrafast"] } },
+    options: { url: gateway.url, token: "fixture" },
+  }));
+  const report = await runtime.discover();
+  assert.deepEqual(report.modelOptions[0].speeds, [false, true, "auto", "ultrafast"]);
+  assert.equal(report.modelOptions[0].defaultSpeed, false);
 });

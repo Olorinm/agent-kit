@@ -97,9 +97,11 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     if (process.env.FIXTURE_ACCOUNT_UNAVAILABLE === "pending") return;
     return reply(m.id, { account: { type: "apiKey" } });
   }
+  if (m.method === "config/read" && process.env.CODEX_TEST_SPEED)
+    return reply(m.id, { config: { model: "native/second", service_tier: "priority", privateSetting: "never forward" } });
   if (m.method === "model/list")
     return reply(m.id, m.params.cursor === "next"
-      ? { data: [{ id: "cursor-model", model: "native/second", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }] }, { id: "fixture" }, { id: "hidden", hidden: true }], nextCursor: null }
+      ? { data: [{ id: "cursor-model", model: "native/second", ...(process.env.CODEX_TEST_SPEED ? { serviceTiers: [{ id: "priority" }, { id: "ultrafast" }] } : {}), defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }] }, { id: "fixture" }, { id: "hidden", hidden: true }], nextCursor: null }
       : { data: [{ id: "fixture" }], nextCursor: "next" });
   if (m.method === "thread/resume") {
     if (p.threadId === "missing")

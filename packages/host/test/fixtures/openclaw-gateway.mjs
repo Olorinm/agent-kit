@@ -97,7 +97,7 @@ export async function startOpenClawFixture({
           });
         }
         if (frame.method === "models.list")
-          return respond(true, { models: [{ provider: "custom", id: "model", name: "My Model", thinkingLevels: [{ id: "off", label: "Off" }, { id: "high", label: "High" }], thinkingDefault: "high" }] });
+          return respond(true, { models: [{ provider: "custom", id: "model", name: "My Model", supportsFastMode: true, serviceTiers: ["priority", "ultrafast"], effectiveFastMode: false, thinkingLevels: [{ id: "off", label: "Off" }, { id: "high", label: "High" }], thinkingDefault: "high" }] });
         if (frame.method === "sessions.list")
           return respond(true, {
             sessions: [...sessions].map(([key]) => ({ key })),

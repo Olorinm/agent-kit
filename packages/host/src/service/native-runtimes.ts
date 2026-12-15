@@ -23,7 +23,7 @@ import {
 import { FileBindingStore } from "../file-bindings.js";
 import type { JsonObject, JsonValue } from "../types.js";
 import type { RuntimeTurn, ServiceRuntime } from "./runtime.js";
-import type { ServiceEvent } from "./protocol.js";
+import type { ModelOption as NativeModel, ServiceEvent } from "./protocol.js";
 import { getKernelCapabilities, type Kernel } from "../capabilities.js";
 import { createAcpServiceRuntime } from "./acp-runtime.js";
 import {
@@ -102,15 +102,73 @@ const effortSettings: Record<Kernel, string> = {
   agy: "effort", dsh: "effort", hermes: "reasoningEffort", openclaw: "thinking",
 };
 
-interface NativeModel { id: string; displayName?: string; efforts?: string[]; defaultEffort?: string }
 const words = (value: JsonValue | undefined) => Array.isArray(value)
   ? value.filter((item): item is string => typeof item === "string" && item.length > 0 && item.length <= 64) : undefined;
+function speedKey(kernel: Kernel): "serviceTier" | "fastMode" | undefined {
+  if (kernel === "codex") return "serviceTier";
+  if (kernel === "claude" || kernel === "hermes" || kernel === "openclaw") return "fastMode";
+}
+
+/** Intersect the native menu with the owner's choices. Never infer premium tiers from a model name. */
+function speedOptions(config: NativeRuntimeConfig, row: JsonObject, configuredTier?: JsonValue) {
+  const key = speedKey(config.kernel);
+  const allowed = key && config.allowedSettings?.[key]?.values;
+  if (!allowed) return {};
+  let choices: (string | boolean)[] = [];
+  let current: JsonValue | undefined;
+  const tiers = Array.isArray(row.serviceTiers) ? row.serviceTiers.flatMap(item => {
+    const id = item && typeof item === "object" && !Array.isArray(item) ? item.id : item;
+    return typeof id === "string" ? [id] : [];
+  }) : words(row.additionalSpeedTiers) ?? [];
+  switch (config.kernel) {
+    case "codex": {
+      if (!Array.isArray(row.serviceTiers) && !Array.isArray(row.additionalSpeedTiers)) return {};
+      const fast = allowed.includes("fast") && (!tiers.includes("priority") || !allowed.includes("priority")) ? "fast" : "priority";
+      if (tiers.some(tier => tier === "priority" || tier === "fast")) choices.push(fast);
+      if (tiers.includes("ultrafast")) choices.push("ultrafast");
+      if (choices.length) choices.unshift("default");
+      current = config.turn?.serviceTier ?? config.runOptions?.turn?.serviceTier ?? config.thread?.serviceTier
+        ?? config.runOptions?.thread?.serviceTier ?? configuredTier ?? row.defaultServiceTier ?? "default";
+      if (current === "priority" || current === "fast") current = fast;
+      break;
+    }
+    case "claude": {
+      const settings = config.runOptions?.native?.settings ?? config.options?.native?.settings;
+      // A path is an opaque SDK setting source. Never replace it with a partial object.
+      if (row.supportsFastMode === true && typeof settings !== "string") {
+        choices = [false, true];
+        current = settings?.fastMode;
+      }
+      break;
+    }
+    case "hermes":
+      if (!Array.isArray(row.serviceTiers)) return {};
+      choices = tiers;
+      current = config.fastMode;
+      break;
+    case "openclaw":
+      if (row.supportsFastMode === undefined && !Array.isArray(row.serviceTiers)) return {};
+      if (row.supportsFastMode !== false) {
+        if (tiers.includes("priority") || tiers.includes("fast") || (!Array.isArray(row.serviceTiers) && row.supportsFastMode === true))
+          choices.push(true, "auto");
+        if (tiers.includes("ultrafast")) choices.push("ultrafast");
+        if (choices.length) choices.unshift(false);
+        current = config.fastMode ?? row.effectiveFastMode;
+      }
+      break;
+  }
+  const speeds = [...new Set(choices.filter(choice => allowed.includes(choice)))];
+  return { speeds, ...((typeof current === "boolean" || typeof current === "string") && speeds.includes(current)
+    ? { defaultSpeed: current } : {}) };
+}
+
 /**
  * The harness's own menu: each model, and the reasoning levels the harness states for it. `efforts` is left out
  * when the harness states nothing for the model; an empty list is its statement that the model has none.
  */
-function nativeModels(native: JsonValue | undefined) {
-  const catalog = native && typeof native === "object" && !Array.isArray(native) ? native.models : undefined;
+function nativeModels(native: JsonValue | undefined, config: NativeRuntimeConfig) {
+  const discovery = native && typeof native === "object" && !Array.isArray(native) ? native : undefined;
+  const catalog = discovery?.models;
   const rows = Array.isArray(catalog) ? catalog : catalog && typeof catalog === "object" ? catalog.data : undefined;
   if (!Array.isArray(rows)) throw new Error("native_model_catalog_invalid");
   const models = new Map<string, NativeModel>();
@@ -126,6 +184,7 @@ function nativeModels(native: JsonValue | undefined) {
     const defaultEffort = row.defaultEffort ?? row.defaultReasoningEffort;
     models.set(id, {
       id,
+      ...speedOptions(config, row, discovery?.configuredTier),
       ...(typeof row.displayName === "string" && row.displayName ? { displayName: row.displayName } : {}),
       ...(efforts ? { efforts } : {}),
       ...(typeof defaultEffort === "string" && efforts?.includes(defaultEffort) ? { defaultEffort } : {}),
@@ -270,13 +329,23 @@ export function createNativeRuntime(
         // The app-server can list models even if its separate workspace account lookup is unavailable.
         const account = client.request("account/read", { refreshToken: false }, { timeoutMs: 2_000 })
           .then(value => Boolean((value as JsonObject)?.account));
-        const [models, authenticated] = await Promise.all([
+        // Retain only the two public preferences. The rest of config/read can contain private settings.
+        const preferences = config.allowedSettings?.serviceTier
+          ? client.request<{ config?: JsonObject }>("config/read", { cwd, includeLayers: false }, { timeoutMs: 2_000 })
+            .then(result => result.config).catch(() => undefined)
+          : undefined;
+        const [models, authenticated, prefs] = await Promise.all([
           codexModelList(client),
-          account.catch(() => undefined),
+          account.catch(() => undefined), preferences,
         ]);
+        const fallback = Array.isArray(models.data) && models.data.find((row): row is JsonObject =>
+          !!row && typeof row === "object" && !Array.isArray(row) && row.isDefault === true);
+        const model = config.model ?? config.turn?.model ?? config.thread?.model ?? prefs?.model ?? (fallback && (fallback.model ?? fallback.id));
         return {
           capabilities: getKernelCapabilities("codex", "http"),
+          ...(config.allowedSettings?.serviceTier && typeof model === "string" ? { model } : {}),
           native: {
+            ...(typeof prefs?.service_tier === "string" ? { configuredTier: prefs.service_tier } : {}),
             ...(authenticated === undefined ? {} : { authenticated }),
             models,
             initialize: client.initializeResponse ?? null,
@@ -307,9 +376,14 @@ export function createNativeRuntime(
             if (type) content.push({ type: "image", source: { type: "base64", media_type: type, data: item.data } });
           }
         }
+        const { fastMode, ...selected } = request.settings ?? {};
+        const settings = config.runOptions?.native?.settings ?? config.options?.native?.settings;
+        if (fastMode !== undefined && (typeof fastMode !== "boolean" || typeof settings === "string"))
+          throw new Error("setting_not_allowed:fastMode");
         yield* agent.run({
           ...config.runOptions, ...request, cwd,
-          native: { ...config.runOptions?.native, ...request.settings },
+          native: { ...config.runOptions?.native, ...selected,
+            ...(fastMode !== undefined ? { settings: { ...(typeof settings === "object" ? settings : {}), fastMode } } : {}) },
           content: content.length ? content : undefined,
           model: typeof request.settings?.model === "string" ? request.settings.model : config.model,
         });
@@ -463,6 +537,9 @@ export function createNativeRuntime(
             : undefined;
           return [{
             id: `${row.provider}/${row.id}`,
+            ...(typeof row.supportsFastMode === "boolean" ? { supportsFastMode: row.supportsFastMode } : {}),
+            ...(Array.isArray(row.serviceTiers) ? { serviceTiers: row.serviceTiers } : {}),
+            ...(row.effectiveFastMode !== undefined ? { effectiveFastMode: row.effectiveFastMode } : {}),
             displayName: typeof row.name === "string" ? `${row.name} (${row.provider})` : `${row.provider}/${row.id}`,
             ...(levels ? { efforts: levels } : {}),
             ...(typeof row.thinkingDefault === "string" ? { defaultEffort: row.thinkingDefault } : {}),
@@ -529,8 +606,9 @@ export function createNativeRuntime(
   }
   const nativeDiscovery = discover!;
   const effortSetting = effortSettings[config.kernel];
+  const speedSetting = speedKey(config.kernel);
   const MODEL_CACHE_STALE_MS = 30 * 60_000;
-  let cached: { at: number; models: Map<string, NativeModel> } | undefined;
+  let cached: { at: number; models: Map<string, NativeModel>; model?: string } | undefined;
   let revision = 0, retryRefreshAt = 0;
   let pending: ReturnType<typeof nativeDiscovery> | undefined;
   const invalidateModel = (reason: unknown, observed: number) => {
@@ -543,20 +621,23 @@ export function createNativeRuntime(
   const discoverModels: typeof nativeDiscovery = () => {
     const observed = revision;
     const discoverFresh: (refresh?: boolean) => ReturnType<typeof nativeDiscovery> = nativeDiscovery;
-    pending ??= discoverFresh(observed > 0 || !!cached).then(report => {
+    pending ??= discoverFresh(observed > 0 || !!cached).then<Awaited<ReturnType<typeof nativeDiscovery>>>(report => {
       if (observed !== revision) return discoverModels();
-      const models = new Map([...nativeModels(report.native)].flatMap(([id, model]): Array<[string, NativeModel]> => {
+      const models = new Map([...nativeModels(report.native, config)].flatMap(([id, model]): Array<[string, NativeModel]> => {
         if (config.limits?.model && !config.limits.model.includes(id)) return [];
         const efforts = config.limits?.effort ? model.efforts?.filter(level => config.limits!.effort!.includes(level)) : model.efforts;
         const { defaultEffort, ...rest } = model;
         return [[id, { ...rest, ...(efforts ? { efforts } : {}), ...(defaultEffort && efforts?.includes(defaultEffort) ? { defaultEffort } : {}) }]];
       }));
-      cached = { at: Date.now(), models };
+      const preferred = config.model ?? report.model ?? (config.kernel === "claude" ? config.options?.native?.model ?? "default" : undefined);
+      const model = preferred && models.has(preferred) ? preferred : undefined;
+      cached = { at: Date.now(), models, model };
       const modelCatalog = [...models.keys()];
       const levels = [...new Set([...models.values()].flatMap(model => model.efforts ?? []))];
       return {
         ...report,
         modelCatalog,
+        ...(speedSetting && config.allowedSettings?.[speedSetting] ? { speedSetting, ...(model ? { model } : {}) } : {}),
         modelOptions: [...models.values()],
         ...(effortSetting ? { effortSetting } : {}),
         allowedSettings: {
@@ -579,17 +660,34 @@ export function createNativeRuntime(
     if (effort !== undefined && (typeof effort !== "string" || !effort || effort.length > 64
       || config.limits?.effort?.includes(effort) === false))
       throw new Error(`setting_not_allowed:${effortSetting}`);
-    if (model === undefined && effort === undefined) return;
+    const speed = speedSetting && selected[speedSetting];
+    if (speed !== undefined && config.kernel === "claude" && typeof speed !== "boolean")
+      throw new Error("setting_not_allowed:fastMode");
+    if (model === undefined && effort === undefined && speed === undefined) return;
+    const speedAllowed = () => {
+      if (speed === undefined) return true;
+      const id = model ?? cached?.model;
+      const menu = typeof id === "string" ? cached?.models.get(id)?.speeds : undefined;
+      // Existing owner-approved native controls without a catalog are negotiated by their kernel.
+      if (menu === undefined) return config.kernel !== "claude";
+      if (config.kernel === "codex") {
+        if (speed === "priority" || speed === "fast") return menu.includes("priority") || menu.includes("fast");
+        // Other owner-configured native values (including null to clear an override) retain their meaning.
+        if (speed !== "ultrafast") return true;
+      }
+      return (typeof speed === "boolean" || typeof speed === "string") && menu.includes(speed);
+    };
     const matchesCache = () => {
       if (!cached) return false;
       if (model !== undefined && (typeof model !== "string" || !cached.models.has(model))) return false;
       const selectedModel = model ?? (config.kernel === "codex" ? undefined : config.model);
       const stated = typeof selectedModel === "string" ? cached.models.get(selectedModel)?.efforts : undefined;
       if (effort !== undefined && stated && !stated.includes(effort as string)) return false;
-      return true;
+      return speedAllowed();
     };
     const check = () => {
       if (model !== undefined && (typeof model !== "string" || !cached?.models.has(model))) throw new Error("setting_not_allowed:model");
+      if (!speedAllowed()) throw new Error(`setting_not_allowed:${speedSetting}`);
       // A level is refused here only where the harness stated the model's levels; otherwise the harness answers.
       const selectedModel = model ?? (config.kernel === "codex" ? undefined : config.model);
       const stated = typeof selectedModel === "string" ? cached?.models.get(selectedModel)?.efforts : undefined;

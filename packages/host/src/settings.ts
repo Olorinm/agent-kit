@@ -11,6 +11,7 @@ export const selectableSettings: Record<Kernel, readonly string[]> = {
   codex: ["model", "effort", "serviceTier", "outputSchema"],
   claude: [
     "model",
+    "fastMode",
     "effort",
     "thinking",
     "maxTurns",

@@ -182,6 +182,9 @@ export interface ModelOption {
   displayName?: string;
   efforts?: string[];
   defaultEffort?: string;
+  /** Native values the owner permits for this model. false is an explicit standard-speed selection. */
+  speeds?: (string | boolean)[];
+  defaultSpeed?: string | boolean;
 }
 export interface RuntimeDescription {
   /** The base profile whose optional bypass this Host resolved. */
@@ -192,6 +195,8 @@ export interface RuntimeDescription {
   modelOptions?: ModelOption[];
   /** The key of `settings` that takes one of a model's `efforts` on this harness. */
   effortSetting?: string;
+  /** The native per-turn key for modelOptions[].speeds. */
+  speedSetting?: "serviceTier" | "fastMode";
   allowedSettings?: import("../settings.js").AllowedSettings;
   id: string;
   kernel: string;

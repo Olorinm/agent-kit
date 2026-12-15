@@ -71,7 +71,10 @@ async function handle({ id, method, params }) {
           type: "select",
           category: "model",
           options: [{ value: "opaque-model", name: "Selected model" }],
+          ...(process.env.ACP_TEST_SPEED ? { currentValue: "opaque-model" } : {}),
         },
+        ...(process.env.ACP_TEST_SPEED ? [{ id: "service_tier", type: "select", currentValue: "normal",
+          options: [{ value: "normal" }, { value: "fast" }, { value: "cold" }] }] : []),
       ],
     });
   }
@@ -89,6 +92,8 @@ async function handle({ id, method, params }) {
     return reply(id, {});
   }
   if (method === "session/set_config_option") {
+    if (process.env.ACP_TEST_SPEED && params.configId === "service_tier" && ["fast", "normal"].includes(params.value))
+      return reply(id, {});
     if (params.value !== "opaque-model") throw new Error("wrong_model_id");
     return reply(id, {});
   }

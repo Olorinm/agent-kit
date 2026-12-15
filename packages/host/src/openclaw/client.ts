@@ -332,7 +332,7 @@ export class OpenClawGatewayClient {
       scopes: OPENCLAW_OPERATOR_SCOPES,
       // Approval scope authorizes replies; the capability tells Gateway this
       // connection can deliver exec prompts instead of treating runs as headless.
-      caps: ["tool-events", "exec-approvals",
+      caps: ["tool-events", "exec-approvals", "ultrafast",
         ...(this.questionInput ? ["question-form-message", "question-requester-session"] : ["no-question-input"])],
       auth: stripUndefined({
         token: this.options.token,

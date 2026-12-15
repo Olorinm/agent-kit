@@ -117,6 +117,7 @@ export class AcpAgent {
   private readonly catalogUpdated = new WeakMap<StdioJsonRpcClient, number>();
   // ACP states a model's reasoning levels only while a session has that model selected.
   // `null`: the harness was asked and stated none of its own for the model.
+  private readonly serviceTiers = new WeakMap<StdioJsonRpcClient, Map<string, string[]>>();
   private readonly efforts = new WeakMap<StdioJsonRpcClient, Map<string, string[] | null>>();
   // OpenCode 2 resolves a Code Mode tool name against the process-wide catalog.
   // Only one product session may install that namespace on a given process.
@@ -342,7 +343,8 @@ export class AcpAgent {
   async modelOptions(client: StdioJsonRpcClient, cwd: string, refresh = false) {
     const latest = () => ([...(this.selectors.get(client)?.values() ?? [])].at(-1)?.options ?? []).map(option => {
       const efforts = this.efforts.get(client)?.get(option.id);
-      return efforts ? { ...option, efforts } : option;
+      const serviceTiers = this.serviceTiers.get(client)?.get(option.id);
+      return { ...option, ...(efforts ? { efforts } : {}), ...(serviceTiers?.length ? { serviceTiers } : {}) };
     });
     if (!refresh && Date.now() - (this.catalogUpdated.get(client) ?? 0) < 60_000) return latest();
     let pending = this.catalogRead.get(client);
@@ -1121,6 +1123,13 @@ export class AcpAgent {
         return typeof level === "string" && level ? [level] : [];
       }));
       this.efforts.set(client, known);
+      const tier = setup.configOptions.map(object).find(option => option.type === "select" && option.id === "service_tier");
+      const tiers = this.serviceTiers.get(client) ?? new Map<string, string[]>();
+      tiers.set(selector.currentValue, choices(tier).flatMap(choice => {
+        const value = object(choice).value;
+        return typeof value === "string" && value ? [value] : [];
+      }));
+      this.serviceTiers.set(client, tiers);
     }
     const options = (
       selector
