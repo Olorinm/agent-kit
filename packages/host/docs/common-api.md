@@ -66,6 +66,12 @@ Pi's callback is the native `beforeTool` policy hook; HTTP owners enable it with
 
 Common progress adds `reasoning.delta`, `usage` and `native.tool` alongside lifecycle, text and product-tool events. Original `native.notification` payloads are also emitted. `usage.scope` distinguishes response, turn, session and unspecified native accounting; do not sum cumulative session counts. Missing fields stay missing. Reasoning events contain only information the native Kernel emits; no hidden reasoning is reconstructed. Product tool events and native tool events remain distinguishable.
 
+### Diagnostics
+
+A `native.notification` with method `host/diagnostic` carries a bounded summary. Read `params.category` (`mcp`, `plugin`, `auth`, or `runtime`). Older Hosts provide only this field. New summaries include `code`, allowlisted `source`, UTC observation `timestamp`, and an optional `server`. Structured failures use a stable digest label for private service names. No stderr text, arguments or error messages are copied into the summary.
+
+Stderr hints (`warning`, `error`, `timeout`, `method_not_found`) belong in execution details. They do not establish a failed operation. Codex startup and tool failure notifications also produce `mcp_startup_failed` and `mcp_call_failed` respectively. Use the original startup state by thread, environment and service to clear a startup alert after recovery. A later ready state does not undo a failed tool call.
+
 ## Native conversations
 
 ```ts

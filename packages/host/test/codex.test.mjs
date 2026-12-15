@@ -372,3 +372,16 @@ test("concurrent sessions are correlated and a busy session cannot overwrite its
   controller.abort();
   assert.equal(terminal(await first).status, "cancelled");
 });
+
+test("startup before binding and failed MCP calls carry scoped, safe diagnostics", async t => {
+  const agent = await agentTest(t, {env: {CODEX_TEST_DIAGNOSTICS:"1"}});
+  const events = await Array.fromAsync(agent.run({...base, input:"mcp-diagnostics"}));
+  assert.equal(terminal(events).status, "completed");
+  const reports = events.filter(e => e.notification?.method === "host/diagnostic").map(e => e.notification.params);
+  assert.deepEqual(reports.map(p => p.code).sort(), ["mcp_call_failed", "mcp_startup_failed", "timeout"]);
+  assert.equal(reports.find(p => p.code === "mcp_startup_failed").server, "node_repl");
+  assert.match(reports.find(p => p.code === "mcp_call_failed").server, /^mcp-[a-f0-9]{12}$/);
+  assert.doesNotMatch(JSON.stringify(reports), /private fixture|request timed out/);
+  const states = events.filter(e => e.notification?.method === "mcpServer/startupStatus/updated");
+  assert.deepEqual(states.map(e => e.notification.params.status), ["failed", "ready"]);
+});

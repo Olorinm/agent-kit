@@ -603,10 +603,10 @@ export class AcpAgent {
         this.leases.set(client, (this.leases.get(client) ?? 0) + 1);
         break;
       }
-      cleanup.push(client.onDiagnostic(category => {
+      cleanup.push(client.onDiagnostic((_category, params) => {
         if (this.active.size !== 1) return;
         queue.push({ type: "native.notification", runId, threadId: context.threadId ?? "", turnId: "",
-          notification: { method: "host/diagnostic", params: { category } } });
+          notification: { method: "host/diagnostic", params } });
       }));
       signal.throwIfAborted();
       const fingerprint =

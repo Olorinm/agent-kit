@@ -340,9 +340,9 @@ export class CodexAgent {
       activeRegistered = true;
       signal.throwIfAborted();
       client = await this.connect();
-      cleanups.push(client.onDiagnostic(category => {
+      cleanups.push(client.onDiagnostic((_category, params) => {
         if (this.active.size === 1) emit({ type: "native.notification", runId, threadId: context.threadId ?? "", turnId: "",
-          notification: { method: "host/diagnostic", params: { category } } });
+          notification: { method: "host/diagnostic", params } });
       }));
       this.leases.set(client, (this.leases.get(client) ?? 0) + 1);
       signal.throwIfAborted();
@@ -371,6 +371,15 @@ export class CodexAgent {
           ? { threadId: existing.threadId, excludeTurns: true }
           : { dynamicTools: nativeToolDefinitions(specs) }),
       };
+      // Startup can finish before thread/start or resume acknowledges the thread.
+      // Delay attribution until the binding is known. Never attribute process-wide notices.
+      const startup = "mcpServer/startupStatus/updated";
+      const early: Array<{ method: string; params?: JsonValue }> = [];
+      const stopEarly = client.addNotificationHandler(notification => {
+        if (notification.method === startup && early.length < 256 && typeof object(notification.params)?.threadId === "string")
+          early.push(notification);
+      });
+      cleanups.push(stopEarly);
       const started = await client.request<{ thread?: { id?: string } }>(
         existing ? "thread/resume" : "thread/start",
         params,
@@ -452,8 +461,13 @@ export class CodexAgent {
         method: string;
         params?: JsonValue;
       }) => {
-        if (settled || !nativeStarted) return;
+        if (settled) return;
         const p = object(notification.params);
+        if (notification.method === startup && p?.threadId === threadId && !p.turnId) {
+          emit({ type: "native.notification", runId, notification, threadId, turnId: context.turnId });
+          return;
+        }
+        if (!nativeStarted) return;
         if (p?.threadId !== threadId) {
           if (typeof p?.threadId === "string") void emitChild(notification, p.threadId);
           return;
@@ -530,7 +544,9 @@ export class CodexAgent {
           terminal?.();
         }
       };
+      stopEarly();
       cleanups.push(client.addNotificationHandler(onNotification));
+      for (const notice of early.splice(0)) onNotification(notice);
       cleanups.push(
         client.addCloseHandler((error) => {
           if (settled) return;

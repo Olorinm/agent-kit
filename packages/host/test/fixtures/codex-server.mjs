@@ -45,6 +45,12 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
       });
     const threadId = `thread-${++id}`;
     threads.add(threadId);
+    if (process.env.CODEX_TEST_DIAGNOSTICS === "1") {
+      const status = "mcpServer/startupStatus/updated";
+      for (const id of [null, "other-thread", threadId])
+        notify(status, { threadId: id, name: "node_repl", status: "failed", error: "private fixture" });
+      process.stderr.write("INFO MCP ready\nERROR codex_models_manager::manager: request timed out\n");
+    }
     if (p.model) threadModels.set(threadId, p.model);
     if (p.cwd) cwds.set(threadId, p.cwd);
     if (process.env.AGENT_HOST_FIXTURE_DELAY === "1" && id === 2)
@@ -121,6 +127,13 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (p.model) threadModels.set(threadId, p.model);
   const answer = input === "turn-settings" ? JSON.stringify({ model: threadModels.get(threadId) ?? null, effort: p.effort ?? null }) : fullInput;
   active.set(threadId, turnId);
+  if (input === "mcp-diagnostics") {
+    notify("mcpServer/startupStatus/updated", { threadId, name: "node_repl", status: "ready" });
+    notify("item/completed", { threadId, turnId, item: { id: "call", type: "mcpToolCall",
+      server: "private fixture", status: "failed", error: { message: "private fixture" } } });
+    reply(m.id, { turn: { id: turnId } });
+    return finish(threadId, turnId);
+  }
   if (input === "relay-command" || input === "relay-command-late") {
     // A shell command stays running until the test creates relay-done in the working directory
     // (at most 60 s: refused relays each wait up to 5 s for the command to be reported).

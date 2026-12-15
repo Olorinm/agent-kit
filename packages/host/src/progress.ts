@@ -1,3 +1,4 @@
+import { mcpFailure } from "./diagnostic.js";
 import type { AgentEvent } from "./agent.js";
 import type { JsonObject, JsonValue } from "./types.js";
 
@@ -31,6 +32,14 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
   const { method } = event.notification,
     p = obj(event.notification.params);
   const output: AgentEvent[] = [event];
+  // Emit a separate safe summary. Never copy the native error, arguments or result.
+  const item = obj(p.item);
+  const failure = method === "mcpServer/startupStatus/updated" && p.status === "failed"
+    ? mcpFailure("mcp_startup_failed", p.name)
+    : method === "item/completed" && item.type === "mcpToolCall" &&
+        (item.status === "failed" || item.error != null || obj(item.result).isError === true)
+      ? mcpFailure("mcp_call_failed", item.server) : undefined;
+  if (failure) output.push({ ...event, notification: { method: "host/diagnostic", params: failure } });
   const reason = (v: unknown, transient = false) => {
     if (typeof v === "string" && v)
       output.push({ type: "reasoning.delta", runId: event.runId, text: v, ...(transient ? { transient: true as const } : {}) });
@@ -85,7 +94,6 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
       reasoningTokens: "reasoningOutputTokens",
     });
   if (["item/started", "item/completed"].includes(method)) {
-    const item = obj(p.item);
     if (
       [
         "commandExecution",

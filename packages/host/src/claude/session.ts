@@ -283,6 +283,7 @@ export class ClaudeAgent {
     let started = false;
     let resultSeen = false;
     let compacted = false;
+    let flushDiagnostic: (() => void) | undefined;
     let inputQueue: AsyncEventQueue<SDKUserMessage> | undefined;
     let outcome: TurnOutcome = {
       status: "failed",
@@ -363,8 +364,9 @@ export class ClaudeAgent {
             },
           })
         : undefined;
-      const diagnostic = diagnosticObserver(category => emit({ type: "native.notification", runId, threadId: sessionId, turnId: "",
-        notification: { method: "host/diagnostic", params: { category } } }));
+      const diagnostic = diagnosticObserver((_category, params) => emit({ type: "native.notification", runId, threadId: sessionId, turnId: "",
+        notification: { method: "host/diagnostic", params } }));
+      flushDiagnostic = diagnostic.flush;
       const nativePermission = native.canUseTool;
       const nativeElicitation = native.onElicitation;
       const options: Options = {
@@ -650,6 +652,7 @@ export class ClaudeAgent {
               ...(started && !resultSeen ? { outcomeUnknown: true } : {}),
             };
     } finally {
+      flushDiagnostic?.();
       inputQueue?.close();
       if (registered) this.inputs.delete(request.sessionId);
       controller.abort();
