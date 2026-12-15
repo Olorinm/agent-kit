@@ -18,7 +18,7 @@ export interface HostBindingProvider {
   assertReady(agentId: string, binding: string): void;
   /** Called, possibly repeatedly, while deliverable work waits on a binding that is not ready. Must not block or throw. */
   wake?(agentId: string, binding: string): void;
-  host(agentId: string, binding: string): HostPort;
+  host(agentId: string, binding: string, guard?: import("../execution/outbound.js").OutboundGuard): HostPort;
   /** The Host's v1 paths for a read-only check; `ServiceHttp` is one. */
   http(agentId: string, binding: string): HostTransport;
 }
@@ -101,6 +101,11 @@ export class ConnectionConfiguration {
   ) {
     if (!config) return undefined;
     const binding = config.host?.binding, hosts = binding ? this.provider(binding) : undefined;
+    const external = !!binding && HostLinks.isBinding(binding);
+    const guard = config.host && this.service.dependencies.outboundGuard?.({
+      agentId: agent.id, owner: agent.owner, external, ...(binding ? { binding } : {}),
+    });
+    if (guard && !external) throw new WorkError("guard_requires_linked_host", 409);
     return createChannelRuntime(
       agent,
       runtime,
@@ -119,8 +124,8 @@ export class ConnectionConfiguration {
             : {}),
         };
       },
-      binding ? hosts!.host(agent.id, binding) : undefined,
-      { persons: this.service.persons,
+      binding ? hosts!.host(agent.id, binding, guard) : undefined,
+      { guard, persons: this.service.persons,
         identity: this.service.identity, attachments: this.service.attachments, ...this.service.roomOptions(agent),
         watching: (sessionKey) => this.service.hubs.hub(agent.owner).watching(agent.id, sessionKey) },
     );

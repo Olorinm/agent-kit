@@ -53,3 +53,5 @@ export { WorkSessions, type WorkSessionSubmission, type WorkEventResult, type Wo
   type WorkReplyReceipt, type WorkPendingCard, type WorkSender, type WorkDisplay, type OwnerRequestInput, type OwnerRequestResult, type Settlement } from "./execution/sessions.js";
 
 export { StoreLease } from "./communication/store-lease.js";
+
+export * from "./execution/outbound.js";

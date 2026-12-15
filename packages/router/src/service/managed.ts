@@ -69,6 +69,7 @@ export interface ServiceExtension {
   readAttachment?(inputId: string, reference: AttachmentReference): Promise<MediaContent>;
 }
 export interface ServiceDependencies {
+  outboundGuard?: import("../execution/outbound.js").GuardFactory;
   /**
    * The embedding product's bearer tokens: resolves a token to an owner id or throws. Without it only the edge
    * identity signs owners in.
@@ -148,7 +149,7 @@ export class ManagedService {
     this.hostLinks = new HostLinks(this.store, (owner, agentId) => {
       const agent = this.store.get<ManagedAgent>("agents", agentId);
       return agent?.owner === owner && agent.status !== "deleting";
-    });
+    }, { outboundGuard: dependencies.outboundGuard });
     this.fanout = new RoomFanout(this.hubs, {
       owners: () => [...new Set(this.agents().filter((agent) => agent.status === "active").map((agent) => agent.owner))],
       channel: async (agentId) => this.agent(agentId).status === "active" ? (await this.runtime(agentId)).extension?.room : undefined,

@@ -1,3 +1,4 @@
+import { OutboundBlockedError } from "../execution/outbound.js";
 import { randomUUID } from "node:crypto";
 import { ChannelHttpError } from "../http.js";
 import type { ChannelInput, CommunicationCore } from "../communication/core.js";
@@ -218,6 +219,7 @@ export class LedgerControl {
     if (!observation) throw new WorkError("host_observation_unavailable", 409);
     try { await observation.resolve(card.claimId, card.callId, result); return "done"; }
     catch (error) {
+      if (error instanceof OutboundBlockedError) throw error;
       const status = error instanceof WorkError ? error.status : error instanceof ChannelHttpError ? error.status : 0;
       const code = error instanceof Error ? error.message : "";
       if (status === 404) { this.tx(() => this.ledger.cardStatus(card.cardId, "expired", { surface: "host" })); return "stale"; }
@@ -327,6 +329,7 @@ export class LedgerControl {
     if (!host?.steer) return { status: "unsupported" };
     try { await host.steer(binding.runId, input.text); }
     catch (error) {
+      if (error instanceof OutboundBlockedError) throw error;
       const status = error instanceof WorkError || error instanceof ChannelHttpError ? error.status : 0;
       if ((error instanceof Error && error.message === "host_steer_unsupported") || status >= 400 && status < 500) return { status: "unsupported" };
       throw new WorkError("steer_failed", 503);

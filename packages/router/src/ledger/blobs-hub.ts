@@ -174,15 +174,21 @@ export class OwnerAttachments {
     if (attachmentIds.length > ATTACHMENT_LIMITS.perMessage || new Set(attachmentIds).size !== attachmentIds.length) throw new WorkError("too_many_attachments", 422);
     const hub = this.hub(owner.ownerId);
     return hub.store.transaction(() => {
-      const items = attachmentIds.map((id) => {
-        const row = hub.store.db.prepare("SELECT * FROM hub_uploads WHERE attachment_id=? AND uploaded_by=? AND bound_at IS NULL").get(id, owner.personId);
-        if (!row) throw new WorkError("attachment_not_found", 422);
-        return { attachmentId: id, name: String(row.name), contentType: String(row.content_type), size: Number(row.size), sha256: String(row.sha256) };
-      });
-      if (items.reduce((total, item) => total + item.size, 0) > ATTACHMENT_LIMITS.messageBytes) throw new WorkError("attachments_too_large", 413);
+      const items = this.preview(owner, attachmentIds);
       for (const item of items) this.addRef(hub, item.sha256, refFor(target, item.attachmentId), at);
       return items;
     });
+  }
+  /** Read metadata without pinning or consuming an upload. Reserve validates again at commit. */
+  preview(owner: { ownerId: string; personId: string }, attachmentIds: string[]): MessageAttachment[] {
+    const hub = this.hub(owner.ownerId);
+    const items = attachmentIds.map((id) => {
+      const row = hub.store.db.prepare("SELECT * FROM hub_uploads WHERE attachment_id=? AND uploaded_by=? AND bound_at IS NULL").get(id, owner.personId);
+      if (!row) throw new WorkError("attachment_not_found", 422);
+      return { attachmentId: id, name: String(row.name), contentType: String(row.content_type), size: Number(row.size), sha256: String(row.sha256) };
+    });
+    if (items.reduce((total, item) => total + item.size, 0) > ATTACHMENT_LIMITS.messageBytes) throw new WorkError("attachments_too_large", 413);
+    return items;
   }
   /** Step 2, inside the agent ledger's send transaction: the DM rows (`locator {"blob":"sha256:<hex>"}`, `event_id` set). */
   writeLedger(ledger: AgentLedger, items: MessageAttachment[], eventId: string, at = Date.now()): void {

@@ -105,7 +105,7 @@ export function identityHooks(identity: Identities, ownerId: string, namespaces:
 
 export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRuntime, config: AgentChannelConfig,
   directory: string, issue: (name: string) => { id: string; validate: () => void; wake?: () => void }, suppliedHost?: HostPort,
-  options: { persons?: PersonRegistry | undefined; identity?: Identities | undefined;
+  options: { guard?: import("../execution/outbound.js").OutboundGuard | undefined; persons?: PersonRegistry | undefined; identity?: Identities | undefined;
     attachments?: OwnerAttachments | undefined;
     /** The owner's hub rooms (ADR 0005 phase 5); registers the `room` connection. */
     rooms?: (() => HubRooms | undefined) | undefined;
@@ -143,7 +143,7 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
   if (config.host) {
     const instance = issue(config.host.instanceName);
     if (config.host.binding && !suppliedHost) throw new Error("host_binding_provider_required");
-    const host = suppliedHost ?? new HttpAgentHost(new ServiceHttp(config.host.url!, secret(directory, config.host.tokenFile!)));
+    const host = suppliedHost ?? new HttpAgentHost(new ServiceHttp(config.host.url!, secret(directory, config.host.tokenFile!)), options.guard);
     core.includeAttachmentNames = suppliedHost?.restricted !== true;
     const channelTools = new ChannelTools(core, host);
     worker = new HostWorker(agent.id, instance.id, runtime.store, runtime.work,
@@ -167,7 +167,7 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
   if (worker) worker.control = control;
   core.control = async (input) => Boolean(await control.command(input)) || Boolean(await worker?.handleInput(input));
   const sessions = worker ? new WorkSessions(agent.id, agent.owner, config.host!.runtimeId, worker.instanceId,
-    runtime.store, runtime.work, worker.host, core, () => runtime.assertLease(), input => worker!.dependencyWait(input)) : undefined;
+    runtime.store, runtime.work, worker.host, core, () => runtime.assertLease(), input => worker!.dependencyWait(input), options.guard) : undefined;
   if (worker && sessions) worker.prepareSession = (contextId, taskId) => sessions.prepareChannelSession(contextId, taskId);
   const controller = new AbortController();
   let loops: Promise<void>[] = [];

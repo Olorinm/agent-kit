@@ -1,3 +1,4 @@
+import { hostOperations, type GuardFactory, type OutboundGuard } from "./outbound.js";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
@@ -54,8 +55,8 @@ const response = z.object({ type: z.literal("response"), id: z.string(), status:
 /** A linked Host takes messages only, and is offline whenever its machine is not connected. */
 class LinkedHost extends HostRuns {
   readonly restricted = true;
-  constructor(http: HostTransport, readonly online: () => boolean) { super(http); }
-  override async start(input: HostStartInput) {
+  constructor(http: HostTransport, readonly online: () => boolean, guard?: OutboundGuard) { super(http, guard); }
+  override async start(input: HostStartInput, beforeDispatch?: () => void) {
     const { instructions, tools, toolOutput, inputItems, attachments, ...message } = input;
     if (instructions || tools?.length || toolOutput || inputItems?.length)
       throw new ChannelHttpError(422, "host_link_accepts_messages_only");
@@ -67,9 +68,9 @@ class LinkedHost extends HostRuns {
       });
       if (health.capabilities?.linkAttachments !== true)
         throw new ChannelHttpError(422, "host_link_attachments_unsupported");
-      return super.start({ ...message, instructions: "", attachments });
+      return super.start({ ...message, instructions: "", attachments }, beforeDispatch);
     }
-    return super.start({ ...message, instructions: "" });
+    return super.start({ ...message, instructions: "" }, beforeDispatch);
   }
   /** A page that does not fit one frame is read in smaller pages. */
   override async events(id: string, after: number, limit = 200): ReturnType<HostRuns["events"]> {
@@ -96,9 +97,11 @@ export class HostLinks {
   private sequence = 0;
   private closed = false;
   constructor(private readonly store: DurableStore, private readonly owns: (owner: string, agentId: string) => boolean,
-    options: { heartbeatMs?: number; requestTimeoutMs?: number } = {}) {
+    options: { heartbeatMs?: number; requestTimeoutMs?: number; outboundGuard?: GuardFactory | undefined } = {}) {
+    this.factory = options.outboundGuard;
     this.heartbeatMs = options.heartbeatMs ?? 20_000; this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
   }
+  private readonly factory: GuardFactory | undefined;
   static binding(linkId: string): string { return BINDING + linkId; }
   static isBinding(binding: string): boolean { return binding.startsWith(BINDING); }
   private static codeHash(normalized: string) { return digest(["host-link-code", normalized]); }
@@ -193,12 +196,28 @@ export class HostLinks {
     if (!this.live.has(link.id)) throw new WorkError(HOST_OFFLINE, 503);
   }
   /** `HostBindingProvider.host`. A binding whose link is gone yields a Host that is never online. */
-  host(agentId: string, binding: string): HostPort {
-    const http = this.http(agentId, binding);
-    return new LinkedHost(http, () => { const link = this.linked(agentId, binding); return Boolean(link && this.live.has(link.id)); });
+  host(agentId: string, binding: string, guard?: OutboundGuard): HostPort {
+    const http = this.transport(agentId, binding);
+    guard ??= this.policy(agentId, binding);
+    const host = new LinkedHost(http, () => { const link = this.linked(agentId, binding); return Boolean(link && this.live.has(link.id)); }, guard);
+    if (guard && Object.entries(hostOperations).some(([name, action]) => action === "deny" && name in host))
+      throw new WorkError("guard_unsupported_host_capability", 409);
+    return host;
   }
   /** `HostBindingProvider.http`: the link as a transport for the Host's v1 paths. */
+  private policy(agentId: string, binding: string) {
+    const link = this.linked(agentId, binding);
+    return link && this.factory?.({ agentId, owner: link.owner, binding, external: true });
+  }
   http(agentId: string, binding: string): HostTransport {
+    const http = this.transport(agentId, binding);
+    if (!this.policy(agentId, binding)) return http;
+    return { baseUrl: binding, request: async (path, options) => {
+      if (options?.body !== undefined) throw new WorkError("guard_requires_host_port", 403);
+      return http.request(path);
+    } };
+  }
+  private transport(agentId: string, binding: string): HostTransport {
     return { baseUrl: binding, request: (path, options) => this.request(this.linked(agentId, binding)?.id, path, options?.body) };
   }
   private request(linkId: string | undefined, path: string, body?: unknown): Promise<any> {

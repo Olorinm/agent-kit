@@ -6,6 +6,7 @@ import { DurableStore } from "../communication/store.js";
 import { digest, key } from "./protocol.js";
 import { CliWork, WorkError } from "./work.js";
 import type { HostAdmission, HostCall, HostPort, HostStartInput } from "./host.js";
+import { guardedResolve, OutboundBlockedError } from "./outbound.js";
 import { HOST_OFFLINE, runtimeWorkingDirectory } from "./host.js";
 import type { HostTools, HostToolResult } from "./tools.js";
 import type { WorkDependencyWait } from "./sessions.js";
@@ -28,7 +29,7 @@ export interface ExecutionSession { sessionId: string; runtimeId: string; channe
 export interface RunBinding {
   claimId: string; taskId: string; contextId: string; sessionId: string; input: string;
   toolCount?: number;
-  phase: "submitting" | "running" | "finished" | "unknown"; runId?: string; error?: string; requestKey?: string;
+  phase: "checking" | "submitting" | "running" | "finished" | "unknown"; runId?: string; error?: string; requestKey?: string;
 }
 export class HostWorker {
   private busy = false;
@@ -60,6 +61,16 @@ export class HostWorker {
     if (prior && prior !== scope) throw new Error("host_binding_configuration_changed");
     store.set("communication_host", "scope", scope);
     for (const { id, value } of store.entries<RunBinding>("communication_runs")) {
+      // No transport call can occur before the synchronous dispatch marker.
+      if (value.phase === "checking") {
+        const claim = work.inspect(value.claimId);
+        if (claim.claimId === value.claimId) {
+          if (claim.cancelRequested) {
+            work.update(value.claimId, "cancelled", "已取消。", undefined, instanceId);
+            store.delete("communication_runs", id);
+          } else work.release(value.claimId, instanceId, () => store.delete("communication_runs", id));
+        } else store.delete("communication_runs", id);
+      }
       if (value.phase === "submitting") store.set("communication_runs", id, { ...value, phase: "unknown", error: "host_submission_interrupted" });
     }
   }
@@ -152,7 +163,7 @@ export class HostWorker {
     // A lost response may still have started native work. Keep its reservation until
     // a trusted reconciliation or explicit owner closure confirms the outcome.
     return new Set([...this.observing.keys()]
-      .concat(bindings.filter(value => value.phase === "running" || value.phase === "submitting" || value.phase === "unknown").map(value => value.claimId)));
+      .concat(bindings.filter(value => value.phase === "running" || value.phase === "checking" || value.phase === "submitting" || value.phase === "unknown").map(value => value.claimId)));
   }
   private dependencyParent(input: WorkDependencyWait) {
     const binding = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value)
@@ -235,7 +246,7 @@ export class HostWorker {
           return; // Never replace a failed native fork with an empty conversation.
         }
         const { sessionId, runtimeId } = this.session(claim.contextId);
-        binding = { claimId: claim.claimId, taskId: claim.id, contextId: claim.contextId, sessionId, input, phase: "submitting", requestKey: `router-${digest(key(this.agentId, claim.claimId))}` };
+        binding = { claimId: claim.claimId, taskId: claim.id, contextId: claim.contextId, sessionId, input, phase: this.host.guarded ? "checking" : "submitting", requestKey: `router-${digest(key(this.agentId, claim.claimId))}` };
         this.store.set("communication_runs", claim.claimId, binding);
         let submissionAttempted = false;
         try {
@@ -252,7 +263,7 @@ export class HostWorker {
           // The agent's default settings apply to every turn; a turn's own selection wins. Compaction takes none.
           const defaults = authored?.mode === "compact" ? undefined : this.store.get<Record<string, unknown>>(DEFAULT_SETTINGS, "default");
           const settings = defaults || authored?.settings ? { ...defaults, ...authored?.settings } : undefined;
-          submissionAttempted = true;
+          submissionAttempted = !this.host.guarded;
           const started = await this.host.start({ sessionId, runtimeId,
             instructions: restricted ? "" : this.instructions + (withTools ? this.tools!.instructions : ""), input: delivered ? delivered.input : input,
             requestKey: binding.requestKey!,
@@ -268,16 +279,44 @@ export class HostWorker {
               // The model sees the product's per-turn context only. Agent, conversation and source are routing facts,
               // recorded on the run and its ledger input; repeating them every turn is input the model cannot use.
               : authored?.context && typeof authored.context === "object" ? authored.context
-              : authored?.context !== undefined ? { data: authored.context } : undefined });
+              : authored?.context !== undefined ? { data: authored.context } : undefined }, this.host.guarded ? () => {
+            const current = this.work.inspect(claim.claimId!);
+            if (current.cancelRequested || current.newInput || current.claimId !== claim.claimId)
+              throw new WorkError("claim_no_longer_active");
+            binding = { ...binding!, phase: "submitting" };
+            this.store.set("communication_runs", claim.claimId!, binding);
+            submissionAttempted = true;
+          } : undefined);
           if (started.sessionId !== sessionId || started.runtimeId !== runtimeId) throw new Error("host_run_scope_mismatch");
           binding = { ...binding, phase: "running", runId: started.id };
           this.store.set("communication_runs", claim.claimId, binding);
           this.turn(claim.id, "running");
         } catch (error) {
+          if (binding.phase === "checking") {
+            const current = this.work.inspect(claim.claimId);
+            if (current.cancelRequested || current.newInput || current.claimId !== claim.claimId) {
+              if (current.claimId === claim.claimId && current.cancelRequested) {
+                this.work.update(claim.claimId, "cancelled", "已取消。", undefined, this.instanceId);
+                this.finishWork(claim.id, "canceled");
+              } else if (current.claimId === claim.claimId) {
+                this.work.release(claim.claimId, this.instanceId, () => this.store.delete("communication_runs", claim.claimId!));
+              }
+              this.store.delete("communication_runs", claim.claimId);
+              return;
+            }
+          }
           if (error instanceof ChannelHttpError && error.code === HOST_OFFLINE) {
             // Nothing reached the Host: the task returns to the queue and is claimed again once the Host is connected.
             this.work.release(claim.claimId, this.instanceId, () => this.store.delete("communication_runs", claim.claimId!));
             this.lastError = HOST_OFFLINE; return;
+          }
+          if (error instanceof OutboundBlockedError) {
+            const cancelled = this.work.inspect(claim.claimId).cancelRequested;
+            this.store.set("communication_runs", claim.claimId, { ...binding, phase: "finished", error: error.code });
+            this.work.update(claim.claimId, cancelled ? "cancelled" : "fail", error.code === "policy_block"
+              ? "出站策略已拦截，消息未发送。请修订正文。" : "出站检查不可用，消息未发送。请检查本机配置。", undefined, this.instanceId);
+            this.finishWork(claim.id, cancelled ? "canceled" : "failed");
+            return;
           }
           const rejected = !submissionAttempted || (error instanceof ChannelHttpError || error instanceof WorkError) && [400, 401, 403, 404, 409, 413, 422].includes(error.status);
           const preparationError = !submissionAttempted && error instanceof Error && /^[a-z0-9_]+$/.test(error.message) ? error.message : undefined;
@@ -346,7 +385,8 @@ export class HostWorker {
         if (Buffer.byteLength(result.answer) > 28_000 && !saved) this.work.update(claim.claimId, "fail", "回复超过 A2A 的消息长度限制；完整结果仍保存在执行服务。", undefined, this.instanceId);
         else this.work.update(claim.claimId, "reply", Buffer.byteLength(result.answer) > 28_000 ? "完整回复已保存。" : result.answer || "已完成。", undefined, this.instanceId);
       } else this.work.update(claim.claimId, "fail", result.outcome?.error === "model_refusal" ? "模型拒绝了这次请求。" : "本轮执行未完成，请查看运行状态。", undefined, this.instanceId);
-      this.store.set("communication_runs", claim.claimId, { ...binding, phase: result.outcome?.outcomeUnknown ? "unknown" : "finished" });
+      if (current.cancelRequested) binding = this.store.get<RunBinding>("communication_runs", claim.claimId) ?? binding;
+      this.store.set("communication_runs", claim.claimId, { ...binding, phase: "finished" });
       this.finishWork(claim.id, current.cancelRequested ? "canceled" : result.status === "completed" ? "completed" : "failed",
         !current.cancelRequested && result.status === "completed" ? result.answer || "已完成。" : undefined);
       this.lastError = "";
@@ -517,7 +557,12 @@ export class HostWorker {
   private async deliverChannelAnswer(input: ChannelInput, card: CardRecord) {
     const core = this.communication!;
     if (card.status === "pending") {
-      await this.host.resolve(card.runId, card.callId, card.result);
+      try { await guardedResolve(this.work, this.host, card.runId, card.callId, card.result); }
+      catch (error) {
+        if (!(error instanceof OutboundBlockedError)) throw error;
+        core.notice(input, "回答未发送，已请求取消本轮：" + error.code, "answer-blocked");
+        return true;
+      }
       core.ledger.atomic(() => {
         if (this.control) this.control.commit(card, card.result);
         else core.ledger.cardStatus(card.cardId, "answered", { summary: card.summary });
@@ -543,7 +588,7 @@ export class HostWorker {
       const original = active ? core.input(active.taskId) : undefined;
       if (original && original.source.sender !== input.source.sender && !(core.isOwnerInput(input) && core.isOwnerInput(original))) { core.notice(input, "这轮任务属于另一位发送者。", "control-scope"); return true; }
       if (!active?.runId || !this.host.steer) core.notice(input, "当前运行无法接收即时补充。", "steer-unavailable");
-      else { try { await this.host.steer(active.runId, text.replace(/^\/steer\s+/i, "")); core.notice(input, "补充内容已交给当前运行。", "steer"); } catch { core.notice(input, "所选执行内核不支持即时补充；请停止后继续对话。", "steer-unavailable"); } }
+      else { try { await this.host.steer(active.runId, text.replace(/^\/steer\s+/i, "")); core.notice(input, "补充内容已交给当前运行。", "steer"); } catch (error) { core.notice(input, error instanceof OutboundBlockedError ? "补充内容未发送：" + error.code : "所选执行内核不支持即时补充；请停止后继续对话。", "steer-unavailable"); } }
       return true;
     }
     if (!active?.runId) return false;
@@ -605,7 +650,7 @@ export class HostWorker {
       this.store.set("communication_tools", id, receipt);
     }
     this.validate();
-    if (receipt.result) await this.host.resolve(call.runId, call.id, receipt.result);
+    if (receipt.result) await guardedResolve(this.work, this.host, call.runId, call.id, receipt.result);
   }
   async resolve(callId: string, result: unknown): Promise<void> {
     this.validate();
@@ -613,7 +658,7 @@ export class HostWorker {
     if (!call) throw new WorkError("pending_call_not_found", 404);
     const binding = this.store.entries<RunBinding>("communication_runs").find(({ value }) => value.runId === call.runId && value.phase === "running")?.value;
     if (!binding) throw new WorkError("call_run_not_active");
-    await this.host.resolve(call.runId, call.id, result);
+    await guardedResolve(this.work, this.host, call.runId, call.id, result);
   }
   /** Owner explicitly associates a lost submission with an observed Host run; no model rerun. */
   async reconcile(claimId: string, runId: string): Promise<void> {

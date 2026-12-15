@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
-import { createRouter, HostLinks, HOST_LINK_SOCKET_PATH, HOST_OFFLINE, type HostLinkEvent } from "../src/server.js";
+import { OutboundBlockedError, type OutboundGuard, HostRuns, createRouter, HostLinks, HOST_LINK_SOCKET_PATH, HOST_OFFLINE, type HostLinkEvent } from "../src/server.js";
 import { DurableStore } from "../src/communication/store.js";
 import { PAIRING } from "../src/ledger/pairing-codes.js";
 import { ChannelHttpError } from "../src/http.js";
@@ -228,11 +228,11 @@ describe("host link connection", () => {
 });
 
 /** A Router with its HTTP app, one agent of alice's and a helper that speaks as either owner. */
-async function service() {
+async function service(guard?: OutboundGuard) {
   const stateDir = mkdtempSync(join(tmpdir(), "router-host-links-"));
   cleanup.push(() => rmSync(stateDir, { recursive: true, force: true }));
   const router = createRouter({ serverName: "example.test", publicUrl: "https://example.test/_agent-router/v1", stateDir },
-    { dependencies: { authenticate: async (token) => { if (token === "alice") return alice; if (token === "bob") return bob; throw new Error("bad_credentials"); } } });
+    { dependencies: { outboundGuard: t => t.external ? guard : undefined, authenticate: async (token) => { if (token === "alice") return alice; if (token === "bob") return bob; throw new Error("bad_credentials"); } } });
   const server = router.app.listen(0, "127.0.0.1");
   server.on("upgrade", (req, socket, head) => { if (!router.upgrade(req, socket, head)) socket.destroy(); });
   await new Promise<void>((r) => server.once("listening", r));
@@ -319,8 +319,8 @@ describe("a Host that is not connected", () => {
 
 describe("work for a linked Host", () => {
   /** An agent whose Host is a link, configured the way a product does it when the link enrolls. */
-  async function linked() {
-    const context = await service(), { router, agent } = context;
+  async function linked(guard?: OutboundGuard) {
+    const context = await service(guard), { router, agent } = context;
     router.hostLinks.subscribe((event) => event.type === "enrolled"
       ? router.connections.edit(event.owner, event.link.agentId, (config) => { config.host = { binding: event.binding, runtimeId: event.link.runtime.id, instanceName: "channel-host", instructions: "You are configured in the cloud." }; })
       : undefined);
@@ -331,6 +331,59 @@ describe("work for a linked Host", () => {
     const phases = () => (extension!.status() as { host: { error: string | null; runs: Array<{ phase: string }> } }).host;
     return { ...context, credential, extension: extension!, submit, phases, get: (eventId: string) => extension!.sessions!.get(eventId) };
   }
+  it("checks queued content at dispatch and cancels a blocked interaction without delivering its answer", async () => {
+    const { port, credential, submit, get, extension } = await linked(async check => {
+      if (check.phase === "preflight" || check.operation === "agent.message" && check.payload.input === "ok") return "allow";
+      throw new OutboundBlockedError("policy_block");
+    });
+    await submit("first", "blocked");
+    const machine = connect(port, credential); await machine.ready;
+    expect(await until(() => get("first"), v => v.status === "failed")).toMatchObject({ error: "policy_block", outcomeUnknown: false });
+    expect(machine.host.starts).toHaveLength(0);
+    await submit("second", "ok");
+    await until(() => machine.host.starts.length, n => n === 1);
+    await until(() => get("second").runId, id => id === "run-1");
+    await expect(extension.sessions!.steer(get("second").sessionId, "blocked")).rejects.toThrow("policy_block");
+    expect(machine.host.seen.some(path => path.endsWith("/steer"))).toBe(false);
+    machine.host.calls.set("run-1", [{ id: "ask", runId: "run-1", kind: "interaction", name: "item/commandExecution/requestApproval",
+      input: { command: "ls" }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() }]);
+    await until(() => (extension.status() as any).host.calls.length, n => n === 1);
+    await expect(extension.resolve("ask", { decision: "accept" })).rejects.toThrow("policy_block");
+    await until(() => get("second"), v => v.status === "cancelled");
+    expect(machine.host.resolved).toEqual([]);
+  }, 30000);
+
+  it("does not start a run when the owner cancels while a guard is checking", async () => {
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const { port, credential, submit, get, phases, extension } = await linked(async check => {
+      if (check.phase === "dispatch") await waiting;
+      return "allow";
+    });
+    const machine = connect(port, credential);
+    await machine.ready;
+    try {
+      const event = await submit("cancel", "cancel before dispatch");
+      await until(() => phases().runs[0]?.phase, phase => phase === "checking");
+      await extension.observation!.cancel(event.taskId);
+    } finally { release(); }
+    await until(() => get("cancel"), v => v.status === "cancelled");
+    expect(machine.host.starts).toEqual([]);
+  }, 30000);
+
+  it("checks the actual request, preserves admission locally and treats unknown decisions as unavailable", async () => {
+    const seen: any[] = [], sent: string[] = [];
+    const host = new HostRuns({ baseUrl: "mock", request: async path => { sent.push(path); } },
+      async check => { seen.push(check); return "pending" as never; });
+    const body = { input: "message", settings: { mode: "a" }, context: { from: "test" }, sessionId: "s",
+      instructions: "", runtimeId: "r", attachments: [{ name: "a", mediaType: "text/plain", data: "YQ==" }] };
+    await expect(host.start({ ...body, admission: admission("owner") })).rejects.toThrow("guard_unavailable");
+    await expect(host.steer("r", "x")).rejects.toThrow("guard_unavailable");
+    expect(seen[0].payload).toEqual(body);
+    expect(seen[1].operation).toBe("agent.steer");
+    expect(sent).toEqual([]);
+  });
+
   it("waits in the queue while the machine is offline and is delivered once it connects", async () => {
     const { port, credential, submit, get, phases } = await linked();
     await submit("first", "Hello from the cloud.");
@@ -373,7 +426,12 @@ describe("work for a linked Host", () => {
     expect(machine.host.starts).toHaveLength(1);
   }, 30_000);
   it("binds a submission whose answer was lost to the run it started, by its request key", async () => {
-    const { port, credential, submit, get, phases } = await linked();
+    let checks = 0;
+    const { port, credential, submit, get, phases } = await linked(async check => {
+      if (check.phase === "preflight") return "allow";
+      if (++checks > 1) throw new OutboundBlockedError("guard_unavailable");
+      return "allow";
+    });
     const machine = connect(port, credential); await machine.ready;
     machine.host.dropNextStart = true;
     await submit("lost", "Did this arrive?");
@@ -384,6 +442,7 @@ describe("work for a linked Host", () => {
     machine.host.finish(1, "It arrived once.");
     expect(await until(() => get("lost"), (value) => value.status === "completed")).toMatchObject({ answer: "It arrived once." });
     expect(machine.host.starts).toHaveLength(1);
+    expect(checks).toBe(1);
   }, 30_000);
   it("forwards an approval to the machine that asked", async () => {
     const { port, credential, submit, get, extension } = await linked();
@@ -398,4 +457,17 @@ describe("work for a linked Host", () => {
     machine.host.finish(1, "Command ran.");
     expect(await until(() => get("approve"), (value) => value.status === "completed")).toMatchObject({ answer: "Command ran." });
   }, 30_000);
+});
+
+it("requeues a checking claim on restart, while uncertain submissions stay unknown", async () => {
+  const h = await harness();
+  try {
+    await h.sessions.submit({ eventId: "interrupted", input: "hello", admission: admission("owner") });
+    const claim = h.work.claim("instance")!;
+    h.store.set("communication_runs", claim.claimId!, { claimId: claim.claimId, taskId: claim.id, phase: "checking" });
+    const { HostWorker } = await import("../src/execution/host-worker.js");
+    new HostWorker("agent-a", "instance", h.store, h.work, h.host, "runtime", "You are the fixture agent.", undefined, undefined, h.worker.tools);
+    expect(h.sessions.get("interrupted").status).toBe("submitted");
+    expect(h.host.starts).toEqual([]);
+  } finally { h.close(); }
 });

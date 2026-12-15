@@ -1,3 +1,4 @@
+import { preflightMessage, type OutboundGuard } from "./outbound.js";
 import { SendMessageRequest } from "@a2a-js/sdk";
 import { z } from "zod";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -125,7 +126,8 @@ export class WorkSessions {
     readonly instanceId: string, readonly store: DurableStore, readonly work: CliWork,
     readonly host: HostPort, readonly communication: CommunicationCore,
     private readonly validate: () => void = () => {},
-    private readonly dependencyWait?: (input: WorkDependencyWait) => () => void) {
+    private readonly dependencyWait?: (input: WorkDependencyWait) => () => void,
+    private readonly guard?: OutboundGuard) {
     // A work event's turn ended: recorded with the task's terminal state, in the same transaction (`settlements`).
     work.settled = (task) => {
       const ledger = AgentLedger.open(this.store), inputId = ledger.inputForTurn(task.id);
@@ -273,6 +275,25 @@ export class WorkSessions {
       if (input.mode === "compact") throw new WorkError("compaction_reply_unsupported", 400);
       if (reply.connectionId !== undefined && reply.connectionId !== WEB_CONNECTION && !this.communication.connected(reply.connectionId))
         throw new WorkError("delivery_connection_not_found", 404);
+    }
+    if (this.guard && input.admission.kind === "owner") {
+      const uploads = this.communication.ownerUploads, ids = input.attachments ?? [];
+      const files = input.attachmentSource ? quotedUploads(this.communication.ledger, input.attachmentSource) : [];
+      if (input.attachmentSource && !files.length) throw new WorkError("attachment_not_found", 422);
+      if (ids.length + files.length > ATTACHMENT_LIMITS.perMessage) throw new WorkError("too_many_attachments", 422);
+      if (ids.length || files.length) {
+        if (!uploads || uploads.ownerId !== this.owner) throw new WorkError("attachments_unsupported", 422);
+        files.push(...uploads.service.preview({ ownerId: this.owner, personId: personId(this.owner) }, ids));
+        if (files.reduce((n, file) => n + file.size, 0) > ATTACHMENT_LIMITS.messageBytes) throw new WorkError("attachments_too_large", 413);
+      }
+      const attachments = await Promise.all(files.map(file => uploads!.service.readMedia(this.owner, file)));
+      await preflightMessage(this.guard, { admission: input.admission, input: input.input, ...(attachments.length ? { attachments } : {}) });
+      this.validate();
+      const prior = this.store.get<WorkEvent>("work_session_events", input.eventId);
+      if (prior) {
+        if (prior.hash !== hash) throw new WorkError("work_event_id_reused", 409);
+        return this.get(input.eventId);
+      }
     }
     // Work in the owner conversation never opens it as anything else, whether or not the owner has written yet.
     if (sessionId === this.ownerSession) this.openOwnerConversation();

@@ -154,9 +154,10 @@ export class CliWork implements ExecutionBackend {
       released?.();
     });
   }
-  async cancel(id: string): Promise<Task> {
+  async cancel(id: string, onCancel?: () => void): Promise<Task> {
     return this.store.transaction(() => {
       const work = this.load(id);
+      onCancel?.();
       if (terminal(work.task) || work.cancelRequested) return work.task;
       work.cancelRequested = true;
       this.change(work, work.claim ? TaskState.TASK_STATE_WORKING : TaskState.TASK_STATE_CANCELED,

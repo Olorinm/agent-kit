@@ -1,3 +1,4 @@
+import { checkOutbound, type OutboundGuard } from "./outbound.js";
 import { z } from "zod";
 import { ChannelHttpError } from "../http.js";
 import type { HostTool } from "./tools.js";
@@ -44,7 +45,8 @@ export interface HostPort {
   /** Set on a Host that connects to Router by itself; false while it is not connected. Work waits in the queue meanwhile. */
   online?(): boolean;
   connect(): Promise<void>;
-  start(input: HostStartInput): Promise<HostRun>;
+  readonly guarded?: boolean;
+  start(input: HostStartInput, beforeDispatch?: () => void): Promise<HostRun>;
   findRun?(runtimeId: string, requestKey: string): Promise<HostRun | null>;
   inspectRuntime?(runtimeId: string): Promise<unknown>;
   discoverRuntime?(runtimeId: string): Promise<unknown>;
@@ -71,17 +73,24 @@ export interface HostPort {
 export class HostRuns implements HostPort {
   readonly identity: string;
   supportsRunLookup = false;
-  constructor(readonly http: HostTransport) { this.identity = http.baseUrl.replace(/\/$/, ""); }
+  get guarded() { return !!this.guard; }
+  constructor(readonly http: HostTransport, private readonly guard?: OutboundGuard) { this.identity = http.baseUrl.replace(/\/$/, ""); }
   async connect(): Promise<void> {
     const health = await this.http.request("/v1/health");
     if (health.protocolVersion !== 1) throw new Error("unsupported_host_protocol");
     this.supportsRunLookup = health.capabilities?.runIdempotency === true;
   }
-  async start(input: HostStartInput): Promise<HostRun> {
+  async start(input: HostStartInput, beforeDispatch?: () => void): Promise<HostRun> {
     const { admission: _admission, ...request } = input;
     if (request.requestKey !== undefined && !this.supportsRunLookup)
       throw new ChannelHttpError(409, "host_run_idempotency_unsupported");
-    return run.parse(await this.http.request("/v1/runs", { body: request }));
+    const body = this.guard ? structuredClone(request) : request;
+    if (this.guard) {
+      await checkOutbound(this.guard, { phase: "dispatch", operation: "agent.message",
+        source: _admission?.kind ?? "channel", payload: body });
+      beforeDispatch?.();
+    }
+    return run.parse(await this.http.request("/v1/runs", { body }));
   }
   async findRun(runtimeId: string, requestKey: string): Promise<HostRun | null> {
     if (!this.supportsRunLookup) throw new ChannelHttpError(409, "host_run_lookup_unsupported");
@@ -97,6 +106,11 @@ export class HostRuns implements HostPort {
       status: z.string(), deadlineAt: z.string(), result: z.unknown().optional(), createdAt: z.string().optional(), nativeCallId: z.string().optional() }).passthrough()).parse(value.calls) as HostCall[];
   }
   async resolve(id: string, callId: string, result: unknown): Promise<void> {
+    if (this.guard) {
+      result = structuredClone(result);
+      await checkOutbound(this.guard, { phase: "dispatch", operation: "agent.resolve", source: "unknown",
+        payload: { runId: id, callId, result } });
+    }
     await this.http.request(`/v1/runs/${encodeURIComponent(id)}/calls/${encodeURIComponent(callId)}/result`, { body: { result } });
   }
   async events(id: string, after: number, limit = 200) {
@@ -112,11 +126,18 @@ export class HostRuns implements HostPort {
     if (page.cursor < after) throw new Error("invalid_host_event_cursor");
     return page;
   }
-  async steer(id: string, input: string) { await this.http.request(`/v1/runs/${encodeURIComponent(id)}/steer`, { body: { input } }); }
+  async steer(id: string, input: string) {
+    if (this.guard) await checkOutbound(this.guard, { phase: "dispatch", operation: "agent.steer", source: "unknown", payload: { runId: id, input } });
+    await this.http.request(`/v1/runs/${encodeURIComponent(id)}/steer`, { body: { input } });
+  }
 }
 
 /** Uses Agent Host's public HTTP v1 contract; no native runtime packages in the Router process. */
 export class HttpAgentHost extends HostRuns {
+  constructor(http: HostTransport, guard?: OutboundGuard) {
+    if (guard) throw new Error("guard_requires_linked_host");
+    super(http);
+  }
   async discoverRuntime(runtimeId: string) { return this.http.request("/v1/runtimes/discover", { body: { runtimeId } }); }
   async nativeSessions(input: NativeSessionInput) { return this.http.request("/v1/native-sessions", { body: input }); }
   async nativeRequest(runtimeId: string, method: string, params?: Record<string, unknown>) {

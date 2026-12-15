@@ -1,3 +1,4 @@
+import { guardedResolve } from "./outbound.js";
 import { ChannelHttpError } from "../http.js";
 import type { ChannelMessage } from "../communication/types.js";
 import type { DurableStore } from "../communication/store.js";
@@ -150,7 +151,7 @@ export class RunObservation {
     const call = calls.find((item) => item.id === callId && item.kind === "interaction");
     if (!call) throw new WorkError("interaction_not_found", 404);
     // The Host arbitrates expiry, repeated identical answers and conflicting answers.
-    await this.request(() => this.host.resolve(run.id, callId, result));
+    await this.request(() => guardedResolve(this.work, this.host, run.id, callId, result));
   }
   async cancel(taskId: string) {
     // Turns of every admission (channel, work, schedule) are in the ledger (ADR 16.2).
