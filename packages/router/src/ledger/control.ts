@@ -1,3 +1,4 @@
+import { steerRun } from "../execution/steer.js";
 import { OutboundBlockedError } from "../execution/outbound.js";
 import { randomUUID } from "node:crypto";
 import { ChannelHttpError } from "../http.js";
@@ -81,7 +82,7 @@ export interface ControlDependencies {
  * Phase 4 owner control over the ledger (ADR 0005 section 16): card answers from every surface into one card record,
  * the unknown-turn retry card, cancel, steer, reset and purge. Network calls never run inside a ledger transaction.
  */
-type SteeringResult = { status: "accepted"; event: LedgerEvent } | { status: "unsupported" };
+type SteeringResult = { status: "accepted"; event: LedgerEvent } | { status: "unsupported" | "busy" | "not-applied" };
 
 export class LedgerControl {
   private readonly steering = new Map<string, { hash: string; promise: Promise<SteeringResult> }>();
@@ -421,40 +422,23 @@ export class LedgerControl {
     if (prior && (prior.turnId !== turnId || !prior.body.steer || !prior.body.redacted && prior.body.text !== input.text))
       throw new WorkError("idempotency_conflict", 409);
     if (prior) return { status: "accepted", event: prior };
-    const unresolved = this.deps.store.get<string>("steer_pending", id);
-    if (unresolved) {
-      if (unresolved !== hash) throw new WorkError("idempotency_conflict", 409);
-      throw new WorkError("steer_outcome_unknown", 503);
-    }
     const binding = this.deps.store.entries<RunBinding>("communication_runs").map(({ value }) => value)
       .find((item) => item.taskId === turnId && item.phase === "running" && item.runId);
-    if (!binding?.runId || ["completed", "failed", "canceled"].includes(turn.state)) throw new WorkError("turn_not_running", 409);
+    const runId = ["completed", "failed", "canceled"].includes(turn.state) ? undefined : binding?.runId;
     const busy = this.ledger.busy(sessionKey);
-    if (busy.activeTurns.some(id => id !== turnId) || busy.queuedInputs.length ||
-        this.deps.work.has(turnId) && this.deps.work.inspect(turnId).cancelRequested)
-      return { status: "unsupported" };
-    const host = this.deps.host;
-    if (!host?.steer) return { status: "unsupported" };
-    // Write before the RPC. A crash or lost acknowledgement must never inject again.
-    this.deps.store.set("steer_pending", id, hash);
-    try { await host.steer(binding.runId, input.text); }
-    catch (error) {
-      const status = error instanceof WorkError || error instanceof ChannelHttpError ? error.status : 0;
-      const code = error instanceof Error ? error.message : "";
-      if (error instanceof OutboundBlockedError) throw error;
-      if ((!status || status === 409 || status === 400) && ["host_steer_unsupported", "native_steering_unsupported", "steering_unsupported", "turn_not_running"].includes(code)) {
-        this.deps.store.delete("steer_pending", id);
-        if (code === "turn_not_running") throw new WorkError(code, 409);
-        return { status: "unsupported" };
-      }
-      throw new WorkError("steer_failed", status >= 400 && status < 500 ? status : 503);
-    }
-    const event = this.tx(() => {
-      const result = this.ledger.append(sessionKey, { kind: "message", role: "user", senderType: "person", senderId: input.personId, turnId,
-        idempotencyKey, body: { text: input.text, steer: true, channel: "web" } }).event;
-      this.deps.store.delete("steer_pending", id);
-      return result;
+    let written: LedgerEvent | undefined;
+    const outcome = await steerRun(this.deps.store, this.deps.host, runId, input.text, {
+      busy: busy.activeTurns.some(id => id !== turnId) || busy.queuedInputs.length > 0 ||
+        this.deps.work.has(turnId) && !!this.deps.work.inspect(turnId).cancelRequested,
+      id, hash, record: () => {
+        written = this.ledger.append(sessionKey, { kind: "message", role: "user", senderType: "person", senderId: input.personId, turnId,
+          idempotencyKey, body: { text: input.text, steer: true, channel: "web" } }).event;
+      },
     });
+    if ("error" in outcome) throw outcome.error;
+    if (outcome.status === "not-running") throw new WorkError("turn_not_running", 409);
+    if (outcome.status !== "accepted") return { status: outcome.status };
+    const event = written!;
     return { status: "accepted", event };
   }
   /**

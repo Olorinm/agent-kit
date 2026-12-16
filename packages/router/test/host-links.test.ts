@@ -349,7 +349,7 @@ describe("work for a linked Host", () => {
       input: { command: "ls" }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() }]);
     await until(() => (extension.status() as any).host.calls.length, n => n === 1);
     await expect(extension.resolve("ask", { decision: "accept" })).rejects.toThrow("policy_block");
-    await until(() => get("second"), v => v.status === "cancelled");
+    await until(() => get("second"), v => v.status === "canceled");
     expect(machine.host.resolved).toEqual([]);
   }, 30000);
 
@@ -367,7 +367,7 @@ describe("work for a linked Host", () => {
       await until(() => phases().runs[0]?.phase, phase => phase === "checking");
       await extension.observation!.cancel(event.taskId);
     } finally { release(); }
-    await until(() => get("cancel"), v => v.status === "cancelled");
+    await until(() => get("cancel"), v => v.status === "canceled");
     expect(machine.host.starts).toEqual([]);
   }, 30000);
 

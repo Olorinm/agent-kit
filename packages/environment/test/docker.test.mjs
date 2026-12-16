@@ -227,3 +227,13 @@ test("a docker entry needs no key file and works through the CLI; a missing dock
   const absent = createDockerProvider({ id: "local", dockerPath: join(f.dir, "absent") });
   await assert.rejects(absent.list(), { code: "docker_unavailable" });
 });
+
+test("abort during inspection never starts exec and releases its claim", { skip }, async t => {
+  const f = await fixture(t), { id } = await f.provider.create({ template: "node24" });
+  const controller = new AbortController();
+  const running = collect(f.provider.exec(id, ["node", "-e", "process.exit(0)"], { signal: controller.signal }));
+  controller.abort();
+  await assert.rejects(running, { code: "execution_aborted" });
+  assert.deepEqual(await f.calls("exec"), []);
+  await f.provider.pause(id);
+});

@@ -1,3 +1,4 @@
+import { steerRun } from "./steer.js";
 import { preflightMessage, type OutboundGuard } from "./outbound.js";
 import { SendMessageRequest, TaskState } from "@a2a-js/sdk";
 import { z } from "zod";
@@ -123,6 +124,13 @@ export interface WorkDependencyWait {
 
 /** One agent's authenticated embedding boundary. Callers must authenticate the owner before
  * obtaining this object. Model text and channel ingress never have access to this port. */
+export function turnStatus(status: string) {
+  return status === "cancelled" ? "canceled" : status;
+}
+export function turnEnded(status: string) {
+  return ["completed", "failed", "canceled", "rejected", "unknown"].includes(turnStatus(status));
+}
+
 export class WorkSessions {
   private channelForks: Promise<void> = Promise.resolve();
   constructor(readonly agentId: string, readonly owner: string, readonly runtimeId: string,
@@ -214,6 +222,37 @@ export class WorkSessions {
       if (busy.activeTurns.length || busy.queuedInputs.length) throw new WorkError("session_busy", 409);
       return { window: ledger.reset(sessionId).window };
     });
+  }
+  /** Record a work opening without enqueueing a turn. A previously forked
+   * binding survives this operation. A replay must name the same opening. */
+  openTranscript(input: { sessionId: string; eventId: string; text: string; display: Record<string, unknown> }) {
+    this.validate();
+    const { sessionId, eventId, text } = input;
+    identifier.parse(sessionId); identifier.parse(eventId);
+    const display = displaySchema.parse(input.display);
+    if (Buffer.byteLength(text) > 24_000 || displayTooLarge(display)) throw new WorkError("work_display_too_large", 413);
+    const ledger = this.communication.ledger, idempotencyKey = "opening:" + eventId;
+    return ledger.atomic(() => {
+      const previous = ledger.eventByKey(sessionId, idempotencyKey);
+      if (previous) {
+        if (previous.body.text !== text || digest(previous.body.display) !== digest(display)) throw new WorkError("work_event_id_reused", 409);
+        return previous;
+      }
+      if (sessionId === this.ownerSession || ledger.session(sessionId)) throw new WorkError("target_session_exists", 409);
+      ledger.ensureSession(sessionId, "work", "work:" + sessionId);
+      if (!this.store.get("execution_sessions", sessionId)) {
+        this.store.set("execution_sessions", sessionId, { sessionId: this.hostSession(sessionId), runtimeId: this.runtimeId } satisfies ExecutionSession);
+        this.store.set("work_sessions", sessionId, { createdAt: new Date().toISOString() } satisfies SessionMetadata);
+      }
+      return ledger.append(sessionId, { kind: "message", role: "user", senderType: "agent", senderId: this.agentId,
+        idempotencyKey, body: { text, origin: "work", display } }).event;
+    });
+  }
+  /** A channel turn finishes when its result has been published. */
+  turnEnded(taskId: string) {
+    this.validate();
+    const input = this.communication.input(taskId);
+    return input ? input.state === "done" : turnEnded(this.work.inspect(taskId).status);
   }
   validateTarget(sessionId: string) {
     this.getSession(sessionId);
@@ -416,7 +455,7 @@ export class WorkSessions {
         deadlineAt: card.deadlineAt === null ? null : new Date(card.deadlineAt).toISOString(), ...(body.origin ? { origin: body.origin } : {}) };
     });
     return { eventId, taskId: event.taskId, sessionId: event.sessionId,
-      status: run?.phase === "unknown" ? "unknown" : task.status === "canceled" ? "cancelled" : task.status,
+      status: run?.phase === "unknown" ? "unknown" : turnStatus(task.status),
       answer: native?.answer ?? "", ...(run?.runId ? { runId: run.runId } : {}),
       ...(run?.error ? { error: run.error } : native?.outcome?.error ? { error: native.outcome.error } : {}),
       outcomeUnknown: run?.phase === "unknown" || native?.outcome?.outcomeUnknown === true,
@@ -436,7 +475,9 @@ export class WorkSessions {
     const run = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value)
       .find(run => run.sessionId === binding.sessionId && run.phase === "running" && run.runId);
     if (!run?.runId) throw new WorkError("active_run_not_found", 404);
-    await this.forward(() => this.host.steer!(run.runId!, input));
+    const result = await steerRun(this.store, this.host, run.runId, input);
+    if ("error" in result) throw result.error;
+    if (result.status !== "accepted") throw new WorkError("steer_" + result.status.replace("-", "_"), 409);
   }
   /** Wait on durable Router observations; it does not wake a Host or hold the worker's dispatch loop. */
   async wait(eventIds: string[], options: WorkSessionWaitOptions = {}) {
@@ -445,7 +486,7 @@ export class WorkSessions {
     const first = eventIds.map(id => this.get(id));
     const contextual = options.waitingRunId !== undefined || options.waitingReference !== undefined || options.waitingCallId !== undefined;
     const after = options.after ?? (contextual ? digest(first) : undefined);
-    const finished = (data: WorkEventResult[]) => contextual && data.every(value => value.outcomeUnknown || ["completed", "failed", "cancelled", "rejected", "unknown"].includes(value.status));
+    const finished = (data: WorkEventResult[]) => contextual && data.every(value => value.outcomeUnknown || turnEnded(value.status));
     let release: (() => void) | undefined;
     if (contextual) {
       if (!options.waitingRunId || !options.waitingReference || !options.waitingCallId) throw new WorkError("invalid_dependency_wait_context", 400);

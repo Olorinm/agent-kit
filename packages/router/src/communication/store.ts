@@ -11,7 +11,7 @@ import { StoreLease } from "./store-lease.js";
 export class DurableStore {
   readonly db: DatabaseSync;
   readonly lease: StoreLease;
-  constructor(path: string, identity: string) {
+  constructor(path: string, identity: string, leaseError = "connector_store_already_in_use") {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY;
@@ -22,7 +22,7 @@ export class DurableStore {
     const previous = this.get<string>("meta", "identity");
     if (previous && previous !== identity) { this.db.close(); throw new Error("store_identity_mismatch"); }
     if (!previous) this.set("meta", "identity", identity);
-    this.lease = new StoreLease(this.db, path, "connector_store_already_in_use");
+    this.lease = new StoreLease(this.db, path, leaseError);
   }
   get<T>(collection: string, id: string): T | undefined {
     const row = this.db.prepare("SELECT value FROM documents WHERE collection=? AND id=?").get(collection, id);
@@ -43,6 +43,7 @@ export class DurableStore {
       .map((row) => ({ id: row.id as string, value: JSON.parse(row.value as string) as T }));
   }
   transaction<T>(work: () => T): T {
+    if (this.db.isTransaction) return work();
     this.db.exec("BEGIN IMMEDIATE");
     try { const result = work(); this.db.exec("COMMIT"); return result; }
     // Some errors (SQLITE_IOERR, SQLITE_FULL, ...) already rolled the transaction back; rethrow the cause, not the ROLLBACK error.

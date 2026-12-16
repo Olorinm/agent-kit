@@ -20,7 +20,14 @@ import type { Identities } from "./identity.js";
 import { identityRoutes } from "./identity-web.js";
 
 export type { OwnerPrincipal, OwnerAuthenticator, OwnerRequest } from "../auth/edge-identity.js";
+export interface OwnerWork {
+  allows(owner: string, agent: string, session: string): boolean;
+  validate(text: string): void;
+  record(session: string, event: import("./ledger.js").LedgerEvent, withdrawn: boolean): void;
+}
 export interface WebLedgerDependencies {
+  ownerWork?(): OwnerWork | undefined;
+  sessions?(agent: string): Promise<import("../execution/sessions.js").WorkSessions | undefined>;
   hubs: OwnerHubs; persons: PersonRegistry; authenticator: OwnerAuthenticator;
   /** Opens the agent runtime (and so its ledger) when a chat names an agent that is not running yet. */
   open(agentId: string): Promise<void>;
@@ -157,13 +164,17 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
       const reset = (req as express.Request & { rateLimit?: { resetTime?: Date } }).rateLimit?.resetTime;
       res.status(429).json({ error: "rate_limit_exceeded", retryAfterMs: Math.max(0, (reset?.getTime() ?? Date.now() + 60_000) - Date.now()) });
     } });
-  /** The writable chat behind a chat id, and the agent's web channel. Observed chats are read-only. */
   const writable = async (res: express.Response, chatId: string) => {
     const target = await chat(res, chatId), resolved = target.resolve(chatId);
-    if (resolved.kind !== "dm") throw new WorkError("chat_read_only", 403);
-    const channel = await dependencies.channel(resolved.agentId);
+    const work = resolved.kind === "observed" ? dependencies.ownerWork?.() : undefined;
+    if (resolved.kind === "observed" && !work?.allows(principal(res).ownerId, resolved.agentId, resolved.sessionKey))
+      throw new WorkError("chat_read_only", 403);
+    return { target, resolved, work };
+  };
+  const ingress = async (agent: string) => {
+    const channel = await dependencies.channel(agent);
     if (!channel) throw new WorkError("agent_channels_not_configured", 409);
-    return { target, resolved, channel };
+    return channel;
   };
   const rendered = (target: ReturnType<typeof hubs.hub>, chatId: string, resolved: ReturnType<ReturnType<typeof hubs.hub>["resolve"]>, event: import("./ledger.js").LedgerEvent) =>
     target.render(chatId, resolved.agentId, resolved.ledger, resolved.ledger.session(resolved.sessionKey)?.generation ?? 1, event, true);
@@ -181,13 +192,31 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
       res.json({ status: result.duplicate ? "duplicate" : "accepted", event: result.event, addressed: result.addressed });
       return;
     }
-    const { target, resolved, channel } = await writable(res, chatId);
+    const { target, resolved, work } = await writable(res, chatId);
     if (Buffer.byteLength(body.text) > baseLimits.textBytes) throw new WorkError("message_too_large", 413);
     // The channel binds attachments to the message (ADR 16.5).
     const attachmentIds = body.attachments ?? [];
     if (body.mentions && body.mentions.agentIds.some((id) => id !== resolved.agentId)) throw new WorkError("mention_not_member", 422);
     if (!body.text.trim() && !attachmentIds.length) throw new WorkError("message_empty", 422);
     if (body.replyTo && resolved.ledger.event(body.replyTo)?.sessionKey !== resolved.sessionKey) throw new WorkError("reply_target_not_found", 422);
+    if (work) {
+      work.validate(body.text);
+      if (body.replyTo || body.mentions) throw new WorkError("work_reply_unsupported", 422);
+      const agentId = resolved.agentId, sessionId = resolved.sessionKey, owner = principal(res).ownerId;
+      const sessions = await dependencies.sessions?.(agentId);
+      if (!sessions) throw new WorkError("host_sessions_unavailable", 409);
+      const eventId = "po-" + digest([owner, agentId, sessionId, body.idempotencyKey]).slice(0, 32);
+      const prior = sessions.lookup(eventId);
+      const result = await sessions.submit({ eventId, sessionId, input: body.text, clientKey: body.idempotencyKey,
+        ...(attachmentIds.length ? { attachments: attachmentIds } : {}), admission: { kind: "owner", owner, agentId, reference: eventId } });
+      const event = resolved.ledger.eventByKey(sessionId, "work:" + eventId);
+      if (!event) throw new WorkError("work_event_unavailable", 503);
+      if (!prior && !event.body.redacted) work.record(sessionId, event, false);
+      res.json({ status: prior ? "duplicate" : "accepted", event: rendered(target, chatId, resolved, event),
+        eventId, turnId: result.taskId, addressed: [{ agentId, state: "queued" }] });
+      return;
+    }
+    const channel = await ingress(resolved.agentId);
     const result = channel.submit({ personId: principal(res).personId, idempotencyKey: body.idempotencyKey, text: body.text, replyTo: body.replyTo,
       ...(attachmentIds.length ? { attachments: attachmentIds } : {}) });
     res.json({ status: result.duplicate ? "duplicate" : "accepted", event: rendered(target, chatId, resolved, result.event),
@@ -195,7 +224,17 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
   });
   router.post("/chats/:chatId/events/:eventId/redact", sends, async (req, res) => {
     const body = redactRequest.parse(req.body ?? {});
-    const chatId = req.params.chatId as string, { target, resolved, channel } = await writable(res, chatId);
+    const chatId = req.params.chatId as string, { target, resolved, work } = await writable(res, chatId);
+    if (work) {
+      const control = await dependencies.control(resolved.agentId);
+      if (!control) throw new WorkError("host_sessions_unavailable", 409);
+      const eventId = req.params.eventId as string, original = resolved.ledger.event(eventId);
+      const result = await control.redactWork(resolved.sessionKey, eventId, principal(res).personId, body.idempotencyKey);
+      if (original && !result.duplicate) work.record(resolved.sessionKey, original, true);
+      res.json({ status: result.duplicate ? "duplicate" : "accepted", event: rendered(target, chatId, resolved, result.event), dropped: result.dropped });
+      return;
+    }
+    const channel = await ingress(resolved.agentId);
     const result = channel.redact(principal(res).personId, resolved.sessionKey, req.params.eventId as string, body.idempotencyKey);
     const redactedTarget = resolved.ledger.event(req.params.eventId as string);
     if (redactedTarget?.turnId && resolved.ledger.turn(redactedTarget.turnId)?.state === "queued" && resolved.ledger.allInputsRedacted(redactedTarget.turnId)) {
@@ -213,15 +252,14 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
       const reset = (req as express.Request & { rateLimit?: { resetTime?: Date } }).rateLimit?.resetTime;
       res.status(429).json({ error: "rate_limit_exceeded", retryAfterMs: Math.max(0, (reset?.getTime() ?? Date.now() + 60_000) - Date.now()) });
     } });
-  /** The chat, its agent's control ledger and whether it may be written (observed chats are read-only). */
-  const controlled = async (res: express.Response, chatId: string, write: boolean) => {
-    const target = await chat(res, chatId), resolved = target.resolve(chatId);
-    if (write && resolved.kind !== "dm") throw new WorkError("chat_read_only", 403);
+  const controlled = async (res: express.Response, chatId: string, write: boolean, allowWork = false) => {
+    const { target, resolved, work } = write ? await writable(res, chatId) : await chat(res, chatId).then(target => ({ target, resolved: target.resolve(chatId), work: undefined }));
+    if (work && !allowWork) throw new WorkError("chat_read_only", 403);
     const control = await dependencies.control(resolved.agentId);
     if (!control) throw new WorkError("agent_channels_not_configured", 409);
     const render = (event: import("./ledger.js").LedgerEvent) =>
       target.render(chatId, resolved.agentId, resolved.ledger, resolved.ledger.session(resolved.sessionKey)?.generation ?? 1, event, true);
-    return { target, resolved, control, render };
+    return { target, resolved, control, render, work };
   };
   /**
    * `hub_commands` idempotency: the same key and request return the stored response; another request is 409. The row
@@ -249,8 +287,10 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
   });
   router.post("/chats/:chatId/cards/:cardId/answer", commands, async (req, res) => {
     const body = answerRequest.parse(req.body ?? {}), chatId = req.params.chatId as string, cardId = req.params.cardId as string;
-    const { target, resolved, control } = await controlled(res, chatId, true);
-    scoped(control, cardId, resolved.sessionKey);
+    const { target, resolved, control } = await controlled(res, chatId, true, true);
+    const card = scoped(control, cardId, resolved.sessionKey);
+    if (resolved.kind === "observed" && card.source === "router" && body.choiceId !== "1" &&
+        (body.choiceId !== "0" || !(await control.view(cardId)).canRetry)) throw new WorkError("invalid_answer", 422);
     const { idempotencyKey, ...answer } = body, person = principal(res).personId;
     res.json(await once(res, target, idempotencyKey, ["card.answer", chatId, cardId, answer], async () => control.answer(cardId, {
       key: `web:${person}:${idempotencyKey}`, by: person, surface: "web", choiceId: answer.choiceId, text: answer.text,
@@ -260,16 +300,19 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
   });
   router.post("/chats/:chatId/turns/:turnId/cancel", commands, async (req, res) => {
     emptyRequest.parse(req.body ?? {});
-    const { resolved, control } = await controlled(res, req.params.chatId as string, true);
+    const { resolved, control } = await controlled(res, req.params.chatId as string, true, true);
     res.json(await control.cancel(resolved.sessionKey, req.params.turnId as string));
   });
   router.post("/chats/:chatId/turns/:turnId/steer", commands, async (req, res) => {
     const body = steerRequest.parse(req.body ?? {});
     if (Buffer.byteLength(body.text) > baseLimits.textBytes) throw new WorkError("message_too_large", 413);
     if (!body.text.trim()) throw new WorkError("message_empty", 422);
-    const chatId = req.params.chatId as string, turnId = req.params.turnId as string, { target, resolved, control, render } = await controlled(res, chatId, true);
+    const chatId = req.params.chatId as string, turnId = req.params.turnId as string, { target, resolved, control, render, work } = await controlled(res, chatId, true, true);
+    work?.validate(body.text);
     res.json(await once(res, target, body.idempotencyKey, ["turn.steer", chatId, turnId, body.text], async () => {
       const result = await control.steer(resolved.sessionKey, turnId, { personId: principal(res).personId, idempotencyKey: body.idempotencyKey, text: body.text });
+      if (work && result.status === "accepted" && !resolved.ledger.event(result.event.eventId)?.body.redacted)
+        work.record(resolved.sessionKey, result.event, false);
       return result.status === "accepted" ? { status: "accepted", event: render(result.event) } : result;
     }, { keep: (response) => response.status === "accepted" }));
   });

@@ -1,3 +1,4 @@
+import { steerChannel } from "./steer.js";
 import { RunSummaryBuilder, type RunSummary } from "./run-summary.js";
 import { APPROVAL_BY_BUTTON, APPROVAL_ELSEWHERE, interaction } from "../communication/interaction.js";
 import type { ChannelInput, CommunicationCore } from "../communication/core.js";
@@ -633,8 +634,11 @@ export class HostWorker {
     if (STEER_COMMAND.test(text)) {
       const original = active ? core.input(active.taskId) : undefined;
       if (original && original.source.sender !== input.source.sender && !(core.isOwnerInput(input) && core.isOwnerInput(original))) { core.notice(input, "这轮任务属于另一位发送者。", "control-scope"); return true; }
-      if (!active?.runId || !this.host.steer) core.notice(input, "当前运行无法接收即时补充。", "steer-unavailable");
-      else { try { await this.host.steer(active.runId, text.replace(/^\/steer\s+/i, "")); core.notice(input, "补充内容已交给当前运行。", "steer"); } catch (error) { core.notice(input, error instanceof OutboundBlockedError ? "补充内容未发送：" + error.code : "所选执行内核不支持即时补充；请停止后继续对话。", "steer-unavailable"); } }
+      const result = await steerChannel(this.store, this.host, active?.runId, input.id, text.replace(STEER_COMMAND, ""));
+      if (result.status === "accepted") core.notice(input, "补充内容已交给当前运行。", "steer");
+      else core.notice(input, result.status === "blocked" ? "补充内容未发送：" + result.error.code
+        : result.status === "unknown" ? "补充结果未确认，请核对当前任务，勿重复发送。"
+        : "当前运行无法接收即时补充。", "steer-unavailable");
       return true;
     }
     if (!active?.runId) return false;

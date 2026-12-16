@@ -88,6 +88,14 @@ it("coalesces injection and never retries a lost acknowledgement", async () => {
   }
   inject.mockRejectedValueOnce(new ChannelHttpError(409, "native_steering_unsupported"));
   expect(await send("unsupported")).toEqual({ status: "unsupported" });
+  for (const [code, status] of [["steer_busy", "busy"], ["steer_not_applied", "not-applied"]] as const) {
+    inject.mockRejectedValueOnce(new ChannelHttpError(409, code));
+    expect(await send(code)).toEqual({ status });
+    expect((await send(code)).status).toBe("accepted");
+  }
+  inject.mockRejectedValueOnce(new ChannelHttpError(503, "steer_not_applied"));
+  await expect(send("ambiguous")).rejects.toMatchObject({ status: 503 });
+  await expect(send("ambiguous")).rejects.toThrow("steer_outcome_unknown");
 });
 it("allows a confirmed plain-text retry after an interrupted owner turn", async () => {
   const { sessionId } = await setup();

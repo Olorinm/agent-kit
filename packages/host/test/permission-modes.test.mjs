@@ -90,3 +90,11 @@ test("selects each explicit native approval mode and keeps the base profile inta
   assert.deepEqual(options("pi").map(p => p.toolApproval), [true, false]);
   assert.deepEqual(options("opencode"), []);
 });
+
+test("kernel profiles preserve fork constraints and native settings", async () => {
+  const { kernelProfile } = await import("../dist/service/permission-profiles.js");
+  for (const kernel of ["hermes", "kimi"]) assert.equal(kernelProfile(kernel).independentFork, false);
+  assert.equal(kernelProfile("codex").backgroundEvents, true);
+  assert.deepEqual(kernelProfile("claude").speedSettings.fastMode.values, [false, true]);
+  assert.equal(kernelProfile("other").speedSettings, undefined);
+});

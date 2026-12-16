@@ -159,3 +159,18 @@ describe("display in the web chat API", () => {
     expect(JSON.stringify(t.host.starts)).not.toContain(MARK);
   }, 30_000);
 });
+
+it("opens a transcript once without a Host turn and rejects a changed replay", async () => {
+  const h = await setup(), sessionId = "review-topic";
+  const opening = { sessionId, eventId: "review-open", text: "Review", display };
+  const event = h.sessions.openTranscript(opening);
+  expect(h.sessions.openTranscript(structuredClone(opening)).eventId).toBe(event.eventId);
+  expect(() => h.sessions.openTranscript({ ...opening, text: "Changed" })).toThrow("work_event_id_reused");
+  expect(() => h.sessions.openTranscript({ ...opening, eventId: "other" })).toThrow("target_session_exists");
+  await h.round();
+  expect(h.host.starts).toHaveLength(0);
+  expect(messages(h, sessionId)).toHaveLength(1);
+  await h.sessions.submit({ ...submission, sessionId });
+  await h.round();
+  expect(h.host.starts).toHaveLength(1);
+});

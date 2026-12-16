@@ -284,7 +284,7 @@ describe("a submitted turn that answers the owner", () => {
     await h.round();
     await h.sessions.cancel("canceled");
     await h.round();
-    expect(h.sessions.get("canceled")).toMatchObject({ status: "cancelled" });
+    expect(h.sessions.get("canceled")).toMatchObject({ status: "canceled" });
     // As for a channel turn: the notice that the stop was requested, then the final entry.
     expect(h.chat.sent.map((item) => item.text)).toEqual(["本轮执行未完成，请查看运行状态。", "Cancellation requested; waiting for the worker to stop and acknowledge.", "已取消。"]);
     expect(h.ledger.turn(h.sessions.get("canceled").taskId)).toMatchObject({ state: "canceled" });

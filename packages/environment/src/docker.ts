@@ -269,6 +269,12 @@ class DockerProvider implements EnvironmentProvider {
     const env = strings(options.env, "invalid_argument");
     if (options.cwd !== undefined) absolutePath(options.cwd);
     const name = await this.enter(id), tag = randomUUID();
+    // enter awaits inspection. An abort in that window has already fired and
+    // cannot be observed by a listener installed after spawn.
+    if (options.signal?.aborted) {
+      this.leave(id);
+      throw new EnvironmentError("execution_aborted", "Execution was cancelled before starting.");
+    }
     let observedExit = false, closed: { code: number | null } | undefined, cancelled = false, wake = () => {};
     const queue: OutputChunk[] = [];
     const decoders = {

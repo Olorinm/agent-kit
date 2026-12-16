@@ -117,6 +117,9 @@ function publicInstance({ tokenHash: _hash, ...instance }: Instance) { return in
 const ACTIVE_RUN = ["running", "submitting", "unknown"];
 
 export class ManagedService {
+  /** Only the embedding product knows which observed sessions belong to an owner. */
+  ownerWork?: import("../ledger/web.js").OwnerWork;
+
   readonly store: DurableStore;
   readonly persons: PersonRegistry;
   readonly hubs: OwnerHubs;
@@ -141,6 +144,7 @@ export class ManagedService {
     this.store = new DurableStore(join(config.stateDir, "registry.sqlite"), config.serverName);
     this.persons = new PersonRegistry(this.store);
     this.hubs = new OwnerHubs(config.stateDir, {
+      writableWork: (owner, agent, session) => !!this.ownerWork?.allows(owner, agent, session),
       owns: (owner, agentId) => this.store.get<ManagedAgent>("agents", agentId)?.owner === owner,
       agentName: (agentId) => this.store.get<ManagedAgent>("agents", agentId)?.name ?? agentId,
       ledger: (agentId) => this.ledgers.get(agentId),
@@ -173,7 +177,9 @@ export class ManagedService {
         return read(inputId, reference);
       } });
     this.attachments.startSweeper();
-    this.web = createWebLedger({ hubs: this.hubs, persons: this.persons, identity: this.identity, authenticator: this.owners,
+    this.web = createWebLedger({
+      ownerWork: () => this.ownerWork, sessions: async agent => (await this.runtime(agent)).extension?.sessions,
+      hubs: this.hubs, persons: this.persons, identity: this.identity, authenticator: this.owners,
       channel: async (agentId) => (await this.runtime(agentId)).extension?.web,
       control: async (agentId) => (await this.runtime(agentId)).extension?.control,
       kick: () => this.fanout.kick(),

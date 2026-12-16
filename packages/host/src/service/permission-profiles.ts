@@ -71,3 +71,19 @@ export function permissionOptions(profile: Profile, mode: NativePermissionMode):
 export function supportedPermissionModes(profile: Profile): NativePermissionMode[] {
   return permissionModes.filter(mode => permissionOptions(profile, mode) !== undefined);
 }
+
+/** Static adapter constraints for embedders. A native model menu and an
+ * explicit deployment policy still narrow the available speed choices. */
+export function kernelProfile(kernel: string | undefined) {
+  const speeds: Record<string, (string | boolean)[]> = {
+    codex: ["default", "priority", "fast", "ultrafast"], claude: [false, true],
+    hermes: ["normal", "fast", "auto", "cold", "ultrafast"], openclaw: [false, true, "auto", "ultrafast"],
+  };
+  const values = kernel && speeds[kernel];
+  return {
+    // These adapters reuse a live tool connection across native forks.
+    independentFork: kernel !== "hermes" && kernel !== "kimi",
+    backgroundEvents: kernel === "codex" || kernel === "openclaw",
+    speedSettings: Array.isArray(values) ? { [kernel === "codex" ? "serviceTier" : "fastMode"]: { values } } : undefined,
+  };
+}

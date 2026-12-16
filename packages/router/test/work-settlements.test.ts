@@ -48,7 +48,7 @@ describe("settlements", () => {
     h = await setup({ path, host });
     const second = h.sessions.settlements({ after: first.cursor });
     expect(second.data.map((item) => [item.seq, item.kind, item.kind === "work" ? item.event.eventId : item.request.eventId, item.kind === "work" ? item.event.status : item.request.status]))
-      .toEqual([[2, "work", "fails", "failed"], [3, "work", "stopped", "cancelled"], [4, "request", "ask", "answered"]]);
+      .toEqual([[2, "work", "fails", "failed"], [3, "work", "stopped", "canceled"], [4, "request", "ask", "answered"]]);
     expect(second.data[2]).toMatchObject({ kind: "request", request: { choice: "deny" } });
     expect(second.cursor).toBe(4);
     expect(h.sessions.settlements({ after: second.cursor })).toEqual({ data: [], cursor: 4 });
@@ -74,7 +74,7 @@ describe("settlements", () => {
     h.host.failStart = undefined;
     await h.sessions.submit({ eventId: "never", input: "two", admission: admission("delegation") });
     await h.sessions.cancel("never");
-    expect(h.sessions.settlements({ after: 1 }).data).toMatchObject([{ kind: "work", event: { eventId: "never", status: "cancelled" } }]);
+    expect(h.sessions.settlements({ after: 1 }).data).toMatchObject([{ kind: "work", event: { eventId: "never", status: "canceled" } }]);
   });
   it("lists a turn that answers the owner when its task ends; its reply receipt follows", async () => {
     const h = await setup();

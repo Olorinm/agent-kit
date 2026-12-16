@@ -26,6 +26,7 @@ export interface EventPage {
 export interface HistoryQuery { before?: number | undefined; after?: number | undefined; generation?: number | undefined; limit?: number | undefined; strict?: boolean | undefined }
 /** What a hub may look up outside its own file. Agent ledgers stay in their agent stores. */
 export interface HubDirectory {
+  writableWork?(owner: string, agentId: string, session: string): boolean;
   owns(ownerId: string, agentId: string): boolean;
   agentName(agentId: string): string;
   ledger(agentId: string): AgentLedger | undefined;
@@ -295,7 +296,7 @@ export class OwnerHub {
     const session = target.ledger.session(target.sessionKey);
     const readSeq = this.readSeq(chatId, personId);
     return { chatId, kind: target.kind, title: target.kind === "dm" ? this.directory.agentName(target.agentId) : row ? String(row.title) : session?.label ?? chatId,
-      agentIds: [target.agentId], readOnly: target.kind === "observed", lastSeq: session?.lastSeq ?? 0, generation: session?.generation ?? 1, readSeq,
+      agentIds: [target.agentId], readOnly: target.kind === "observed" && !this.directory.writableWork?.(this.ownerId, target.agentId, target.sessionKey), lastSeq: session?.lastSeq ?? 0, generation: session?.generation ?? 1, readSeq,
       unread: session ? target.ledger.unread(target.sessionKey, readSeq, personId) : 0,
       lastEvent: row?.last_event ? JSON.parse(String(row.last_event)) : null,
       activeTurns: row ? Number(row.active_turns) : 0, pendingCards: row ? Number(row.pending_cards) : 0,
