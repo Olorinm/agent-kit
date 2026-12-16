@@ -7,6 +7,10 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [Unreleased]
 
+## [0.11.0-alpha.38] - 2026-12-16
+
+- Host recovers blank Antigravity turns once without executing tools or interactions during recovery, and Router surfaces missing replies in owner conversations.
+
 ## [0.11.0-alpha.37] - 2026-12-16
 
 - Host and Router preserve usage and outcome evidence, report OpenClaw context occupancy separately from window capacity, and list pending cards outside the recent session window.

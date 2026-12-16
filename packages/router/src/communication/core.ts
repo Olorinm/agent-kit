@@ -447,7 +447,7 @@ export class CommunicationCore {
           const fallback = task.status?.state === TaskState.TASK_STATE_CANCELED ? "已取消。" :
             task.status?.state === TaskState.TASK_STATE_COMPLETED ? "已完成。" :
               task.status?.message?.parts.filter((part) => part.content?.$case === "text").map((part) => part.content!.value).join("\n") || "本轮执行失败，请查看运行状态。";
-          const text = answer || fallback;
+          const text = answer.trim() ? answer : fallback;
           const { eventId: finalEventId } = this.outbound(input, { id: finalId, purpose: "reply", text, turnId: task.id },
             { kind: "message", turnId: task.id, idempotencyKey: `turn:${task.id}:final`, body: { text, final: true } });
           const state = task.status?.state === TaskState.TASK_STATE_COMPLETED ? "completed" : task.status?.state === TaskState.TASK_STATE_CANCELED ? "canceled" : "failed";

@@ -423,7 +423,11 @@ export class HostWorker {
         if (!current.cancelRequested) this.work.update(claim.claimId, "progress", "执行中断，结果尚未确认，系统不会自动重复执行。", undefined, this.instanceId);
         this.turn(claim.id, "unknown", "host_outcome_unknown"); this.ledger(() => this.control?.unknownTurn(binding!)); return;
       }
+      const missing = result.outcome?.error === "agy_empty_response" ||
+        (result.status === "completed" && result.answer.length > 0 && !result.answer.trim());
+      const noText = "模型没有返回正文。已有操作可能已完成，请先核对结果，或让它只补充回答。";
       if (current.cancelRequested) this.work.update(claim.claimId, "cancelled", "已取消。", undefined, this.instanceId);
+      else if (missing) this.work.update(claim.claimId, "fail", noText, undefined, this.instanceId);
       else if (result.status === "completed") {
         const saved = this.saveResult(claim.id, result.answer) || Boolean(this.store.get("work_session_inputs", claim.id));
         if (Buffer.byteLength(result.answer) > 28_000 && !saved) this.work.update(claim.claimId, "fail", "回复超过 A2A 的消息长度限制；完整结果仍保存在执行服务。", undefined, this.instanceId);
@@ -435,8 +439,10 @@ export class HostWorker {
           ...(binding.toolCount && {toolCount:binding.toolCount})};
       }
       this.store.set("communication_runs", claim.claimId, { ...binding, phase: "finished" });
-      this.finishWork(claim.id, current.cancelRequested ? "canceled" : result.status === "completed" ? "completed" : "failed",
-        !current.cancelRequested && result.status === "completed" ? result.answer || "已完成。" : undefined);
+      if (current.cancelRequested) this.finishWork(claim.id, "canceled");
+      else if (missing) this.finishWork(claim.id, "failed", noText);
+      else if (result.status === "completed") this.finishWork(claim.id, "completed", result.answer || "已完成。");
+      else this.finishWork(claim.id, "failed");
       this.lastError = "";
     } catch (error) { await this.recordFailure(error); }
   }

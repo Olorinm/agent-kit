@@ -581,6 +581,8 @@ export class AcpAgent {
       outcomeUnknown: true,
     };
     let text = "", boundary = 0;
+    let recovering = false, recoveryTool = false, nonTextMessage = false;
+    let deactivateTools: (() => void) | undefined;
     let registered = false;
     let sent = false;
     let client: StdioJsonRpcClient | undefined;
@@ -664,7 +666,8 @@ export class AcpAgent {
           bridge,
         });
         mcpServers.push(toolBinding.mcpServer);
-        cleanup.push(() => toolBinding.deactivate(bridge));
+        deactivateTools = () => toolBinding.deactivate(bridge);
+        cleanup.push(() => deactivateTools?.());
         toolBinding.activate(bridge);
         if (this.isOpenCodeV2(client)) listed = toolBinding.toolsListed;
       }
@@ -811,6 +814,10 @@ export class AcpAgent {
             threadId,
             turnId: "",
           });
+          if (recovering && !recoveryTool && update.sessionUpdate === "tool_call") {
+            recoveryTool = true;
+            cancel();
+          }
           if (!childUpdate && !object(update._meta)["opencode/child-session"] &&
             (update.sessionUpdate === "tool_call" || (agy && update.sessionUpdate === "tool_call_update")) && text.slice(boundary).trim()) {
             boundary = text.length;
@@ -830,7 +837,7 @@ export class AcpAgent {
                   /^\n⚠\uFE0F? agent executor error: /.test(content.text))
                 warning = { messageId: update.messageId, text: content.text };
               else emitText(content.text);
-            }
+            } else nonTextMessage = true;
           }
         }),
       );
@@ -848,6 +855,7 @@ export class AcpAgent {
                 ? { outcome: { outcome: "cancelled" } }
                 : undefined;
           if (signal.aborted) return fallback;
+          if (recovering) return fallback;
           return (
             (await abortable(
               routeInteraction(request, rpc, { ...context, threadId: params.sessionId as string }),
@@ -981,25 +989,22 @@ export class AcpAgent {
         });
         cleanup.push(() => this.steering.delete(request.sessionId));
       }
-      signal.throwIfAborted();
-      sent = true;
-      const response = await client.request(
+      const sendPrompt = (blocks: JsonObject[]) => client!.request(
         "session/prompt",
         {
           sessionId: threadId,
-          prompt,
+          prompt: blocks,
         },
         {
           signal: promptController.signal,
           timeoutMs: this.options.requestTimeoutMs ?? (agyCommand ? 120_000 : undefined),
         },
       );
-      queue.push({ type: "native.response", runId, response });
-      // The prompt reached the native session: from here the instructions are part of its conversation.
-      if (dutyChanged && (usesSystemPrompt || !slash || this.isOpenCodeV2(client)) && object(response).stopReason === "end_turn")
-        await bindingStore.set(request.sessionId, { ...currentBinding, instructionsHash });
-      const usage = object(object(response).usage);
-      if (Object.keys(usage).length) {
+      const hermes = object(this.getInitialization(client).agentInfo).name === "hermes-agent";
+      const recordResponse = (response: JsonValue | undefined) => {
+        queue.push({ type: "native.response", runId, response });
+        const usage = object(object(response).usage);
+        if (!Object.keys(usage).length) return;
         const counts: Record<string, number> = {};
         for (const [name, value] of Object.entries({
           inputTokens: usage.inputTokens,
@@ -1013,19 +1018,43 @@ export class AcpAgent {
           type: "usage",
           runId,
           // Hermes returns the session's cumulative counters on every prompt.
-          scope: object(this.getInitialization(client).agentInfo).name === "hermes-agent" ? "session" : "turn",
+          scope: hermes ? "session" : recovering ? "response" : "turn",
           native: usage,
           threadId, ...usageEvidence(usage, object(response)),
-          semantics: object(this.getInitialization(client).agentInfo).name === "hermes-agent" ? "cumulative" : "aggregate",
+          semantics: hermes ? "cumulative" : recovering ? "incremental" : "aggregate",
           ...counts,
         });
+      };
+      signal.throwIfAborted();
+      sent = true;
+      let response = await sendPrompt(prompt);
+      // Antigravity sometimes acknowledges a turn with only a newline. Never replay the
+      // original request, commands or attachments. Ask for prose once in the same session.
+      const expectsText = agy && !agyCommand && !slash && !nonTextMessage;
+      recovering = expectsText && !warning && !text.trim() && !signal.aborted &&
+        object(response).stopReason === "end_turn";
+      recordResponse(response);
+      // The prompt reached the native session: from here the instructions are part of its conversation.
+      if (dutyChanged && (usesSystemPrompt || !slash || this.isOpenCodeV2(client)) && object(response).stopReason === "end_turn")
+        await bindingStore.set(request.sessionId, { ...currentBinding, instructionsHash });
+      if (recovering && !signal.aborted) {
+        deactivateTools?.();
+        deactivateTools = undefined;
+        text = "";
+        boundary = 0;
+        response = await sendPrompt([{
+          type: "text",
+          text: "The previous reply was blank. Give only the missing final answer in the user's language using the results already available. Do not call tools, repeat actions or execute commands. If information is missing, say what is missing.",
+        }]);
+        recordResponse(response);
       }
       const stopReason = object(response).stopReason;
       const executorFailed = warning && await agyExecutorFailed(
-        this.options, threadId, warning.messageId, Object.keys(usage).length > 0,
+        this.options, threadId, warning.messageId, Object.keys(object(object(response).usage)).length > 0,
       );
       if (warning && !executorFailed) emitText(warning.text);
-      if (stopReason === "cancelled") outcome = { status: "cancelled" };
+      if (recoveryTool && !signal.aborted) outcome = { status: "failed", error: "agy_empty_response" };
+      else if (stopReason === "cancelled" || (expectsText && signal.aborted)) outcome = { status: "cancelled" };
       else if (stopReason === "refusal") outcome = { status: "failed", error: "model_refusal" };
       else if (executorFailed)
         outcome = { status: "failed", error: agyCommand ? "agy_compaction_failed" : "agy_executor_error" };
@@ -1038,7 +1067,9 @@ export class AcpAgent {
           String(stopReason),
         )
       )
-        outcome = { status: "completed" };
+        outcome = expectsText && !text.trim()
+          ? { status: "failed", error: "agy_empty_response" }
+          : { status: "completed" };
       else
         outcome = {
           status: "failed",

@@ -154,6 +154,22 @@ async function handle({ id, method, params, result }) {
   if (method === "session/prompt") {
     const state = sessions.get(params.sessionId);
     const text = params.prompt.map((item) => item.text ?? "").join("\n");
+    if (text.startsWith("blank-") || text === "/status" || state.blank) {
+      const followup = state.blank;
+      state.blank = followup ? undefined : text;
+      if (followup === "blank-tool") {
+        notify(params.sessionId, { sessionUpdate: "tool_call", toolCallId: "repeat", status: "pending", kind: "execute" });
+        if (allowed(await permission(params.sessionId, "run_command", "execute", "forbidden"))) throw Error("unexpected approval");
+      }
+      if (!followup && text === "blank-once") {
+        notify(params.sessionId, { sessionUpdate: "tool_call", toolCallId: "read", status: "completed", kind: "read" });
+      }
+      const answer = followup === "blank-once" ? "Recovered." : " \n\t";
+      if (text !== "blank-absent")
+        notify(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer } });
+      return reply(id, { stopReason: text === "blank-refusal" ? "refusal" : text === "blank-cancel" ? "cancelled" : "end_turn",
+        usage: { inputTokens: 10, outputTokens: 2 } });
+    }
     // Synthetic 1.5.28 outcomes: executor errors and successful prompts share end_turn.
     if (["executor-error", "tool-error", "quote-error", "/compact fail"].includes(text)) {
       const diagnostic = "\n⚠ agent executor error: generating and executing: Error 400, Message: rejected\n";

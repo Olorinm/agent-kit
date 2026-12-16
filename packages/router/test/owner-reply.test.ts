@@ -21,6 +21,26 @@ async function ownerTurnOnChat(h: Harness, id = "m1") {
 }
 
 describe("the owner conversation as a work target", () => {
+  it("shows a single visible failure for exhausted empty replies in owner work and on a channel", async () => {
+    const h = await setup();
+    const { sessionId } = h.sessions.openOwnerConversation();
+    await h.sessions.submit({ eventId: "blank", sessionId, input: "Summarize", admission: admission("owner") });
+    await h.round();
+    h.host.finish(1, "", "failed");
+    h.host.runs.get("run-1")!.outcome = { status: "failed", error: "agy_empty_response" };
+    await h.round();
+    const task = h.sessions.get("blank");
+    expect(task.status).toBe("failed");
+    expect(h.ledger.turn(task.taskId)?.state).toBe("failed");
+    expect(finals(h)).toHaveLength(1);
+    expect(finals(h)[0]!.body.text).toContain("没有返回正文");
+    h.chat.say("next", "Follow up", OWNER_ON_CHAT);
+    await h.round();
+    h.host.finish(2, " \n\t");
+    await h.round(); await h.round();
+    expect(h.chat.sent.map(item => item.text)).toEqual([finals(h)[0]!.body.text]);
+    expect(finals(h)).toHaveLength(2);
+  });
   it("exists before the owner has written, and an owner message later continues the same session and Host session", async () => {
     const h = await setup();
     const { sessionId } = h.sessions.openOwnerConversation();

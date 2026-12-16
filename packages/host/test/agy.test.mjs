@@ -77,6 +77,44 @@ const calls = async (log, method) =>
     .map((line) => JSON.parse(line))
     .filter((entry) => entry.method === method);
 
+test("a blank agy answer gets one answer-only prompt in the same session, without replaying the request", async () => {
+  const root = await workspace(), log = join(root, "acp.log"), runtime = configured(root, {}, log);
+  try {
+    const events = [];
+    for await (const event of runtime.run({
+      sessionId: "product", runId: "turn", input: "blank-once", instructions: "", tools: [], mode: "turn",
+      signal: AbortSignal.timeout(15000),
+    })) events.push(event);
+    const prompts = await calls(log, "session/prompt");
+    assert.equal(prompts.length, 2);
+    assert.equal(prompts[0].params.sessionId, prompts[1].params.sessionId);
+    assert.equal(prompts[1].params.prompt.length, 1);
+    assert.match(prompts[1].params.prompt[0].text, /Do not call tools/);
+    assert.doesNotMatch(prompts[1].params.prompt[0].text, /blank-once/);
+    assert.deepEqual(events.filter(e => e.type === "model.response").map(e => e.text), ["Recovered."]);
+    assert.deepEqual(events.filter(e => e.type === "turn.finished").map(e => e.outcome.status), ["completed"]);
+    assert.deepEqual(events.filter(e => e.type === "usage").map(e => e.scope), ["response","response"]);
+  } finally { await cleanup(root, runtime); }
+});
+
+for (const [input, count, outcome] of [
+  ["blank-twice", 2, { status: "failed", error: "agy_empty_response" }],
+  ["blank-absent", 2, { status: "failed", error: "agy_empty_response" }],
+  ["blank-tool", 2, { status: "failed", error: "agy_empty_response" }],
+  ["blank-refusal", 1, { status: "failed", error: "model_refusal" }],
+  ["blank-cancel", 1, { status: "cancelled" }],
+  ["/status", 1, { status: "completed" }],
+]) test(`Antigravity blank recovery respects ${input}`, async () => {
+  const root = await workspace(), log = join(root, "acp.log"), runtime = configured(root, {}, log);
+  try {
+    const result = await turn(runtime, input);
+    assert.deepEqual(result.outcome, outcome);
+    assert.equal((await calls(log, "session/prompt")).length, count);
+    assert.equal(result.requests.length, 0);
+    if (input === "blank-tool") assert.equal((await calls(log, "session/cancel")).length, 1);
+  } finally { await cleanup(root, runtime); }
+});
+
 test("the stable instructions reach an ACP session once; per-turn context precedes every prompt", async () => {
   const root = await workspace(), log = join(root, "acp.log"), runtime = configured(root, {}, log);
   try {
