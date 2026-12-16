@@ -1,6 +1,7 @@
 import { WebSocketServer } from "ws";
 import plugin from "../../dist/openclaw/plugin.js";
 export async function startOpenClawFixture({
+  occupancy,
   ignoreCancel = false,
   cancelStatus = "aborted",
   pluginEnabled = true,
@@ -100,7 +101,7 @@ export async function startOpenClawFixture({
           return respond(true, { models: [{ provider: "custom", id: "model", name: "My Model", supportsFastMode: true, serviceTiers: ["priority", "ultrafast"], effectiveFastMode: false, thinkingLevels: [{ id: "off", label: "Off" }, { id: "high", label: "High" }], thinkingDefault: "high" }] });
         if (frame.method === "sessions.list")
           return respond(true, {
-            sessions: [...sessions].map(([key]) => ({ key })),
+            sessions: [...sessions].map(([key]) => ({ key, ...occupancy })),
           });
         if (frame.method === "sessions.fork") {
           const sessionKey = p.sessionKey + "-fork";

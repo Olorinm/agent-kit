@@ -461,3 +461,16 @@ test("HTTP question support follows owner opt-in and the connected Gateway inven
     } finally { await runtime.close(); }
   }
 });
+
+test("OpenClaw reads the bound session only, and never uses its budget or a stale total as occupancy", async t => {
+  for (const totalTokensFresh of [true, false]) {
+    const gateway = await startOpenClawFixture({occupancy:{contextTokens:200000, totalTokens:4321, totalTokensFresh, title:"private"}});
+    const agent = new OpenClawAgent(gateway);
+    t.after(async () => { agent.close(); await gateway.close(); });
+    const events = await Array.fromAsync(agent.run(request));
+    const usage = events.find(e => e.type === "usage" && e.scope === "session");
+    assert.equal(usage.contextSize,200000);
+    assert.equal(usage.contextUsed,totalTokensFresh ? 4321 : undefined);
+    assert.equal(usage.native.title,undefined);
+  }
+});

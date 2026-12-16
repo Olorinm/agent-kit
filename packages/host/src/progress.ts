@@ -296,6 +296,15 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
     if (["tool.start", "tool.result", "tool.complete"].includes(String(p.type)))
       tool(payload, p.type === "tool.start" ? "started" : "finished");
   }
+  if (method === "openclaw/session.usage" && event.threadId && p.key === event.threadId) {
+    // Gateway contextTokens is the window budget. Only a fresh total is occupancy.
+    const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+    const capacity = count(p.contextTokens) && p.contextTokens > 0 ? p.contextTokens : undefined;
+    const used = p.totalTokensFresh === true && count(p.totalTokens) ? p.totalTokens : undefined;
+    if (capacity !== undefined || used !== undefined)
+      output.push({ type: "usage", runId, ...scope, scope: "session", semantics: "occupancy", native: p,
+        ...(capacity !== undefined && {contextSize: capacity}), ...(used !== undefined && {contextUsed: used}) });
+  }
   if (method === "agent") {
     const data = obj(p.data);
     if (p.stream === "reasoning") reason(data.delta);

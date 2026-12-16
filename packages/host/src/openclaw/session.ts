@@ -570,6 +570,21 @@ export class OpenClawAgent {
                 error: `openclaw_gateway_${status || "terminal_unknown"}`,
                 ...(!settled ? { outcomeUnknown: true } : {}),
               };
+      // An optional post-turn snapshot. Never forward unrelated session rows or use
+      // an old provider total as context. Gateway failures cannot change the run outcome.
+      if (outcome.status === "completed" && !context.signal.aborted) {
+        try {
+          const page = object(await this.client.request("sessions.list", {limit: 100},
+            {timeoutMs: 2500, signal: context.signal}));
+          const row = Array.isArray(page.sessions) && page.sessions.map(object).find(item => item.key === sessionKey);
+          if (row && (typeof row.contextTokens === "number" || row.totalTokensFresh === true))
+            queue.push({type: "native.notification", runId, threadId: sessionKey, turnId: nativeRunId,
+              notification: {method: "openclaw/session.usage", params: {key: sessionKey,
+                ...(typeof row.contextTokens === "number" && {contextTokens: row.contextTokens}),
+                ...(row.totalTokensFresh === true && typeof row.totalTokens === "number" &&
+                  {totalTokensFresh: true, totalTokens: row.totalTokens})}}});
+        } catch { /* This Gateway may not expose session statistics. */ }
+      }
       // Only this run's events can supply its answer. Old chat.history entries are not a result.
       text = finalChatText ?? text;
       if (text.trim())
