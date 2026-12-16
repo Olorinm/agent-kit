@@ -465,12 +465,26 @@ export class LedgerControl {
    * ADR 16.4 purge: the transcript is deleted, claims are tombstoned without their content (hashes and ids are kept)
    * and the chat continues in a new window. Media read for the model from the session's messages goes too.
    */
-  async purge(sessionKey: string, options: { cancelActive?: boolean } = {}): Promise<{ generation: number; purgedEvents: number; window: number }> {
+  async purge(sessionKey: string, options: { cancelActive?: boolean; beforeCommit?(nextWindow: number, native: string[]): void } = {}): Promise<{ generation: number; purgedEvents: number; window: number }> {
     if (!this.ledger.session(sessionKey)) throw new WorkError("chat_not_found", 404);
     await this.clear(sessionKey, "purge", Boolean(options.cancelActive));
     const result = this.tx(() => {
       const purged = this.ledger.purge(sessionKey);
       for (const inputId of purged.inputIds) this.deps.store.delete("communication_media", inputId);
+      // The ledger retains window identities for late deliveries. Strip execution copies
+      // while the same transaction still fences new turns.
+      const native = new Set<string>();
+      const store = this.deps.store;
+      for (const {id,value} of store.entries<{sessionId:string}>("execution_sessions"))
+        if (this.ledger.sessionForContext(id)===sessionKey) native.add(value.sessionId);
+      for (const {id,value} of store.entries<import("../execution/host-worker.js").RunBinding>("communication_runs")) {
+        if (this.ledger.sessionForContext(value.contextId)!==sessionKey) continue;
+        native.add(value.sessionId);
+        store.delete("communication_run_archives",id);
+        store.delete("execution_results",value.taskId);
+        store.set("communication_runs",id,{...value,input:""});
+      }
+      options.beforeCommit?.(purged.window,[...native]);
       return { generation: purged.generation, purgedEvents: purged.purgedEvents, window: purged.window, attachmentIds: purged.attachmentIds };
     });
     // ADR 16.4: the purged rows' blob references go too (the hub is another file, so after the agent transaction; the

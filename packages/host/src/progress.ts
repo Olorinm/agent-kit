@@ -18,6 +18,9 @@ export type ProgressEvent = Scope & (
       type: "usage";
       runId: string;
       scope: "turn" | "session" | "response" | "native";
+      provider?: string; model?: string; requestId?: string; responseId?: string;
+      semantics?: "incremental" | "cumulative" | "occupancy" | "aggregate" | "unknown";
+      cacheWriteInputTokens?: number; inputIncludesCache?: boolean;
       inputTokens?: number;
       outputTokens?: number;
       cachedInputTokens?: number;
@@ -37,6 +40,21 @@ export type ProgressEvent = Scope & (
     });
 const obj = (v: unknown): JsonObject =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as JsonObject) : {};
+
+/** Use only response evidence, never the requested model. */
+export function usageEvidence(u: JsonObject, msg: JsonObject) {
+  const ids: Partial<Record<"model"|"provider"|"responseId"|"requestId",string>> = {};
+  const names = {model:["model","modelId","model_id"],provider:["provider","providerId","provider_id"],
+    responseId:["responseId","response_id"],requestId:["requestId","request_id"]};
+  for(const key of Object.keys(names) as (keyof typeof names)[]) {
+    const value = names[key].flatMap(k=>[u[k],msg[k]]).find(x=>typeof x==="string" && x.trim());
+    if(typeof value==="string") ids[key]=value;
+  }
+  const write = u.cacheWriteInputTokens ?? u.cache_creation_input_tokens ?? u.cacheWrite ?? u.cachedWriteTokens;
+  const usd = u.costUsd ?? u.total_cost_usd;
+  return { ...ids, ...(typeof write==="number" && {cacheWriteInputTokens:write}),
+    ...(typeof usd==="number" && {costUsd:usd}), ...(typeof u.inputIncludesCache==="boolean" && {inputIncludesCache:u.inputIncludesCache}) };
+}
 
 /** Add projections without consuming, rewriting or hiding the original native event. */
 export function projectProgress(event: AgentEvent): AgentEvent[] {
@@ -76,6 +94,10 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
     scope: "turn" | "session" | "response" | "native",
     names: Record<string, string>,
   ) => {
+    const claude = method === "claude.message", pi = method.startsWith("pi/");
+    const msg = claude && p.type === "assistant" ? obj(p.message) : pi ? obj(obj(p.event).message) : p;
+    const evidence = usageEvidence(native, msg);
+    if (claude && typeof msg.id === "string") evidence.responseId = msg.id;
     const counts: Record<string, number> = {};
     for (const [name, key] of Object.entries(names))
       if (typeof native[key] === "number" && Number.isFinite(native[key]))
@@ -84,7 +106,12 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
       type: "usage",
       runId: event.runId,
       scope,
-      threadId:event.threadId,turnId:event.turnId,
+      threadId:event.threadId,turnId:event.turnId, ...evidence,
+      ...(typeof p.parent_tool_use_id === "string" && {parentCallId:p.parent_tool_use_id}),
+      ...(method === "thread/tokenUsage/updated" ? {inputIncludesCache:true,semantics:"cumulative" as const} :
+        method === "session/update" ? {semantics:"occupancy" as const} :
+        claude || pi ? {inputIncludesCache:false, semantics:scope === "response" ? "incremental" as const : "aggregate" as const} :
+          {semantics:"unknown" as const}),
       native,
       ...counts,
     });
@@ -97,13 +124,18 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
     const result = obj(native.rawOutput ?? native.result);
     const name = [native.name,native.toolName,native.tool_name,native.tool,native.type].find((x): x is string => typeof x === "string");
     const server = typeof native.server === "string" ? native.server : /^mcp__(.+?)__/.exec(name ?? "")?.[1];
-    const exitCode = native.exitCode ?? result.exit_code ?? result.exitCode;
+    const exits = [native, result, obj(native.result), obj(native.output)].flatMap(x => [x.exitCode,x.exit_code]).filter((x): x is number => typeof x === "number");
+    const exitCode = exits.find(x => x !== 0) ?? exits[0];
+    const state = String(native.status ?? result.status ?? "").toLowerCase();
+    const status = ["cancelled","canceled","interrupted","unknown","declined","rejected","blocked","incomplete"].includes(state) ? state :
+      exitCode || ["failed","error"].includes(state) || [native,result,obj(native.result)].some(x => x.error != null || x.success === false || x.ok === false || x.isError || x.is_error) ? "failed" :
+      typeof native.status === "string" ? native.status : undefined;
     const summary = input.toolSummary ?? input.description ?? input.title;
     const diffs = Array.isArray(native.content) ? native.content.filter(x=>obj(x).type==="diff") : [];
     const external = server === "cua_repl" || /^(?:Run mcp_agent-host_|mcp__agent_host__)?(?:channel|partners|threads)$/.test(name ?? "");
     output.push({
       type: "native.tool",...scope,server,
-      status: native.isError || native.is_error || result.isError || native.error ? "failed" : typeof native.status==="string" ? native.status : undefined,
+      status,
       effect:external ? "external" : native.kind === "edit" || native.type === "fileChange" || input.run_in_background ? "local" : "none",
       ...(typeof summary==="string" && {summary:summary.slice(0,240)}),
       ...(typeof exitCode==="number" && {exitCode}),
@@ -158,6 +190,10 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
   if (method === "claude.message") {
     const delta = obj(obj(p.event).delta);
     if (delta.type === "thinking_delta") reason(delta.thinking);
+    if (p.type === "assistant" && obj(p.message).usage)
+      usage(obj(obj(p.message).usage), "response", {
+        inputTokens:"input_tokens", cachedInputTokens:"cache_read_input_tokens", outputTokens:"output_tokens"
+      });
     if (p.type === "result")
       usage({ ...obj(p.usage), cost: p.total_cost_usd }, "native", {
         inputTokens: "input_tokens",
@@ -237,7 +273,7 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
     )
       tool(
         { ...update, id: update.toolCallId, name: update.title },
-        ["completed", "failed"].includes(String(update.status))
+        ["completed","failed","cancelled","canceled","rejected","interrupted","error"].includes(String(update.status))
           ? "finished"
           : update.sessionUpdate === "tool_call"
             ? "started"

@@ -26,6 +26,7 @@ export interface OwnerWork {
   record(session: string, event: import("./ledger.js").LedgerEvent, withdrawn: boolean): void;
 }
 export interface WebLedgerDependencies {
+  beforeChatPurge?(owner: string, agent: string, session: string, throughWindow: number, nativeSessions: string[]): void;
   ownerWork?(): OwnerWork | undefined;
   sessions?(agent: string): Promise<import("../execution/sessions.js").WorkSessions | undefined>;
   hubs: OwnerHubs; persons: PersonRegistry; authenticator: OwnerAuthenticator;
@@ -330,7 +331,8 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
     if (body.confirm !== chatId) throw new WorkError("purge_confirmation_required", 422);
     const { target, resolved, control } = await controlled(res, chatId, true);
     res.json(await once(res, target, body.idempotencyKey, ["chat.purge", chatId, Boolean(body.cancelActive)], async () => {
-      const result = await control.purge(resolved.sessionKey, { cancelActive: Boolean(body.cancelActive) });
+      const result = await control.purge(resolved.sessionKey, { cancelActive: Boolean(body.cancelActive),
+        beforeCommit: (window, native) => dependencies.beforeChatPurge?.(principal(res).ownerId, resolved.agentId, resolved.sessionKey, window - 1, native) });
       target.clearRead(chatId);
       return result;
     }));

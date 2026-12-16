@@ -87,3 +87,11 @@ export function kernelProfile(kernel: string | undefined) {
     speedSettings: Array.isArray(values) ? { [kernel === "codex" ? "serviceTier" : "fastMode"]: { values } } : undefined,
   };
 }
+
+/** Describes only the native runtime. Product and connector approvals are independent. */
+export function permissionSemantics(kernel: string, mode: NativePermissionMode | "default") {
+  if (mode === "default") return "runtime-policy";
+  if (mode === "auto") return "native-auto-review";
+  if (mode === "bypass") return kernel === "pi" ? "pi-tool-approval-off" : "native-bypass";
+  return kernel === "pi" ? "pi-tool-approval" : kernel === "dsh" ? "workspace-write" : "on-request";
+}

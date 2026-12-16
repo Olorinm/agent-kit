@@ -86,6 +86,7 @@ export interface ServiceDependencies {
   edgeIdentityCerts?: URL;
   configure?: (agent: ManagedAgent, runtime: AgentRuntime) => Promise<ServiceExtension | undefined>;
   /** Product teardown (environments, Host) while the Agent still exists; failure keeps the Agent. */
+  beforeChatPurge?: (owner: string, agent: string, session: string, throughWindow: number, nativeSessions: string[]) => void;
   beforeDelete?: (agent: ManagedAgent) => Promise<void>;
   /** Product state purge after Router state is gone. */
   afterDelete?: (agent: ManagedAgent) => Promise<void>;
@@ -178,6 +179,7 @@ export class ManagedService {
       } });
     this.attachments.startSweeper();
     this.web = createWebLedger({
+      ...(dependencies.beforeChatPurge && {beforeChatPurge:dependencies.beforeChatPurge}),
       ownerWork: () => this.ownerWork, sessions: async agent => (await this.runtime(agent)).extension?.sessions,
       hubs: this.hubs, persons: this.persons, identity: this.identity, authenticator: this.owners,
       channel: async (agentId) => (await this.runtime(agentId)).extension?.web,

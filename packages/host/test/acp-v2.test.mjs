@@ -142,6 +142,7 @@ test("OpenCode 2 preserves native child attribution, commands, context annotatio
       type: "usage",
       runId: events[0].runId,
       scope: "turn",
+      semantics: "aggregate", threadId: "native-v2",
       native: { inputTokens: 12, outputTokens: 7, totalTokens: 19 },
       inputTokens: 12,
       outputTokens: 7,

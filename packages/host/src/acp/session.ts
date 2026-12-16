@@ -1,6 +1,6 @@
 import { SessionManager, sessionPage } from "../sessions.js";
 import { acpPlans } from "../plans.js";
-import { projectProgress } from "../progress.js";
+import { usageEvidence, projectProgress } from "../progress.js";
 import { routeInteraction, type InteractionHandler } from "../interactions.js";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -1015,6 +1015,8 @@ export class AcpAgent {
           // Hermes returns the session's cumulative counters on every prompt.
           scope: object(this.getInitialization(client).agentInfo).name === "hermes-agent" ? "session" : "turn",
           native: usage,
+          threadId, ...usageEvidence(usage, object(response)),
+          semantics: object(this.getInitialization(client).agentInfo).name === "hermes-agent" ? "cumulative" : "aggregate",
           ...counts,
         });
       }
