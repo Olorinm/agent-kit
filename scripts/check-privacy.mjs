@@ -26,8 +26,13 @@ description = "Cloudflare account identifier"
 regex = '''(?i)(?:[0-9a-f]{32}\.r2\.cloudflarestorage\.com|(?:account_id|accountId|CLOUDFLARE_ACCOUNT_ID)["'\s:=]+[a-f0-9]{32})'''
 `;
 try {
-  const privateFile = git("rev-parse", "--git-path", "privacy-deny.txt");
-  const privateValues = existsSync(privateFile) ? readFileSync(privateFile, "utf8").split(/\r?\n/).map(s => s.trim()).filter(Boolean) : [];
+  const privateFiles = new Set([
+    resolve(git("rev-parse", "--git-common-dir"), "privacy-deny.txt"),
+    resolve(git("rev-parse", "--git-path", "privacy-deny.txt")),
+  ]);
+  const privateValues = [...new Set([...privateFiles].flatMap(file =>
+    existsSync(file) ? readFileSync(file, "utf8").split(/\r?\n/).map(s => s.trim()).filter(Boolean) : []
+  ))];
   let config = rules;
   for (const [index, value] of privateValues.entries()) {
     const pattern = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

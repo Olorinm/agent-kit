@@ -7,6 +7,12 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [Unreleased]
 
+## [0.11.0-alpha.37] - 2026-12-16
+
+- Host and Router preserve usage and outcome evidence, report OpenClaw context occupancy separately from window capacity, and list pending cards outside the recent session window.
+- Native and Docker providers share command streaming and cancellation. Host and Router handle observation failures with redacted diagnostics.
+- Connectors documentation and tests use generic workload identity and key ring examples.
+
 ## [0.11.0-alpha.36] - 2026-12-15
 
 - Host and Router preserve tool progress, plan updates and response phases across live execution and history. Router records a compact summary for each run.

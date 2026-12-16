@@ -110,9 +110,9 @@ Use an explicit KMS configuration:
 {
   "encryption": {
     "provider": "google-cloud-kms",
-    "keyName": "projects/PROJECT_ID/locations/asia-east2/keyRings/example/cryptoKeys/connectors",
+    "keyName": "projects/example-project/locations/asia-east2/keyRings/example/cryptoKeys/connectors",
     "workloadIdentity": {
-      "audience": "//iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/example-cluster/providers/k8s",
+      "audience": "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-cluster/providers/k8s",
       "tokenFile": "/var/run/connector-identity/token"
     }
   },
