@@ -545,6 +545,11 @@ export class AgentLedger {
     this.run("UPDATE ledger_cards SET answer_key=NULL, result=NULL, answered_by=NULL, answer_surface=NULL, answer_summary=NULL WHERE card_id=? AND answer_key=? AND status='pending'", cardId, key);
   }
   cardsForTurn(turnId: string): string[] { return this.rows("SELECT card_id FROM ledger_cards WHERE turn_id=?", turnId).map((row) => row.card_id as string); }
+  /** Pending decisions must be discoverable even outside a bounded list of recent conversations. */
+  pendingCardSessions(): string[] {
+    return this.rows("SELECT session_key FROM ledger_cards WHERE status='pending' GROUP BY session_key ORDER BY MIN(updated_at), session_key")
+      .map(row => row.session_key as string);
+  }
   pendingCards(sessionKey: string): number {
     return Number(this.row("SELECT COUNT(*) AS n FROM ledger_cards WHERE session_key=? AND status='pending'", sessionKey)!.n);
   }
