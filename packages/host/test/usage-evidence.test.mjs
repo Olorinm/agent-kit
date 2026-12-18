@@ -14,3 +14,9 @@ test("respect nested command errors and interruptions",()=>{
   assert.equal(tool({rawOutput:{exit_code:9}}).status,"failed");
   assert.equal(tool({status:"interrupted"}).status,"interrupted");
 });
+test("preserve native provider spellings without inferring a provider from a model",()=>{
+  const projectTotal=total=>project("thread/tokenUsage/updated",{tokenUsage:{total}});
+  for(const key of ["modelProvider","model_provider"])
+    assert.equal(projectTotal({[key]:"backend"}).provider,"backend");
+  assert.equal(projectTotal({model:"model-only"}).provider,undefined);
+});

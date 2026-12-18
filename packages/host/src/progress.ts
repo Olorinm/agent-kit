@@ -44,7 +44,7 @@ const obj = (v: unknown): JsonObject =>
 /** Use only response evidence, never the requested model. */
 export function usageEvidence(u: JsonObject, msg: JsonObject) {
   const ids: Partial<Record<"model"|"provider"|"responseId"|"requestId",string>> = {};
-  const names = {model:["model","modelId","model_id"],provider:["provider","providerId","provider_id"],
+  const names = {model:["model","modelId","model_id"],provider:["provider","providerId","provider_id","modelProvider","model_provider"],
     responseId:["responseId","response_id"],requestId:["requestId","request_id"]};
   for(const key of Object.keys(names) as (keyof typeof names)[]) {
     const value = names[key].flatMap(k=>[u[k],msg[k]]).find(x=>typeof x==="string" && x.trim());
