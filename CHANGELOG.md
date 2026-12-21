@@ -7,6 +7,11 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [Unreleased]
 
+## [0.11.0-alpha.39] - 2026-12-21
+
+- Host preserves Antigravity replies when background tools report progress or finish after the answer has started. Streaming and final responses use the same message boundaries.
+- Router records a single stop request per turn and keeps worker acknowledgements available to external channel adapters.
+
 ## [0.11.0-alpha.38] - 2026-12-16
 
 - Host recovers blank Antigravity turns once without executing tools or interactions during recovery, and Router surfaces missing replies in owner conversations.
