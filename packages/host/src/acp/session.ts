@@ -581,6 +581,10 @@ export class AcpAgent {
       outcomeUnknown: true,
     };
     let text = "", boundary = 0;
+    // Scoped to this run. A background command can finish several messages later.
+    const tools = new Map<string, "running" | "finished">();
+    let messageId: string | undefined, nativePhase: "final_answer" | undefined;
+    let pendingStart = false, protectedAnswer = false, commentId: string | undefined;
     let recovering = false, recoveryTool = false, nonTextMessage = false;
     let deactivateTools: (() => void) | undefined;
     let registered = false;
@@ -793,7 +797,42 @@ export class AcpAgent {
       });
       const children = new Set<string>();
       let warning: { messageId: string; text: string } | undefined;
-      const emitText = (value: string) => {
+      const commentary = () => {
+        if (!text.slice(boundary).trim()) return;
+        boundary = text.length;
+        queue.push({ type: "message.phase", runId, threadId, phase: "commentary",
+          source: "inferred", ...(messageId ? { itemId: messageId } : {}) });
+      };
+      const emitText = (value: string, update: JsonObject = {}) => {
+        if (agy && value) {
+          const id = typeof update.messageId === "string" ? update.messageId : undefined;
+          const phase = update.phase ?? object(update._meta).phase;
+          // Like Codex, keep provider-labelled commentary in native progress only.
+          // It never joins the answer stream, even after an explicit final message.
+          if (phase === "commentary" || (id && id === commentId && phase !== "final_answer")) {
+            if (!id || id !== commentId) queue.push({ type: "message.phase", runId, threadId,
+              phase: "commentary", source: "native", ...(id ? { itemId: id } : {}) });
+            commentId = id;
+            return;
+          }
+          commentId = undefined;
+          const next = !id || id !== messageId;
+          // Wait for the next message when the provider identifies chunks. A tool
+          // notification interleaved in one message cannot split that message.
+          if (next && pendingStart && !protectedAnswer && !value.trim()) {
+            // Do not reset the stream on a trailing newline if no new answer follows.
+            text += value;
+            queue.push({ type: "assistant.delta", runId, text: value });
+            return;
+          }
+          if (next && pendingStart && !protectedAnswer) commentary();
+          if (next && id && messageId && text.length > boundary && !text.endsWith("\n") && !value.startsWith("\n"))
+            value = "\n\n" + value;
+          if (next) nativePhase = undefined;
+          if (phase === "final_answer") { nativePhase = phase; protectedAnswer = true; }
+          pendingStart = false;
+          messageId = id;
+        }
         text += value;
         queue.push({ type: "assistant.delta", runId, text: value });
       };
@@ -814,14 +853,22 @@ export class AcpAgent {
             threadId,
             turnId: "",
           });
-          if (recovering && !recoveryTool && update.sessionUpdate === "tool_call") {
-            recoveryTool = true;
-            cancel();
-          }
           if (!childUpdate && !object(update._meta)["opencode/child-session"] &&
-            (update.sessionUpdate === "tool_call" || (agy && update.sessionUpdate === "tool_call_update")) && text.slice(boundary).trim()) {
-            boundary = text.length;
-            queue.push({type:"message.phase",runId,threadId,phase:"commentary",source:"inferred"});
+              (update.sessionUpdate === "tool_call" || (agy && update.sessionUpdate === "tool_call_update"))) {
+            const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
+            const known = agy && id && tools.get(id);
+            const finished = update.status === "completed" || update.status === "failed" || update.status === "cancelled";
+            if (agy && id && known !== "finished") tools.set(id, finished ? "finished" : "running");
+            const start = update.sessionUpdate === "tool_call" || update.status === "pending" ||
+              update.status === "in_progress" || (update.status == null && update.rawInput != null);
+            if (!known && start) {
+              if (recovering && !recoveryTool) { recoveryTool = true; cancel(); }
+              if (agy) pendingStart = true;
+              else commentary();
+            } else if (agy && known === "running" && finished && !pendingStart && text.slice(boundary).trim()) {
+              // Preserve an answer already in flight across a background wake and follow-up tools.
+              protectedAnswer = true;
+            }
           }
           // Child output remains native and attributed; it is never the root answer.
           if (
@@ -836,7 +883,7 @@ export class AcpAgent {
               if (agy && typeof update.messageId === "string" &&
                   /^\n⚠\uFE0F? agent executor error: /.test(content.text))
                 warning = { messageId: update.messageId, text: content.text };
-              else emitText(content.text);
+              else emitText(content.text, update);
             } else nonTextMessage = true;
           }
         }),
@@ -1042,6 +1089,9 @@ export class AcpAgent {
         deactivateTools = undefined;
         text = "";
         boundary = 0;
+        tools.clear();
+        messageId = commentId = nativePhase = undefined;
+        pendingStart = protectedAnswer = false;
         response = await sendPrompt([{
           type: "text",
           text: "The previous reply was blank. Give only the missing final answer in the user's language using the results already available. Do not call tools, repeat actions or execute commands. If information is missing, say what is missing.",
@@ -1106,7 +1156,8 @@ export class AcpAgent {
       if (registered) this.active.delete(request.sessionId);
       if (client) this.release(client);
       const final = text.slice(boundary);
-      if (final.trim()) queue.push({type:"message.phase",runId,threadId:context.threadId,phase:"final_answer",source:"inferred"});
+      if (final.trim()) queue.push({ type: "message.phase", runId, threadId: context.threadId,
+        phase: nativePhase ?? "final_answer", source: nativePhase ? "native" : "inferred", ...(messageId ? { itemId: messageId } : {}) });
       queue.push({ type: "model.response", runId, text: final.trim() ? final : text });
       queue.push({ type: "turn.finished", runId, outcome });
     }

@@ -154,6 +154,11 @@ async function handle({ id, method, params, result }) {
   if (method === "session/prompt") {
     const state = sessions.get(params.sessionId);
     const text = params.prompt.map((item) => item.text ?? "").join("\n");
+    if (text.startsWith("replay:")) {
+      const { updates, stopReason = "end_turn" } = JSON.parse(text.slice(7));
+      for (const update of updates) notify(params.sessionId, update);
+      return reply(id, { stopReason });
+    }
     if (text.startsWith("blank-") || text === "/status" || state.blank) {
       const followup = state.blank;
       state.blank = followup ? undefined : text;

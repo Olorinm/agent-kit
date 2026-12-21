@@ -531,3 +531,52 @@ test("model refusal invalidates discovery even during a stale refresh, never ret
   assert.equal(count, 3);
   assert.equal(runs, 2);
 });
+
+test("AGY replays isolate background completions, message boundaries and tools per run", async () => {
+  const root = await workspace(), runtime = configured(root, {}, join(root, "acp.log"));
+  const say = (messageId, text, phase) => ({ sessionUpdate: "agent_message_chunk", messageId, phase, content: { type: "text", text } });
+  const start = toolCallId => ({ sessionUpdate: "tool_call", toolCallId, status: "pending" });
+  const update = (toolCallId, status = "completed") => ({ sessionUpdate: "tool_call_update", toolCallId, status });
+  // Synthetic text, original relative order and step ids. The system update
+  // between body and postscript refers to a much older background command.
+  const replay = (task, step, count) => [
+    start(task), ...Array.from({ length: count }, (_, i) => [start(String(i)), update(String(i))]).flat(),
+    say(String(step), "正文"), update(task), say(String(step + 2), "尾注"),
+  ];
+  try {
+    for (const [name, updates, answer, resets = 0, stopReason] of [
+      ["task-114", replay("task-114", 123, 6), "正文\n\n尾注"],
+      ["task-130", replay("task-130", 136, 3), "正文\n\n尾注"],
+      ["progress", [say("a", "进度"), start("1"), update("1"), say("b", "答")], "答", 1],
+      ["chunks", [say("a", "多"), start("1"), say("a", "块"), update("1"), say("a", "。")], "多块。"],
+      ["unidentified", [say(undefined, "进度"), start("1"), update("1"), say(undefined, "答")], "答", 1],
+      ["empty-suffix", [say("a", "答"), start("1"), update("1"), say("b", "\n")], "答\n"],
+      ["update-only", [say("a", "进度"), update("1", "in_progress"), say("b", "答"), update("1")], "答", 1],
+      ["orphan", [say("a", "答"), update("1"), start("1"), say("b", "尾")], "答\n\n尾"],
+      ["reordered", [start("1"), start("2"), say("a", "答"), update("2"), update("1"), update("2"), say("b", "尾")], "答\n\n尾"],
+      ["duplicate-start", [start("1"), say("a", "答"), start("1"), say("b", "尾")], "答\n\n尾"],
+      ["no-note", [start("1"), say("a", "答"), update("1")], "答"],
+      ["only-note", [start("1"), update("1"), say("b", "尾")], "尾"],
+      ["wake", [start("1"), say("a", "答"), update("1"), start("2"), update("2"), say("b", "尾")], "答\n\n尾"],
+      ["native", [say("a", "进度", "commentary"), say("b", "答", "final_answer"), start("1"), say("c", "尾")], "答\n\n尾", 1],
+      ["native-after", [say("a", "答", "final_answer"), say("b", "进度", "commentary"), say("b", "仍是进度")], "答", 1],
+      ["child", [say("a", "答"), ...[start("1"), say("child", "不要")].map(x => ({ ...x, _meta: { "opencode/child-session": "child" } })), say("a", "好")], "答好"],
+      ["cancel", [start("1"), say("a", "答"), update("1")], "答", 0, "cancelled"],
+    ]) {
+      const events = [];
+      for await (const event of runtime.run({
+        sessionId: "product", runId: name, input: "replay:" + JSON.stringify({ updates, stopReason }), instructions: "", tools: [], mode: "turn",
+        signal: AbortSignal.timeout(15000),
+      })) events.push(event);
+      assert.equal(events.find(event => event.type === "model.response")?.text, answer, name);
+      assert.equal(events.filter(e => e.type === "message.phase" && e.phase === "commentary").length, resets, name);
+      let streamed = "";
+      for (const event of events) {
+        if (event.type === "assistant.delta") streamed += event.text;
+        if (event.type === "message.phase" && event.phase === "commentary" && event.source === "inferred") streamed = "";
+      }
+      assert.equal(streamed, answer, name);
+      if (stopReason) assert.equal(events.at(-1).outcome.status, "cancelled");
+    }
+  } finally { await cleanup(root, runtime); }
+});
