@@ -34,7 +34,7 @@ describe("cancel and steer (ADR 0005 16.2)", () => {
     await turnState(t, turnId, "canceled");
     expect(t.host.cancels).toEqual(["run-1"]);
     const events = await t.events();
-    expect(events.filter((event) => event.kind === "notice" && event.text === "正在停止当前任务。")).toMatchObject([{ turnId }]);
+    expect(events.filter((event) => event.kind === "notice" && event.turnId === turnId)).toMatchObject([{ turnId, code: "cancel_requested", text: "正在停止当前任务。" }]);
     expect(await t.api(`${t.chat}/turns/${enc(turnId)}/cancel`, "alice", "POST", {})).toEqual({ status: 200, data: { status: "already_finished", state: "canceled" } });
     expect(await t.api(`${t.chat}/turns/t-missing/cancel`, "alice", "POST", {})).toEqual({ status: 404, data: { error: "turn_not_found" } });
     expect((await t.api(`${t.chat}/turns/${enc(turnId)}/cancel`, "bob", "POST", {})).status).toBe(404);

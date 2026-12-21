@@ -4,6 +4,9 @@ import type { ExecutionBackend, ExecutionSource } from "./types.js";
 import { DurableStore } from "../communication/store.js";
 import { digest, encodeResult, newTask, statusMessage, terminal } from "./protocol.js";
 
+// The worker wait acknowledgement travels to adapters but never becomes a second chat notice.
+export const cancelReceiptId = (turnId: string) => `cancel:${turnId}`;
+
 interface Claim { id: string; worker: string; revision: number; deferred?: boolean; }
 interface Work { task: Task; input: Message; source: ExecutionSource; revision: number; claim?: Claim; cancelRequested?: boolean; }
 interface Receipt { workId: string; revision: number; worker: string; actions: Record<string, unknown>; }
@@ -182,6 +185,8 @@ export class CliWork implements ExecutionBackend {
   private change(work: Work, state: TaskState, text?: string): void {
     const message = text ? statusMessage(work.task, text) : undefined;
     work.task.status = { state, timestamp: new Date().toISOString(), message };
+    if (message && work.cancelRequested && state === TaskState.TASK_STATE_WORKING)
+      message.messageId = cancelReceiptId(work.task.id);
     if (message) work.task.history.push(message);
     this.fit(work.task);
     this.store.set("cli_work", work.task.id, work);

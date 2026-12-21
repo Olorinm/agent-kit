@@ -1,7 +1,7 @@
 import { Message, SendMessageRequest, TaskState } from "@a2a-js/sdk";
 import { z } from "zod";
 import { digest, key, terminal } from "../execution/protocol.js";
-import { CliWork } from "../execution/work.js";
+import { cancelReceiptId, CliWork } from "../execution/work.js";
 import { ChannelSendError, type ChannelAdapter, type ChannelContext, type ChannelMessage, type ReplyRoute, type ChannelContent, type MediaContent, type AttachmentReference, type RecordedAttachment,
   type NotifyPolicy, type NotifyPurpose } from "./types.js";
 import { DurableStore } from "./store.js";
@@ -458,7 +458,9 @@ export class CommunicationCore {
           const text = task.status.message.parts.filter((part) => part.content?.$case === "text").map((part) => part.content!.value).join("\n");
           if (text) {
             const id = digest(key(task.id, "notice", text));
-            this.outbound(input, { id, purpose: "notice", text, turnId: task.id }, { kind: "notice", turnId: task.id, idempotencyKey: `notice:${id}`, body: { text, level: "info" } });
+            this.outbound(input, { id, purpose: "notice", text, turnId: task.id },
+              task.status.message.messageId === cancelReceiptId(task.id) ? null :
+                { kind: "notice", turnId: task.id, idempotencyKey: `notice:${id}`, body: { text, level: "info" } });
           }
         }
         this.work.ack(eventId);
