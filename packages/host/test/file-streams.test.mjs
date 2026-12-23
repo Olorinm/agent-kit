@@ -3,7 +3,7 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, realpath, readFile, rm, writeFile, symlink, link } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { streamInput, verifiedInput, exportFile } from "../dist/service/files.js";
 
@@ -21,7 +21,11 @@ test("streamed workspace inputs verify before publication and never replace exis
   await save(bytes);
   await save(bytes);
   const path = await verifiedInput(root, "session", file);
-  assert.ok(path.startsWith(join(await realpath(root), ".agent-host", "attachments", "session", file.sha256)));
+  // The Windows temp directory can have both short and long path spellings.
+  assert.equal(
+    await realpath(dirname(path)),
+    await realpath(join(root, ".agent-host", "attachments", "session", file.sha256)),
+  );
   assert.deepEqual(await readFile(path), bytes);
   await writeFile(path, "bad");
   await assert.rejects(save(bytes), /attachment_content_conflict/);
