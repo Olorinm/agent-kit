@@ -7,6 +7,10 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [Unreleased]
 
+## [0.11.0-alpha.40.agy.1] - Local validation build
+
+- Host can run one AGY process per permission runtime and serve product tools in process over loopback HTTP on macOS. The generated launch policy preserves existing session keys and supports a return to per-session stdio.
+
 ## [0.11.0-alpha.40] - 2026-12-23
 
 - Router and Host stream attachments to and from native partners over Host Link with bounded memory and per-direction permissions.

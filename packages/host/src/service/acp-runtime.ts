@@ -123,6 +123,7 @@ export function createAcpServiceRuntime(
       capabilities,
       native: {
         ...native,
+        ...(agent.getTransport(client) && { agyTransport: agent.getTransport(client)! }),
         initialization: agent.getInitialization(client),
         models: (await agent.modelOptions(client, config.cwd, refresh)).map(({ id, name, ...levels }) => ({ id, displayName: name, ...levels })),
       },

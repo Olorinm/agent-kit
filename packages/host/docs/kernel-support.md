@@ -48,3 +48,27 @@ The package does not replace global CLIs, migrate personal login state or provis
 The service preserves attachment bytes and workspace paths for all nine runtimes. Codex, Claude, Pi and OpenClaw have native image input paths; ACP negotiates image/audio/resource input; Hermes uses native image/PDF/file attachment operations. Claude also accepts native PDF document blocks, and Codex accepts native audio items. HTTP fixtures verify bytes at these boundaries and image tool results; installed-consumer tests verify image submission and binary file read/write. Whether a model understands a given attachment depends on the configured provider and model.
 
 See [common API](common-api.md) for native list/history/fork/delete, interaction helpers, settings and controls, and [quickstart](quickstart.md) for installation and readiness diagnostics.
+
+### Antigravity process and tool transport
+
+The service defaults to `agyProcessMode: "per-session"` and `agyToolTransport: "stdio"`.
+For a local macOS runtime, set `agyProcessMode: "single"` and `agyToolTransport: "auto"`.
+Only generated arguments change. Each permission variant owns its own process.
+The logical binding includes the original arguments, cwd, tool definitions, environment
+and external MCP configuration. The launch policy can change between service starts.
+
+Auto selects built-in HTTP for a single Antigravity process with HTTP capability and
+macOS socket inspection available. Other configurations use stdio. Explicit `http`
+requires support. Host checks the loopback TCP tuple against the child PID on each new
+connection. A wrapper must exec the CLI directly. Failed verification rejects the
+request. Failure to obtain the catalogue stops the turn before prompting. Choose
+`stdio` for a wrapper that launches a separate process. Setting only the process mode
+back to `per-session` with `auto` restores the original launch and bridge.
+
+Antigravity 1.5.32 records MCP configuration in its conversation database. Host supplies
+no HTTP bearer credentials. The URL and route header are paired selectors, which
+may persist and are insufficient for access. The native process is trusted to send
+each session to its assigned route. Each tool call uses the active run's callbacks
+and current product authorization. A crashed process invalidates its routes.
+An interrupted call may already have produced effects. Inspect the outcome before
+retrying. Host never replays such calls automatically.

@@ -79,6 +79,7 @@ export class FileBindingStore implements BindingStore {
       throw new Error("Invalid native session configuration identity");
     return {
       threadId: value.threadId,
+      ...("agyRuntimeId" in value && typeof value.agyRuntimeId === "string" ? { agyRuntimeId: value.agyRuntimeId } : {}),
       fingerprint: value.fingerprint,
       ...("instructionsHash" in value && typeof value.instructionsHash === "string" ? { instructionsHash: value.instructionsHash } : {}),
       ...("configurationSessionId" in value

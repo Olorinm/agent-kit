@@ -57,6 +57,7 @@ export type NativeRuntimeConfig = BaseConfig &
       }
     | {
         kernel: "opencode" | "kimi" | "agy" | "dsh";
+        agyLaunch?: import("../acp/agy-launch.js").AgyLaunch;
         options?: Omit<AcpAgentOptions, "command"> & { command?: string };
         effort?: string;
         runOptions?: Pick<
@@ -227,6 +228,8 @@ export function createNativeRuntime(
   const fingerprintConfig: Record<string, unknown> = { ...config, cwd };
   // Administrative transport policy does not change the native thread's tools or instructions.
   delete fingerprintConfig.nativeAccess;
+  // Generated launch policy is independent of the logical profile/permission variant.
+  if (config.kernel === "agy") delete fingerprintConfig.agyLaunch;
   // The owner's list of selectable values is not thread configuration either; a selection is checked on each run.
   delete fingerprintConfig.allowedSettings;
   delete fingerprintConfig.limits;
@@ -409,6 +412,7 @@ export function createNativeRuntime(
         elicitation: { form: {} },
         ...config.options,
         onSessionNotification: forwardSessionNotification,
+        agyLaunch: config.kernel === "agy" ? config.agyLaunch : undefined,
         args: config.options?.args ?? (config.kernel === "agy" ? ["acp", "--process-per-session"] : undefined),
         command,
         compaction,

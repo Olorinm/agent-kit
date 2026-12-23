@@ -35,6 +35,8 @@ const profileSchema = z
     transport: z.literal("acp").optional(),
     command: z.string().min(1).optional(),
     args: z.array(z.string()).optional(),
+    agyProcessMode: z.enum(["single", "per-session"]).optional(),
+    agyToolTransport: z.enum(["auto", "http", "stdio"]).optional(),
     env: z.record(z.string(), z.string()).optional(),
     thread: z.record(z.string(), z.json()).optional(),
     turn: z.record(z.string(), z.json()).optional(),
@@ -88,7 +90,7 @@ const profileSchema = z
       claude: ["command", "env", "native"],
       opencode: ["command", "args", "env", "effort", "config", "additionalDirectories"],
       kimi: ["command", "args", "env", "effort", "config", "additionalDirectories"],
-      agy: ["command", "args", "env", "effort", "config", "additionalDirectories"],
+      agy: ["agyProcessMode", "agyToolTransport", "command", "args", "env", "effort", "config", "additionalDirectories"],
       dsh: ["command", "args", "env", "effort", "config", "additionalDirectories"],
       pi: ["thinkingLevel", "toolApproval", "skillsDirectory"],
       hermes: ["command", "args", "env", "transport", "effort", "fastMode", "config"],
@@ -227,6 +229,15 @@ export function createConfiguredRuntimes(
         native = {
           ...base,
           kernel: profile.kernel,
+          ...(profile.kernel === "agy" && {
+            agyLaunch: {
+              processMode: profile.agyProcessMode,
+              toolTransport: profile.agyToolTransport,
+              runtimeId: profile.id,
+              managedArgs: !(profile.permissionVariant
+                ? config.runtimes.find(base => base.id === profile.permissionVariant!.baseId)?.args : profile.args),
+            },
+          }),
           options,
           effort: profile.effort,
           runOptions: { config: profile.config, additionalDirectories: profile.additionalDirectories?.map(path => resolve(dirname(filename), path)) },

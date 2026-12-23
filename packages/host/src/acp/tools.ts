@@ -13,6 +13,7 @@ export interface HostToolDescriptor {
 }
 /** Product policy and tool execution stay behind this boundary. */
 export interface HostToolBridge {
+  draining?(): boolean;
   descriptors: HostToolDescriptor[];
-  call(name: string, input: unknown, callId: string): Promise<CallToolResult>;
+  call(name: string, input: unknown, callId: string, signal?: AbortSignal): Promise<CallToolResult>;
 }

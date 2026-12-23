@@ -299,7 +299,7 @@ function readErrorCode(error: unknown): string | undefined {
   return typeof code === "string" && code.trim() ? code.trim() : undefined;
 }
 
-async function readJsonBody(
+export async function readJsonBody(
   request: IncomingMessage,
 ): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];

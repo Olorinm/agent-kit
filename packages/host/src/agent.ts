@@ -17,6 +17,7 @@ export interface SessionBinding {
   configurationSessionId?: string;
   /** Last duty accepted by a native ACP session. */
   instructionsHash?: string;
+  agyRuntimeId?: string;
 }
 /** One writer per product session. A store failure prevents starting the turn. */
 export interface BindingStore {

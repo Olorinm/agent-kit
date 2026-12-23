@@ -1,3 +1,5 @@
+import { agyLaunch, type AgyLaunch } from "./agy-launch.js";
+import { AgyHttpBridge } from "./agy-http.js";
 import { SessionManager, sessionPage } from "../sessions.js";
 import { acpPlans } from "../plans.js";
 import { usageEvidence, projectProgress } from "../progress.js";
@@ -60,6 +62,7 @@ export interface AcpRunRequest {
   ): Promise<void>;
 }
 export interface AcpAgentOptions {
+  agyLaunch?: AgyLaunch;
   command: string;
   onSessionNotification?: import("../agent.js").SessionNotificationHandler;
   args?: string[];
@@ -82,6 +85,12 @@ export interface AcpAgentOptions {
 
 /** ACP process/session lifecycle extracted from OpenGrove's AcpCliRuntime. */
 export class AcpAgent {
+  private readonly http = new WeakMap<StdioJsonRpcClient, AgyHttpBridge>();
+  private generation = 0;
+  // Guard the product session even across a client crash or replacement.
+  private readonly draining = new Map<string, () => boolean>();
+  private readonly transport = new WeakMap<StdioJsonRpcClient, { processMode: string; toolTransport: string; generation: number }>();
+  private readonly launch;
   private ready?: Promise<StdioJsonRpcClient>;
   private client?: StdioJsonRpcClient;
   private closed = false;
@@ -240,6 +249,7 @@ export class AcpAgent {
   }
   private sessionManager?: SessionManager;
   constructor(private readonly options: AcpAgentOptions) {
+    this.launch = options.agyLaunch && agyLaunch(options.args, options.agyLaunch);
     this.bindings = options.bindings ?? new MemoryBindingStore();
     // OpenCode 2 exposes MCP servers as Code Mode namespaces; use an identifier
     // that can also be referenced directly from native Code Mode scripts.
@@ -255,7 +265,7 @@ export class AcpAgent {
     if (!this.ready) {
       const client = StdioJsonRpcClient.start({
         command: this.options.command,
-        args: this.options.args ?? ["acp"],
+        args: this.launch?.args ?? this.options.args ?? ["acp"],
         cwd: this.options.cwd,
         env: this.options.env,
       });
@@ -309,6 +319,24 @@ export class AcpAgent {
         if (response.protocolVersion !== 1)
           throw new Error("acp_protocol_version_unsupported");
         this.capabilities.set(client, object(response.agentCapabilities));
+        const launch = this.options.agyLaunch;
+        if (launch && this.launch) {
+          const supported = this.launch.http && !this.options.toolBridgeProvider &&
+            object(response.agentInfo).name === "Antigravity ACP Server" &&
+            object(object(response.agentCapabilities).mcpCapabilities).http === true;
+          const selected = launch.toolTransport ?? "stdio";
+          if (selected === "http" && !supported && !this.options.toolBridgeProvider)
+            throw new Error("agy_http_unsupported");
+          const useHttp = selected !== "stdio" && supported;
+          if (useHttp) {
+            if (!client.processId || client.isClosed()) throw new Error("agy_process_unavailable");
+            this.http.set(client, new AgyHttpBridge(client.processId));
+          }
+          const info = { processMode: this.launch.processMode, toolTransport: useHttp ? "http" : "stdio", generation: ++this.generation };
+          this.transport.set(client, info);
+          if (launch.runtimeId && !this.options.toolBridgeProvider)
+            console.error(JSON.stringify({ event: "agy_transport", runtimeId: launch.runtimeId, ...info }));
+        }
         this.initialization.set(client, response);
         if (this.options.compaction === "opencode" &&
             typeof object(response.agentInfo).version === "string" && !this.isOpenCodeV2(client))
@@ -321,6 +349,7 @@ export class AcpAgent {
       })();
       this.ready = ready;
       client.addCloseHandler(() => {
+        this.http.get(client)?.close();
         if (this.client === client) {
           this.ready = undefined;
           this.client = undefined;
@@ -336,6 +365,8 @@ export class AcpAgent {
     }
     return this.ready;
   }
+
+  getTransport(client: StdioJsonRpcClient) { return this.transport.get(client); }
 
   getCapabilities(client: StdioJsonRpcClient): JsonObject {
     return this.capabilities.get(client) ?? {};
@@ -594,6 +625,8 @@ export class AcpAgent {
     try {
       this.sessionManager?.assertIdle(request.sessionId);
       if (this.active.has(request.sessionId)) throw new Error("session_busy");
+      if (this.draining.get(request.sessionId)?.()) throw new Error("agy_http_tools_draining");
+      this.draining.delete(request.sessionId);
       this.active.set(request.sessionId, controller);
       registered = true;
       signal.throwIfAborted();
@@ -636,7 +669,7 @@ export class AcpAgent {
               mcpServers: request.mcpServers,
               additionalDirectories: request.additionalDirectories,
               command: this.options.command,
-              args: this.options.args,
+              args: this.launch?.identity ?? this.options.args,
               env: this.options.env,
             }),
           )
@@ -652,17 +685,21 @@ export class AcpAgent {
         : agy && typeof firstText === "string" && /^\/compact(?:\s|$)/.test(firstText) ? firstText : undefined;
       if ((request.mode === "compact" || agyCommand) && !binding)
         throw new Error("session_not_found");
+      if (binding?.agyRuntimeId && binding.agyRuntimeId !== this.options.agyLaunch?.runtimeId)
+        throw new Error("session_configuration_changed");
       if (binding && binding.fingerprint !== fingerprint)
         throw new Error("session_configuration_changed");
       const mcpServers = [...(request.mcpServers ?? [])];
       let listed: Promise<void> | undefined;
+      let activate: (() => void) | undefined;
       if (request.tools?.length) {
         const bridge = productToolBridge(request.tools, context, queue);
         // These clients attach the supplied MCP transport on resume. Hermes
         // instead persists the original spec and requires it across forks.
         const branchTransport = this.isOpenCodeV2(client) ||
           object(this.getInitialization(client).agentInfo).name === "Antigravity ACP Server";
-        const toolBinding = await this.bridge.prepare({
+        const http = this.http.get(client);
+        const toolBinding = await (http ?? this.bridge).prepare({
           scope: JSON.stringify({
             sessionId: branchTransport ? request.sessionId : binding?.configurationSessionId ?? request.sessionId,
             fingerprint,
@@ -672,8 +709,14 @@ export class AcpAgent {
         mcpServers.push(toolBinding.mcpServer);
         deactivateTools = () => toolBinding.deactivate(bridge);
         cleanup.push(() => deactivateTools?.());
-        toolBinding.activate(bridge);
-        if (this.isOpenCodeV2(client)) listed = toolBinding.toolsListed;
+        if (http) {
+          activate = () => toolBinding.activate(bridge);
+          cleanup.push(() => {
+            if (bridge.draining?.()) this.draining.set(request.sessionId, bridge.draining);
+          });
+        }
+        else toolBinding.activate(bridge);
+        if (http || this.isOpenCodeV2(client)) listed = toolBinding.toolsListed;
       }
       const opened = this.openedSessions.get(client)!;
       const instructionsHash = createHash("sha256").update(request.instructions ?? "").digest("hex");
@@ -745,7 +788,8 @@ export class AcpAgent {
       const awaitCatalogue = !opened.has(threadId);
       context.threadId = threadId;
       opened.add(threadId);
-      const currentBinding = { ...binding, threadId, fingerprint };
+      const currentBinding = { ...binding, threadId, fingerprint,
+        ...(this.options.agyLaunch?.runtimeId && { agyRuntimeId: this.options.agyLaunch.runtimeId }) };
       await bindingStore.set(request.sessionId, currentBinding);
       if (listed && awaitCatalogue) {
         const ready = AbortSignal.any([signal, AbortSignal.timeout(this.options.controlRequestTimeoutMs ?? 15_000)]);
@@ -753,7 +797,7 @@ export class AcpAgent {
         catch (error) {
           opened.delete(threadId);
           signal.throwIfAborted();
-          throw new Error("opencode_mcp_catalog_unavailable", { cause: error });
+          throw new Error(this.http.has(client) ? "agy_mcp_catalog_unavailable" : "opencode_mcp_catalog_unavailable", { cause: error });
         }
       }
       await this.setModel(client, threadId, request.model, signal);
@@ -1073,6 +1117,7 @@ export class AcpAgent {
         });
       };
       signal.throwIfAborted();
+      activate?.();
       sent = true;
       let response = await sendPrompt(prompt);
       // Antigravity sometimes acknowledges a turn with only a newline. Never replay the
@@ -1153,6 +1198,12 @@ export class AcpAgent {
     } finally {
       for (const remove of cleanup.reverse()) remove();
       controller.abort();
+      if (sent && outcome.outcomeUnknown && client && this.http.has(client)) {
+        const generation = client;
+        this.retire(generation);
+        const pending = this.draining.get(request.sessionId);
+        this.draining.set(request.sessionId, () => !generation.isClosed() || !!pending?.());
+      }
       if (registered) this.active.delete(request.sessionId);
       if (client) this.release(client);
       const final = text.slice(boundary);
