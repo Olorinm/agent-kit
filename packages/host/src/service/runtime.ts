@@ -7,7 +7,7 @@ import type { AgentCapabilities } from "../capabilities.js";
 
 export interface RuntimeTurn {
   /** Local workspace files have already been verified. Link grants never enter model text. */
-  workspaceAttachments?: Array<{ name: string; mediaType: string; path: string }>;
+  workspaceAttachments?: Array<{ name: string; mediaType: string; path: string; size: number; attachmentId: string; sha256: string }>;
   linkFiles?: NonNullable<import("./protocol.js").StartRun["linkFiles"]>;
   publishOutputs?: (ids: string[]) => void;
   settings?: SettingsSelection;

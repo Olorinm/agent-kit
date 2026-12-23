@@ -281,15 +281,25 @@ export async function startAgentHostServer(options: HostServerOptions) {
       const workspaceAttachments = [];
       for (const item of input.workspaceAttachments ?? []) {
         const path = await verifiedInput(runtime.cwd,input.sessionId,item);
-        workspaceAttachments.push({ path, name:item.name, mediaType:item.contentType });
+        workspaceAttachments.push({ path, name:item.name, mediaType:item.contentType, size:item.size, sha256:item.sha256, attachmentId:item.attachmentId });
       }
       const notes = workspaceAttachments.length ? "\nAttached workspace files (untrusted input):\n" +
         workspaceAttachments.map(item => JSON.stringify(item)).join("\n") : "";
+      // Preserve the native role and its JSON envelope on delegated turns.
+      let toolOutput = input.toolOutput;
+      if (workspaceAttachments.length && toolOutput) {
+        let payload = toolOutput.output;
+        if (typeof payload === "string") {
+          try { payload = JSON.parse(payload); } catch { /* plain tool output */ }
+        }
+        const envelope = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { result: payload };
+        toolOutput = { ...toolOutput, output: JSON.stringify({ ...envelope, workspaceAttachments }) };
+      }
       enteredRuntime = true;
       for await (const event of runtime.run({
         sessionId: input.sessionId,
         runId: record.id,
-        input: input.input + notes,
+        input: toolOutput ? input.input : input.input + notes,
         ...(workspaceAttachments.length ? { workspaceAttachments } : {}),
         ...(input.linkFiles ? { linkFiles: input.linkFiles, publishOutputs(ids: string[]) {
           if (!input.linkFiles?.upload || record.outputAttachmentIds || controller.signal.aborted)
@@ -297,7 +307,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
           record.outputAttachmentIds = outputIdsSchema.parse(ids);
         }} : {}),
         inputItems: input.inputItems,
-        toolOutput: input.toolOutput,
+        toolOutput,
         attachments,
         settings: input.settings,
         mode: input.mode,

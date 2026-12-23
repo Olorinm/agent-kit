@@ -299,6 +299,23 @@ export class WorkSessions {
       throw new WorkError("attachment_not_found",404);
     return service.share(this.owner,this.agentId,final,ids,recipient.personId);
   }
+  /** Re-delegate a live event attachment visible to this exact running conversation. */
+  shareAttachment(runId: string, attachmentId: string, target: WorkSessions, reference: string) {
+    const { service, recipient } = this.destination(target, reference);
+    const binding = this.store.entries<RunBinding>("communication_runs")
+      .find(({ value }) => value.phase === "running" && value.runId === runId)?.value;
+    if (!binding || this.work.inspect(binding.claimId).cancelRequested)
+      throw new WorkError("attachment_export_denied", 403);
+    const ledger = this.communication.ledger;
+    const turn = ledger.turn(binding.taskId);
+    const row = ledger.store.db.prepare("SELECT event_id FROM ledger_attachments WHERE attachment_id=?").get(attachmentId);
+    const event = row && ledger.event(String(row.event_id));
+    const origin = turn?.originEventId && ledger.event(turn.originEventId);
+    if (!turn || !origin || !event || event.body.redacted || origin.body.redacted ||
+        (event.sessionKey !== turn.sessionKey && origin.body.attachmentSource !== event.eventId))
+      throw new WorkError("attachment_not_found", 404);
+    return service.share(this.owner, this.agentId, event.eventId, [attachmentId], recipient.personId)[0]!;
+  }
   async stageFile(runId:string, path:string, contentType:string, target:WorkSessions, reference:string) {
     const {service,recipient} = this.destination(target,reference);
     if (!(this.host instanceof HttpAgentHost) || !/^[a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,96}$/.test(contentType))

@@ -58,8 +58,20 @@ try {
     runtimes: [
       {
         ...runtime,
-        async *run({ runId, workspaceAttachments }) {
-          if (workspaceAttachments) saved = workspaceAttachments[0].path;
+        inputItems: true,
+        async *run({ runId, workspaceAttachments, toolOutput, input }) {
+          if (workspaceAttachments) {
+            saved = workspaceAttachments[0].path;
+            assert.equal(input, "");
+            assert.equal(JSON.parse(toolOutput.output).workspaceAttachments[0].path, saved);
+            assert.equal(JSON.parse(toolOutput.output).message, "transfer");
+            const id = workspaceAttachments[0].attachmentId;
+            await until(() => localWork.get("back").runId === runId);
+            const fresh = localWork.shareAttachment(runId, id, remoteWork, "another");
+            assert.notEqual(fresh.attachmentId, id);
+            assert.equal(fresh.sha256, sha);
+            assert.throws(() => localWork.shareAttachment(runId, "bogus", remoteWork, "another"), /attachment_not_found/);
+          }
           else {
             original = runId;
             await pending;

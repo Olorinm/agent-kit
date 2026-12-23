@@ -83,7 +83,7 @@ export const startRunSchema = z
     if ((value.linkFiles && value.workspaceAttachments) || (files.length && (value.attachments.length || value.mode === "compact")) ||
         files.reduce((n, item) => n + item.size, 0) > 512 * 1024 ** 2)
       ctx.addIssue({ code: "custom", message: "invalid_file_batch" });
-    if (value.toolOutput && (files.length || value.input.length || value.inputItems?.length || value.attachments.length || value.mode === "compact"))
+    if (value.toolOutput && (value.linkFiles || value.input.length || value.inputItems?.length || value.attachments.length || value.mode === "compact"))
       ctx.addIssue({ code: "custom", message: "tool_output_requires_standalone_turn" });
     if (
       new Set(value.tools.map((tool) => `${tool.namespace ?? ""}/${tool.name}`))

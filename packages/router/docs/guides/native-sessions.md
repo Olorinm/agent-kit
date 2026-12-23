@@ -63,7 +63,9 @@ For product-managed delegation, authorize the source and destination before obta
 The following operations require the same owner and attachment service. Keep control of the destination reference.
 
 1. Call `await source.stageFile(activeRunId, relativePath, contentType, target, reference)` for each local file.
-   The local Host must enable workspace files. For returned files use
+   The local Host must enable workspace files. For a previously bound file, call
+   `source.shareAttachment(activeRunId, attachmentId, target, reference)` in the same conversation or with an
+   explicitly quoted source. The source event must still be live. For returned files use
    `source.shareResult(completedEventId, target, reference, ids)` with IDs from `source.get(completedEventId).outputAttachments`.
    Both operations issue fresh references scoped to the receiving agent and delegation.
 2. Call `await target.preflightDelegation(reference, ids)` with the new IDs before creating a ticket.
