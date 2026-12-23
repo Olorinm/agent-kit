@@ -78,6 +78,8 @@ export const routerApiReference: RouterApiRoute[] = [
   route("POST", `${root}/host-links/pairing-codes`, "owner", "Create a single-use pairing code (one hour) that links a machine's Agent Host to an agent.", hostLinkCodeRequest),
   route("DELETE", `${root}/host-links/:linkId`, "manage", "Revoke a host link: its device credential stops working and its connection is closed."),
   route("POST", HOST_LINK_ENROLL_PATH, "owner", "Exchange a pairing code for a device credential; the code is the only authentication.", hostLinkEnrollRequest),
+  route("GET", `${root}/host-links/files/:grantId`, "read", "Stream one granted input with the linked device credential."),
+  route("PUT", `${root}/host-links/files/:grantId`, "chat", "Upload one raw output with device authentication, size, type, X-File-Name and X-Sha256."),
   route("GET", HOST_LINK_SOCKET_PATH, "read", "WebSocket upgrade for a linked Agent Host, authenticated by its device credential; not a plain HTTP request."),
 
   route("GET", communication, "read", "Channel and Host status of the agent: connections, inbox, outbox and pending calls."),

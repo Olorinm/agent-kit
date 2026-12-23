@@ -46,6 +46,19 @@ export const attachmentSchema = z
   })
   .strict();
 export type RunAttachment = z.infer<typeof attachmentSchema>;
+export const streamFileSchema = z.object({
+  attachmentId: z.string().regex(/^at_[0-9A-Z]{26}$/),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  size: z.number().int().min(0).max(256 * 1024 ** 2),
+  contentType: z.string().min(1).max(161),
+  name: z.string().min(1).max(255),
+}).strict();
+const grant = z.string().regex(/^[a-f0-9]{48}$/);
+const linkFilesSchema = z.object({
+  send: z.boolean(), receive: z.boolean(),
+  inputs: z.array(streamFileSchema.extend({ grantId: grant })).max(16), upload: grant.optional(),
+}).strict();
+export const outputIdsSchema = z.array(z.string().regex(/^at_[0-9A-Z]{26}$/)).max(16);
 export const startRunSchema = z
   .object({
     sessionId: idSchema,
@@ -55,6 +68,8 @@ export const startRunSchema = z
     input: z.string().max(1_000_000),
     inputItems: z.array(z.record(z.string(), z.json())).max(1000).optional(),
     toolOutput: z.object({ name: z.string().min(1), namespace: z.string().optional(), output: z.json(), retain: z.boolean().optional() }).catchall(z.json()).optional(),
+    workspaceAttachments: z.array(streamFileSchema).max(16).optional(),
+    linkFiles: linkFilesSchema.optional(),
     attachments: z.array(attachmentSchema).max(30).default([]),
     context: z.union([z.string(), z.record(z.string(), z.json())]).optional(),
     tools: z.array(toolSchema).max(100).default([]),
@@ -64,7 +79,11 @@ export const startRunSchema = z
   })
   .strict()
   .superRefine((value, ctx) => {
-    if (value.toolOutput && (value.input.length || value.inputItems?.length || value.attachments.length || value.mode === "compact"))
+    const files = value.linkFiles?.inputs ?? value.workspaceAttachments ?? [];
+    if ((value.linkFiles && value.workspaceAttachments) || (files.length && (value.attachments.length || value.mode === "compact")) ||
+        files.reduce((n, item) => n + item.size, 0) > 512 * 1024 ** 2)
+      ctx.addIssue({ code: "custom", message: "invalid_file_batch" });
+    if (value.toolOutput && (files.length || value.input.length || value.inputItems?.length || value.attachments.length || value.mode === "compact"))
       ctx.addIssue({ code: "custom", message: "tool_output_requires_standalone_turn" });
     if (
       new Set(value.tools.map((tool) => `${tool.namespace ?? ""}/${tool.name}`))
@@ -82,7 +101,7 @@ export const startRunSchema = z
     if (
       value.mode === "turn" &&
       !value.input.trim() &&
-      !value.attachments.length && !value.inputItems?.length && !value.toolOutput
+      !files.length && !value.attachments.length && !value.inputItems?.length && !value.toolOutput
     )
       ctx.addIssue({ code: "custom", message: "input_required" });
   });
@@ -105,6 +124,7 @@ export const runSchema = z
     status: z.enum(["running", "completed", "cancelled", "failed"]),
     outcome: outcomeSchema.optional(),
     answer: z.string(),
+    outputAttachmentIds: outputIdsSchema.optional(),
     outputAvailable: z.boolean(),
     sequence: z.number().int().nonnegative(),
     /** Highest sequence of a durable event dropped by the safety cap. */

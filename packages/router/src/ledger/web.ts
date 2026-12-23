@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import express from "express";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import { attachmentRoutes } from "./blobs-web.js";
-import type { OwnerAttachments } from "./blobs-hub.js";
+import { ATTACHMENT_LIMITS, type OwnerAttachments } from "./blobs-hub.js";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
 import { digest } from "../execution/protocol.js";
@@ -48,12 +48,12 @@ export interface WebLedgerDependencies {
 const credentials = (req: IncomingMessage): OwnerRequest => ({ headers: Object.fromEntries(["authorization", "cf-access-jwt-assertion"]
   .flatMap((name) => req.headers[name] === undefined ? [] : [[name, req.headers[name]]])) });
 const baseLimits = { textBytes: 24_000, eventBytes: 256 * 1024, historyPage: LIMITS.pageEvents, historyBytes: LIMITS.pageBytes,
-  attachmentBytes: 25 * 1024 * 1024, attachmentsPerMessage: 10, socketsPerPerson: 10, sendsPerMinute: 60 };
+  attachmentBytes: ATTACHMENT_LIMITS.uploadBytes, attachmentMessageBytes: ATTACHMENT_LIMITS.messageBytes, attachmentsPerMessage: ATTACHMENT_LIMITS.perMessage, socketsPerPerson: 10, sendsPerMinute: 60 };
 /** Request bodies of the web routes; `api-reference.ts` publishes them as JSON Schema. */
 export const emptyRequest = z.object({}).strict();
 export const sendRequest = z.object({
   idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/), text: z.string().max(1_000_000),
-  attachments: z.array(z.string().min(1).max(128)).max(10).optional(),
+  attachments: z.array(z.string().min(1).max(128)).max(ATTACHMENT_LIMITS.perMessage).optional(),
   mentions: z.object({ agentIds: z.array(z.string().min(1).max(128)).max(50), all: z.boolean().optional() }).strict().optional(),
   replyTo: z.string().min(1).max(64).optional(),
 }).strict();

@@ -2,10 +2,12 @@ import { checkOutbound, type OutboundGuard } from "./outbound.js";
 import { z } from "zod";
 import { ChannelHttpError } from "../http.js";
 import type { HostTool } from "./tools.js";
+import type { AttachmentMeta } from "../ledger/blobs-hub.js";
 import type { MediaContent } from "../communication/types.js";
 
 const run = z.object({ id: z.string().min(1), sessionId: z.string().min(1), runtimeId: z.string().min(1),
   status: z.enum(["running", "completed", "cancelled", "failed"]), answer: z.string(),
+  outputAttachmentIds: z.array(z.string().regex(/^at_[0-9A-Z]{26}$/)).max(16).optional(),
   outcome: z.object({ status: z.string(), error: z.string().optional(), outcomeUnknown: z.boolean().optional() }).optional() }).passthrough();
 export type HostRun = z.infer<typeof run>;
 export interface HostCall { id: string; runId: string; kind: string; name: string; namespace?: string; input: unknown; status: string; deadlineAt: string; result?: unknown; createdAt?: string; nativeCallId?: string; }
@@ -16,7 +18,9 @@ export interface HostAdmission {
   toolGrants?: { business?: boolean | undefined; feishu?: boolean | undefined; connectedApps?: { connections: string[]; operations?: string[] | undefined } | undefined } | undefined;
   expiresAt?: string | undefined; maxToolCalls?: number | undefined;
 }
+export type FileInput = AttachmentMeta & { open(): Promise<import("node:stream").Readable> };
 export interface HostStartInput {
+  files?: FileInput[];
   sessionId: string; runtimeId: string; instructions: string; input: string;
   requestKey?: string; context?: unknown; tools?: HostTool[]; attachments?: MediaContent[];
   inputItems?: Record<string, unknown>[]; settings?: Record<string, unknown>; mode?: "turn" | "compact";
@@ -33,7 +37,7 @@ export interface NativeSessionInput {
 /** How Router reaches a Host's v1 operations: plain HTTP (`ServiceHttp`) or a connection the Host opened. */
 export interface HostTransport {
   readonly baseUrl: string;
-  request(path: string, options?: { body?: unknown }): Promise<any>;
+  request(path: string, options?: { body?: unknown; upload?: { body: import("node:stream").Readable; size: number }; download?: boolean }): Promise<any>;
 }
 /** Code of the `ChannelHttpError` (503) a Host raises only for a request that provably never left Router. */
 export const HOST_OFFLINE = "host_offline";
@@ -42,6 +46,9 @@ export interface HostPort {
   supportsRunLookup?: boolean;
   /** Messages only: a run is sent without instructions, tools, native input items or tool output. */
   restricted?: boolean;
+  streamFiles?: boolean;
+  preflightFiles?(files: AttachmentMeta[]): Promise<void>;
+  claimOutputs?(run: HostRun, requestKey: string): AttachmentMeta[];
   /** Set on a Host that connects to Router by itself; false while it is not connected. Work waits in the queue meanwhile. */
   online?(): boolean;
   connect(): Promise<void>;
@@ -73,23 +80,26 @@ export interface HostPort {
 export class HostRuns implements HostPort {
   readonly identity: string;
   supportsRunLookup = false;
+  streamFiles = false;
   get guarded() { return !!this.guard; }
   constructor(readonly http: HostTransport, private readonly guard?: OutboundGuard) { this.identity = http.baseUrl.replace(/\/$/, ""); }
   async connect(): Promise<void> {
     const health = await this.http.request("/v1/health");
     if (health.protocolVersion !== 1) throw new Error("unsupported_host_protocol");
+    this.streamFiles = health.capabilities?.streamFiles === true;
     this.supportsRunLookup = health.capabilities?.runIdempotency === true;
   }
   async start(input: HostStartInput, beforeDispatch?: () => void): Promise<HostRun> {
-    const { admission: _admission, ...request } = input;
+    const { admission: _admission, files, ...request } = input;
+    if (files?.length) throw new ChannelHttpError(422, "attachments_unsupported");
     if (request.requestKey !== undefined && !this.supportsRunLookup)
       throw new ChannelHttpError(409, "host_run_idempotency_unsupported");
     const body = this.guard ? structuredClone(request) : request;
     if (this.guard) {
       await checkOutbound(this.guard, { phase: "dispatch", operation: "agent.message",
         source: _admission?.kind ?? "channel", payload: body });
-      beforeDispatch?.();
     }
+    beforeDispatch?.();
     return run.parse(await this.http.request("/v1/runs", { body }));
   }
   async findRun(runtimeId: string, requestKey: string): Promise<HostRun | null> {
@@ -137,6 +147,27 @@ export class HttpAgentHost extends HostRuns {
   constructor(http: HostTransport, guard?: OutboundGuard) {
     if (guard) throw new Error("guard_requires_linked_host");
     super(http);
+  }
+  override async start(input: HostStartInput, beforeDispatch?: () => void) {
+    const {files, ...run} = input;
+    if (!files?.length) return super.start(run,beforeDispatch);
+    if (!this.streamFiles) throw new ChannelHttpError(422,"attachments_unsupported");
+    const workspaceAttachments: AttachmentMeta[] = [];
+    for (const {open,...meta} of files) {
+      const query = new URLSearchParams({runtimeId:input.runtimeId,sessionId:input.sessionId,
+        attachmentId:meta.attachmentId,name:meta.name,contentType:meta.contentType,sha256:meta.sha256});
+      const body = await open();
+      try {
+        const ack = await this.http.request("/v1/attachments?" + query, {upload:{body,size:meta.size}});
+        if (!ack?.ok || ack.sha256 !== meta.sha256) throw new ChannelHttpError(422,"sha256_mismatch");
+        workspaceAttachments.push(meta);
+      } finally { body.destroy(); }
+    }
+    const request = {...run,workspaceAttachments};
+    return super.start(request,beforeDispatch);
+  }
+  async exportAttachment(runtimeId:string, runId:string, path:string): Promise<{size:number;body:import("node:stream").Readable}> {
+    return this.http.request("/v1/attachments/export?" + new URLSearchParams({runtimeId,runId,path}),{download:true});
   }
   async discoverRuntime(runtimeId: string) { return this.http.request("/v1/runtimes/discover", { body: { runtimeId } }); }
   async nativeSessions(input: NativeSessionInput) { return this.http.request("/v1/native-sessions", { body: input }); }

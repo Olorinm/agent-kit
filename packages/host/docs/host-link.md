@@ -41,7 +41,7 @@ again or delete `link.json`.
 | --- | --- |
 | Check the service | `GET /v1/health` |
 | See the linked runtime | `GET /v1/runtimes`, `POST /v1/runtimes/inspect` (that runtime only, without its working directory) |
-| Send a message | `POST /v1/runs` with `sessionId`, `runtimeId`, `input`, and optionally `attachments`, `requestKey`, `context`, `settings`, `mode`, `timeoutMs` |
+| Send a message | `POST /v1/runs` with `sessionId`, `runtimeId`, `input`, and optionally `linkFiles` or legacy `attachments`, `requestKey`, `context`, `settings`, `mode`, `timeoutMs` |
 | Follow a run | `GET /v1/runs/:id`, `GET /v1/runs/by-request`, `GET /v1/runs/:id/events` |
 | Control a run | `POST /v1/runs/:id/cancel`, `POST /v1/runs/:id/steer` |
 | Answer approvals and questions | `GET /v1/runs/:id/calls`, `POST /v1/runs/:id/calls/:callId/result` |
@@ -49,7 +49,15 @@ again or delete `link.json`.
 Everything else answers `403 link_route_not_allowed`: workspace files, native session management, the native
 extension, runtime discovery, the session and run lists, and the relay.
 
-Check `GET /v1/health` before sending attachments. Only `capabilities.linkAttachments: true` accepts them.
+A runtime can set `ServiceRuntime.linkFileStreams = true` to advertise `capabilities.streamFiles`.
+Its adapter receives `turn.linkFiles` with scoped input and output grants. Download each input from
+`GET /host-links/files/<grantId>` relative to the Router API base. Upload outputs sequentially to
+`PUT /host-links/files/<upload>` with the device Bearer credential, using fixed-length raw HTTP bodies.
+Verify size and SHA-256, then call `turn.publishOutputs(ids)` once in upload order before the turn finishes.
+Keep grants and credentials out of model input. Limits are 256 MiB each, 16 files and 512 MiB per batch.
+The Router guide covers [headers, retries and policy](../../router/docs/guides/host-links.md#managed-file-transfers).
+
+The following limits apply to legacy inline attachments. Check `GET /v1/health` before sending them. Only `capabilities.linkAttachments: true` accepts them.
 Each entry has a name, media type and base64 data, with the same limits as HTTP runs (30 files, 30 MiB total).
 Host chooses the destination. A sender cannot supply a filesystem path or use a workspace file route.
 

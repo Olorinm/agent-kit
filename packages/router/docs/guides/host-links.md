@@ -47,9 +47,9 @@ address. Client addresses follow `trustedProxies`; behind a reverse proxy that i
 shares the proxy's address and its lockout.
 
 The socket is opened with `Authorization: Bearer <credential>`; an unknown or revoked credential answers `401` to the
-upgrade. A device credential (`ahl_...`) is never accepted as an owner token. These two routes are the only ones a
-machine can reach without an owner: a deployment that puts an identity-aware proxy in front of Router must let them
-through unauthenticated.
+upgrade. A device credential (`ahl_...`) is never accepted as an owner token. A proxy in front of Router must pass enrollment, the socket upgrade and
+the scoped file routes below to Router without requiring an owner login. Preserve the device Authorization header
+and stream file bodies without buffering or transforming them.
 
 ## The link socket
 
@@ -118,13 +118,41 @@ A new pairing has a new `linkId`, so a new binding. An agent that already has ru
 - A submission whose answer was lost becomes `unknown`, as with any Host. After the reconnect Router looks it up by
   its `requestKey` and binds the run if the Host has it. It is never sent a second time. If the Host does not have
   it, the turn stays `unknown` until the owner closes it.
-- Before sending attachment bytes Router checks `GET /v1/health` for `capabilities.linkAttachments: true`.
-  If absent or false, the whole message fails with a notice. Each file carries `name`, `mediaType` and base64
-  `data`. Host accepts up to 30 files and 30 MiB total decoded bytes.
+- Managed file deliveries require `capabilities.streamFiles: true` on the current connection. If the runtime
+  lacks this capability, file delivery fails. A managed link never falls back to inline bytes.
 - Input that no person wrote (delegated or scheduled work) reaches a linked Host as the text of its JSON object
   (`{ from, message }`), never as a native tool output.
 - `context` of a linked run is `{ agentId, conversationId, source }`, where `source` names the channel sender or the
   admission that produced the input.
+
+## Managed file transfers
+
+Set `ServiceDependencies.linkFilePolicy` for the product. It receives `{ owner, agentId, id }` where `id` is the
+device link ID. Authorize each direction by the stable agent ID. Return `{ revision, send, receive, check }`.
+Both directions default to disabled. Change the revision whenever permissions or scanning rules change.
+`send` means Router to linked Host. `receive` means linked Host to Router. The regular message guard still runs.
+
+The async `check({ direction, phase, files })` must return `"allow"` or throw. Each snapshot includes a temporary
+local `path` valid only during the callback. Inspect actual contents and apply a bounded timeout. Reject unknown
+formats. Router checks outgoing files at preflight and again before dispatch, and each incoming file after
+digest verification before admission. Never put paths, credentials or grant IDs in prompts or application logs.
+
+The run contains `linkFiles: { send, receive, inputs, upload? }`. Each input includes `grantId`, `attachmentId`,
+`name`, `contentType`, `size` and `sha256`. Use the configured Router base URL ending in `/_agent-router/v1`
+and the same Bearer device credential as the socket. Keep the connection online. Reject redirects.
+
+- `GET /host-links/files/<grantId>` streams raw bytes with `Content-Length` and `X-Sha256`. Verify both.
+- `PUT /host-links/files/<upload>` sends one raw file. Supply `Content-Length`, a bare MIME `Content-Type`,
+  `X-Sha256` (64 lowercase hex digits), `X-File-Name` (URI-component encoded basename) and `X-File-Index`
+  (zero based). Use a fixed length and no compression. Expect HTTP 201, `{ ok: true, sha256 }` and
+  `X-Attachment-Id`. Verify the digest before collecting that ID. Upload sequentially and restart a corrected
+  batch at index zero. A successful replacement discards the previous suffix from the pending result.
+- Call `turn.publishOutputs(ids)` once with the ordered IDs before completing the turn. Router verifies the
+  exact batch against the link, request, session and completed run. Only then are files bound to the final event.
+
+Each direction supports 16 files, 256 MiB per file and 512 MiB in total per message. Grants expire after one
+hour and can be invalidated earlier by revocation, cancellation, completion or a policy change. Keep the adapter
+and device credential on the trusted side of any relay. A relay needs only file metadata and the raw stream.
 
 ## Verification
 

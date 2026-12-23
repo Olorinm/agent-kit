@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { LinkFilePolicy } from "../src/server.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -19,6 +21,7 @@ const device = { deviceName: "Workstation", platform: "win32", runtime: { id: "l
 /** What a linked Agent Host answers, scripted: runs stay `running` until the test finishes them. */
 class FakeHost {
   linkAttachments?: boolean;
+  streamFiles?: boolean;
   starts: any[] = [];
   runs = new Map<string, any>();
   calls = new Map<string, any[]>();
@@ -29,7 +32,7 @@ class FakeHost {
   handle(method: string, path: string, body: any, drop: () => void): { status: number; body: unknown } | undefined {
     this.seen.push(`${method} ${path.split("?")[0]}`);
     const url = new URL(path, "http://host.local"), [, , area, id, action, callId] = url.pathname.split("/");
-    if (path === "/v1/health") return { status: 200, body: { ok: true, protocolVersion: 1, capabilities: { runIdempotency: true, linkAttachments: this.linkAttachments } } };
+    if (path === "/v1/health") return { status: 200, body: { ok: true, protocolVersion: 1, capabilities: { runIdempotency: true, streamFiles:this.streamFiles, linkAttachments: this.linkAttachments } } };
     if (path === "/v1/runtimes") return { status: 200, body: { runtimes: [{ id: "local" }] } };
     if (area !== "runs") return { status: 403, body: { error: "link_route_not_allowed" } };
     if (method === "POST" && !id) {
@@ -228,11 +231,11 @@ describe("host link connection", () => {
 });
 
 /** A Router with its HTTP app, one agent of alice's and a helper that speaks as either owner. */
-async function service(guard?: OutboundGuard) {
+async function service(guard?: OutboundGuard, policy?: LinkFilePolicy) {
   const stateDir = mkdtempSync(join(tmpdir(), "router-host-links-"));
   cleanup.push(() => rmSync(stateDir, { recursive: true, force: true }));
   const router = createRouter({ serverName: "example.test", publicUrl: "https://example.test/_agent-router/v1", stateDir },
-    { dependencies: { outboundGuard: t => t.external ? guard : undefined, authenticate: async (token) => { if (token === "alice") return alice; if (token === "bob") return bob; throw new Error("bad_credentials"); } } });
+    { dependencies: { ...(policy && {linkFilePolicy:policy}), outboundGuard: t => t.external ? guard : undefined, authenticate: async (token) => { if (token === "alice") return alice; if (token === "bob") return bob; throw new Error("bad_credentials"); } } });
   const server = router.app.listen(0, "127.0.0.1");
   server.on("upgrade", (req, socket, head) => { if (!router.upgrade(req, socket, head)) socket.destroy(); });
   await new Promise<void>((r) => server.once("listening", r));
@@ -319,8 +322,8 @@ describe("a Host that is not connected", () => {
 
 describe("work for a linked Host", () => {
   /** An agent whose Host is a link, configured the way a product does it when the link enrolls. */
-  async function linked(guard?: OutboundGuard) {
-    const context = await service(guard), { router, agent } = context;
+  async function linked(guard?: OutboundGuard, policy?: LinkFilePolicy) {
+    const context = await service(guard,policy), { router, agent } = context;
     router.hostLinks.subscribe((event) => event.type === "enrolled"
       ? router.connections.edit(event.owner, event.link.agentId, (config) => { config.host = { binding: event.binding, runtimeId: event.link.runtime.id, instanceName: "channel-host", instructions: "You are configured in the cloud." }; })
       : undefined);
@@ -331,6 +334,114 @@ describe("work for a linked Host", () => {
     const phases = () => (extension!.status() as { host: { error: string | null; runs: Array<{ phase: string }> } }).host;
     return { ...context, credential, extension: extension!, submit, phases, get: (eventId: string) => extension!.sessions!.get(eventId) };
   }
+  it("streams raw files in both directions, binds output and isolates delegation grants", async () => {
+    const checks: string[] = [];
+    let revision = "a";
+    const t = await linked(undefined, () => ({send:true,receive:true,revision,check:async check => {
+      checks.push(check.direction + ":" + check.phase);
+      expect(check.files[0]?.path).toBeTruthy();
+      return "allow";
+    }}));
+    const remote = new FakeHost(); remote.streamFiles = true;
+    await connect(t.port,t.credential,remote).ready;
+    const base = "http://127.0.0.1:" + t.port + root;
+    const bytes = Buffer.from([0,10,255,13,0,28]);
+    const sha = createHash("sha256").update(bytes).digest("hex");
+    const upload = await fetch(base + "/web/attachments",{method:"POST",body:bytes,
+      headers:{authorization:"Bearer alice","x-file-name":"clip.mp4","content-type":"video/mp4"}});
+    expect(upload.status).toBe(201);
+    const id = (await upload.json() as any).attachmentId;
+    const work = t.extension.sessions!;
+    await work.submit({eventId:"media",input:"review",attachments:[id],
+      admission:{kind:"owner",owner:alice,agentId:t.agent.id,reference:"media"}});
+    const start = await until(() => remote.starts[0],Boolean);
+    expect(start.attachments).toBeUndefined();
+    expect(start.linkFiles.inputs[0]).toMatchObject({sha256:sha,size:bytes.length});
+    expect(checks).toEqual(["send:preflight","send:dispatch"]);
+    const url = (grant:string) => base + "/host-links/files/" + grant;
+    const get = url(start.linkFiles.inputs[0].grantId), put = url(start.linkFiles.upload);
+    const headers = {authorization:"Bearer " + t.credential};
+    expect((await fetch(get)).status).toBe(403);
+    expect((await fetch(get,{headers:{authorization:"Bearer alice"}})).status).toBe(403);
+    expect((await fetch(put,{headers})).status).toBe(403);
+    const downloaded = await fetch(get,{headers});
+    expect(downloaded.status).toBe(200);
+    expect(Buffer.from(await downloaded.arrayBuffer())).toEqual(bytes);
+    const send = (name:string, hash=sha, index=0) => fetch(put,{method:"PUT",body:bytes,
+      headers:{...headers,"x-file-index":String(index),"content-type":"video/mp4","x-sha256":hash,"x-file-name":encodeURIComponent(name)}});
+    expect((await send("../oops")).status).toBe(422);
+    expect((await send(".env")).status).toBe(422);
+    expect((await send("video.mp4","0".repeat(64))).status).toBe(422);
+    revision = "b";
+    expect((await send("video.mp4")).status).toBe(403);
+    revision = "a";
+    expect((await send("old.mp4")).status).toBe(201);
+    expect((await send("../oops",sha,1)).status).toBe(422);
+    const answer = await send("video.mp4");
+    expect(answer.status).toBe(201);
+    expect(await answer.json()).toEqual({ok:true,sha256:sha});
+    const output = answer.headers.get("x-attachment-id");
+    expect(checks.at(-1)).toBe("receive:dispatch");
+    remote.runs.get("run-1").outputAttachmentIds = [output];
+    remote.finish(1,"");
+    const result = await until(() => t.get("media"),v => v.status === "completed" || v.status === "failed");
+    expect(result).toMatchObject({status:"completed",outputAttachments:[{attachmentId:output,sha256:sha}]});
+    expect(result.answer).toContain("video.mp4");
+    expect((await send("video.mp4")).status).toBe(403);
+    const target = await t.router.service.create(alice,"second");
+    const second = t.router.hostLinks.enroll({code:t.router.hostLinks.createCode(alice,target.id).code,...device},"d");
+    const peer = new FakeHost(); peer.streamFiles=true;
+    await connect(t.port,second.credential,peer).ready;
+    const dest = (await until(async () => (await t.router.service.runtime(target.id)).extension?.sessions,Boolean))!;
+    expect(() => work.shareResult("media",dest,"return",[id])).toThrow("attachment_not_found");
+    const [copy] = work.shareResult("media",dest,"return",[output]);
+    expect(copy!.attachmentId).not.toBe(output);
+    const back = {eventId:"return",input:"response",delegatedAttachments:[copy!.attachmentId],
+      admission:{kind:"delegation" as const,owner:alice,agentId:target.id,reference:"return"}};
+    await expect(dest.submit({...back,admission:{...back.admission,reference:"wrong"}})).rejects.toThrow("attachment_not_found");
+    await expect(work.preflightDelegation("return",back.delegatedAttachments)).rejects.toThrow("attachment_not_found");
+    await dest.submit(back);
+    const received = await until(() => peer.starts[0],Boolean);
+    expect(received.linkFiles.inputs[0].sha256).toBe(sha);
+    const other = url(received.linkFiles.inputs[0].grantId);
+    expect((await fetch(other,{headers})).status).toBe(403);
+    await dest.cancel("return");
+    await until(() => dest.get("return"),v=>v.status==="canceled");
+    expect((await fetch(other,{headers:{authorization:"Bearer "+second.credential}})).status).toBe(403);
+  },45000);
+
+  it("does not expose file grants when the embedding product has no policy", async () => {
+    const t = await linked(), host = new FakeHost(); host.streamFiles = true;
+    await connect(t.port,t.credential,host).ready;
+    await t.submit("plain","hello");
+    const input = await until(()=>host.starts[0],Boolean);
+    expect(input.linkFiles).toEqual({send:false,receive:false,inputs:[]});
+    await expect(t.extension.sessions!.host.preflightFiles!([])).rejects.toThrow("policy_block");
+  });
+  it("denies a file at dispatch even after preflight allowed it", async () => {
+    const t = await linked(undefined, () => ({
+      revision: "a", send: true, receive: false,
+      check: async ({ phase }) => {
+        if (phase === "dispatch") throw new OutboundBlockedError("policy_block");
+        return "allow";
+      },
+    }));
+    const remote = new FakeHost();
+    remote.streamFiles = true;
+    await connect(t.port, t.credential, remote).ready;
+    const upload = await fetch("http://127.0.0.1:" + t.port + root + "/web/attachments", {
+      method: "POST", body: Buffer.from("blocked"),
+      headers: { authorization: "Bearer alice", "x-file-name": "clip.mp4", "content-type": "video/mp4" },
+    });
+    expect(upload.status).toBe(201);
+    await t.extension.sessions!.submit({
+      eventId: "media", input: "review", attachments: [(await upload.json() as any).attachmentId],
+      admission: { kind: "owner", owner: alice, agentId: t.agent.id, reference: "media" },
+    });
+    expect(await until(() => t.get("media"), v => v.status === "failed"))
+      .toMatchObject({ error: "policy_block", outcomeUnknown: false });
+    expect(remote.starts).toHaveLength(0);
+  });
   it("checks queued content at dispatch and cancels a blocked interaction without delivering its answer", async () => {
     const { port, credential, submit, get, extension } = await linked(async check => {
       if (check.phase === "preflight" || check.operation === "agent.message" && check.payload.input === "ok") return "allow";

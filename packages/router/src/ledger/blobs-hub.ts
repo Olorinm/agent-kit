@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, statfs, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -14,12 +14,19 @@ import type { OwnerHub, OwnerHubs } from "./hub.js";
 import { ulid, type AgentLedger } from "./ledger.js";
 
 /** ADR 0005 16.5 limits. `quotaBytes` counts distinct blobs per owner. */
-export const ATTACHMENT_LIMITS = { uploadBytes: 25 * 1024 * 1024, perMessage: 10, messageBytes: 30 * 1024 * 1024,
+export const ATTACHMENT_LIMITS = { uploadBytes: 256 * 1024 * 1024, perMessage: 16, messageBytes: 512 * 1024 * 1024,
   quotaBytes: 5 * 1024 ** 3, uploadsPerMinute: 60, unboundMs: 24 * 3_600_000, graceMs: 7 * 24 * 3_600_000 };
 
 export interface AttachmentMeta { attachmentId: string; name: string; contentType: string; size: number; sha256: string }
 /** The body entry of a message event (`ChatEvent.attachments[]` without the `url`, which `render` adds). */
 export type MessageAttachment = AttachmentMeta;
+export type FileSnapshot = AttachmentMeta & { path: string };
+export function checkBatch(items: readonly { size: number }[]) {
+  if (items.length > ATTACHMENT_LIMITS.perMessage) throw new WorkError("too_many_attachments", 422);
+  if (items.some(f => !Number.isSafeInteger(f.size) || f.size < 0 || f.size > ATTACHMENT_LIMITS.uploadBytes) ||
+      items.reduce((n, f) => n + f.size, 0) > ATTACHMENT_LIMITS.messageBytes)
+    throw new WorkError("attachments_too_large", 413);
+}
 /** A quote borrows the original web message's files. A withdrawal or purge ends that access. */
 export function quotedUploads(ledger: AgentLedger, eventId: string): MessageAttachment[] {
   const source = ledger.event(eventId);
@@ -82,6 +89,8 @@ export class OwnerAttachments {
   /** Stream to a temp file while hashing. More bytes than `limit` (or than `expected`) is rejected. */
   async spool(source: Iterable<Uint8Array> | AsyncIterable<Uint8Array> | Readable, contentType: string, limit: number, expected?: number): Promise<Spooled> {
     await mkdir(this.tempDir, { recursive: true, mode: 0o700 });
+    const disk = await statfs(this.tempDir, { bigint: true });
+    if (disk.bavail * disk.bsize < BigInt(expected ?? 0)) throw new WorkError("attachment_disk_full", 507);
     const path = join(this.tempDir, `up-${randomBytes(12).toString("hex")}`);
     const sha = createHash("sha256"), md5 = createHash("md5");
     let size = 0;
@@ -92,17 +101,69 @@ export class OwnerAttachments {
     } });
     const cleanup = () => rm(path, { force: true });
     try {
-      await pipeline(source instanceof Readable ? source : Readable.from(source), meter, createWriteStream(path, { mode: 0o600 }));
+      await pipeline(source instanceof Readable ? source : Readable.from(source), meter, createWriteStream(path, { mode: 0o600, flags: "wx" }));
     } catch (error) { await cleanup(); throw error instanceof WorkError ? error : new WorkError("upload_incomplete", 400); }
     if (expected !== undefined && size !== expected) { await cleanup(); throw new WorkError("upload_incomplete", 400); }
     return { path, size, sha256: sha.digest("hex"), md5: md5.digest("hex"), contentType, cleanup };
   }
+  /** The blob reference must have been resolved from an authorized input event. */
+  async stream(owner: string, file: AttachmentMeta) {
+    const source = await this.store.get(this.key(owner, file.sha256));
+    if (source.size !== file.size) {
+      source.body.destroy();
+      throw new WorkError("blob_size_mismatch", 500);
+    }
+    return source.body;
+  }
+
+  /** Hooks get local immutable copies only. Re-open content-addressed bytes for delivery. */
+  async withSnapshots<T>(owner: string, files: AttachmentMeta[], use: (items: FileSnapshot[]) => Promise<T>) {
+    checkBatch(files);
+    const staged: Spooled[] = [], views: FileSnapshot[] = [];
+    try {
+      for (const item of files) {
+        const file = await this.spool(await this.stream(owner, item), item.contentType, ATTACHMENT_LIMITS.uploadBytes, item.size);
+        staged.push(file);
+        if (file.sha256 !== item.sha256) throw new WorkError("sha256_mismatch", 422);
+        await chmod(file.path, 0o400);
+        views.push({ ...item, path: file.path });
+      }
+      return await use(views);
+    } finally { await Promise.all(staged.map(f => f.cleanup())); }
+  }
+
+  /** Duplicate only attachments actually bound to a live event on the source agent. */
+  share(owner: string, source: string, eventId: string, ids: string[], recipient: string): AttachmentMeta[] {
+    const ledger = this.deps.ledger(source);
+    if (!ledger || !this.deps.owned(owner).some(agent => agent.id === source) || !ids.length ||
+        ids.length > ATTACHMENT_LIMITS.perMessage || new Set(ids).size !== ids.length)
+      throw new WorkError("attachment_not_found", 404);
+    const event = ledger.event(eventId);
+    if (!event || event.body.redacted) throw new WorkError("attachment_not_found", 404);
+    const hub = this.hub(owner);
+    return hub.store.transaction(() => {
+      const copies = ids.map(id => {
+        const row = ledger.store.db.prepare("SELECT * FROM ledger_attachments WHERE event_id=? AND attachment_id=? AND sha256 IS NOT NULL").get(eventId, id);
+        if (!row || !hub.store.db.prepare("SELECT 1 FROM hub_blob_refs WHERE ref=? AND sha256=?").get(refs.agent(source,id),row.sha256!))
+          throw new WorkError("attachment_not_found", 404);
+        const attachmentId = `at_${ulid()}`, now = Date.now();
+        const meta = { attachmentId, sha256: String(row.sha256), name: String(row.name), contentType: String(row.content_type), size: Number(row.size) };
+        hub.store.db.prepare("INSERT INTO hub_uploads(attachment_id,sha256,name,content_type,size,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?)")
+          .run(attachmentId, meta.sha256, meta.name, meta.contentType, meta.size, recipient, now);
+        this.addRef(hub, meta.sha256, refs.upload(attachmentId), now);
+        return meta;
+      });
+      checkBatch(copies);
+      return copies;
+    });
+  }
+
   /**
    * `POST /attachments`. The caller has checked `Content-Length` (411/413). Quota is checked before the bytes
    * are stored and again in the hub transaction; a blob the owner already holds does not count again.
    */
   async upload(owner: { ownerId: string; personId: string }, body: Readable, input: { size: number; contentType: string; name: string; sha256?: string | undefined },
-    at = Date.now()): Promise<AttachmentMeta> {
+    at = Date.now(), inspect?: (file: FileSnapshot) => Promise<void>): Promise<AttachmentMeta> {
     const hub = this.hub(owner.ownerId);
     if (input.size > ATTACHMENT_LIMITS.uploadBytes) throw new WorkError("attachment_too_large", 413);
     const known = input.sha256 !== undefined && this.hasBlob(hub, input.sha256);
@@ -110,6 +171,10 @@ export class OwnerAttachments {
     const file = await this.spool(body, input.contentType, ATTACHMENT_LIMITS.uploadBytes, input.size);
     try {
       if (input.sha256 !== undefined && input.sha256 !== file.sha256) throw new WorkError("sha256_mismatch", 422);
+      if (inspect) {
+        await chmod(file.path, 0o400);
+        await inspect({ attachmentId: "", path: file.path, size: file.size, sha256: file.sha256, contentType: input.contentType, name: input.name });
+      }
       return await this.locked(owner.ownerId, file.sha256, async () => {
         const existed = this.hasBlob(hub, file.sha256);
         if (!existed && this.usage(owner.ownerId) + file.size > this.quotaBytes) throw new WorkError("attachment_quota_exceeded", 413);
@@ -167,7 +232,7 @@ export class OwnerAttachments {
 
   /**
    * Step 1, before the send transaction: validate `SendRequest.attachments` (the caller's own unbound uploads, at most
-   * 10 and 30 MiB) and pin them with the target reference, so no sweep can collect them while the send commits.
+   * 16 and 512 MiB) and pin them with the target reference, so no sweep can collect them while the send commits.
    */
   reserve(owner: { ownerId: string; personId: string }, attachmentIds: string[], target: AttachmentTarget, at = Date.now()): MessageAttachment[] {
     if (!attachmentIds.length) return [];

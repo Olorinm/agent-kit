@@ -6,6 +6,10 @@ import type { RuntimeDescription, ServiceEvent } from "./protocol.js";
 import type { AgentCapabilities } from "../capabilities.js";
 
 export interface RuntimeTurn {
+  /** Local workspace files have already been verified. Link grants never enter model text. */
+  workspaceAttachments?: Array<{ name: string; mediaType: string; path: string }>;
+  linkFiles?: NonNullable<import("./protocol.js").StartRun["linkFiles"]>;
+  publishOutputs?: (ids: string[]) => void;
   settings?: SettingsSelection;
   sessionId: string;
   runId: string;
@@ -30,6 +34,8 @@ export interface RuntimeTurn {
 }
 /** Optional service composition over the existing adapters; it never implements a model loop. */
 export interface ServiceRuntime {
+  /** Custom linked runtimes explicitly opt into receiving stream grants. */
+  linkFileStreams?: boolean;
   /** The base profile whose optional bypass this Host resolved. */
   permissionVariant?: { baseId: string; mode: import("./permission-profiles.js").NativePermissionMode };
   id: string;

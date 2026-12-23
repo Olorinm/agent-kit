@@ -56,8 +56,21 @@ session's stable instructions. Scheduled work requires explicit tool grants.
 For an owner turn, `sessions.supportsAttachments` indicates whether `submit` accepts
 `attachments` (unused upload IDs from the web API) and `attachmentSource` (an event ID
 in the same agent's main chat). The Host receives the quoted files followed by the
-new uploads, up to ten files and 30 MiB combined. Chat events expose the two lists as
+new uploads, up to 16 files, 256 MiB each and 512 MiB combined. Chat events expose the two lists as
 `quotedAttachments` and `attachments`. Quoted files remain bound to their original message.
+
+For product-managed delegation, authorize the source and destination before obtaining both `WorkSessions` handles.
+The following operations require the same owner and attachment service. Keep control of the destination reference.
+
+1. Call `await source.stageFile(activeRunId, relativePath, contentType, target, reference)` for each local file.
+   The local Host must enable workspace files. For returned files use
+   `source.shareResult(completedEventId, target, reference, ids)` with IDs from `source.get(completedEventId).outputAttachments`.
+   Both operations issue fresh references scoped to the receiving agent and delegation.
+2. Call `await target.preflightDelegation(reference, ids)` with the new IDs before creating a ticket.
+3. Pass `delegatedAttachments: ids` to `target.submit` and set `admission.kind` to `"delegation"` with the same
+   `admission.reference`. Submission rechecks the references. Arbitrary owner uploads cannot be used for delegation.
+
+See [managed file transfers](host-links.md#managed-file-transfers) for the policy and transport contract.
 Withdrawing it removes them from subsequent history reads.
 
 ### Input that no human wrote

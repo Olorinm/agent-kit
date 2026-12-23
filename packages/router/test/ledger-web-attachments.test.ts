@@ -162,7 +162,7 @@ describe("web send with attachments", () => {
     const mine = (await t.upload(Buffer.from("file"), "text/plain", "n.txt")).data, bobs = (await t.upload(Buffer.from("bob"), "text/plain", "b.txt", "bob")).data;
     expect(await t.send({ idempotencyKey: `${key}a`, text: "x", attachments: [bobs.attachmentId] })).toEqual({ status: 422, data: { error: "attachment_not_found" } });
     expect(await t.send({ idempotencyKey: `${key}b`, text: "x", attachments: [mine.attachmentId, mine.attachmentId] })).toEqual({ status: 422, data: { error: "too_many_attachments" } });
-    expect((await t.send({ idempotencyKey: `${key}c`, text: "x", attachments: Array.from({ length: 11 }, () => mine.attachmentId) })).status).toBe(400);
+    expect((await t.send({ idempotencyKey: `${key}c`, text: "x", attachments: Array.from({ length: 17 }, () => mine.attachmentId) })).status).toBe(400);
     // A rejected send (here: an unknown reply target) pins nothing, so the upload can still be sent.
     expect(await t.send({ idempotencyKey: `${key}d`, text: "x", attachments: [mine.attachmentId], replyTo: "ev_missing" })).toEqual({ status: 422, data: { error: "reply_target_not_found" } });
     const hub = t.service.hubs.hub(owner).store.db;

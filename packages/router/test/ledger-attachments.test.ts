@@ -125,7 +125,7 @@ describe.each(["local", "r2"] as const)("attachments over the %s blob store", (k
   it("uploads, dedupes per owner and serves same-origin downloads with Range and safe headers", async () => {
     const t = await setup(kind), png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from("pixels")]);
     const me = await t.http("/web/me");
-    expect(me.json.limits).toMatchObject({ attachmentBytes: 25 * 1024 * 1024, attachmentQuotaBytes: 5 * 1024 ** 3 });
+    expect(me.json.limits).toMatchObject({ attachmentBytes: 256 * 1024 * 1024, attachmentQuotaBytes: 5 * 1024 ** 3 });
     const first = await t.upload(png, { "X-File-Name": "UTF-8''%E6%88%AA%E5%9B%BE.png", "X-Sha256": sha(png) });
     expect(first.status).toBe(201);
     expect(first.json).toEqual({ attachmentId: expect.stringMatching(/^at_[0-9A-Z]{26}$/), name: "截图.png", contentType: "image/png", size: png.length,
@@ -168,7 +168,7 @@ describe.each(["local", "r2"] as const)("attachments over the %s blob store", (k
     const t = await setup(kind, { attachmentQuotaBytes: 10 });
     expect((await t.http("/web/attachments", { method: "POST", headers: { "Transfer-Encoding": "chunked" }, body: [Buffer.from("abc")] })).json)
       .toEqual({ error: "content_length_required" });
-    expect((await t.http("/web/attachments", { method: "POST", headers: { "Content-Length": String(25 * 1024 * 1024 + 1) }, noBody: true })).status).toBe(413);
+    expect((await t.http("/web/attachments", { method: "POST", headers: { "Content-Length": String(256 * 1024 * 1024 + 1) }, noBody: true })).status).toBe(413);
     const mismatch = await t.upload(Buffer.from("abcd"), { "X-Sha256": sha("other") });
     expect([mismatch.status, mismatch.json.error]).toEqual([422, "sha256_mismatch"]);
     expect((await t.upload(Buffer.from("12345678"))).status).toBe(201);

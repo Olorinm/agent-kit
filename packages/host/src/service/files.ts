@@ -16,6 +16,9 @@ import {
   fsyncSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { open, link, rm, statfs } from "node:fs/promises";
+import { Transform, type Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { HostError } from "./protocol.js";
 
 function inside(root: string, path: string): string {
@@ -122,15 +125,22 @@ export function saveRunAttachment(
   item: { name: string; data: string },
 ) {
   const bytes = Buffer.from(item.data, "base64");
+  return attachmentPath(sessionId, revision(bytes), item.name, root, bytes);
+}
+
+function filePath(sessionId: string, hash: string, original: string) {
   const sanitized =
-    item.name.replace(/[^\p{L}\p{N}_.-]/gu, "_").replace(/^\.+/, "_") ||
+    original.replace(/[^\p{L}\p{N}_.-]/gu, "_").replace(/^\.+/, "_") ||
     "attachment";
   let name = "";
   for (const character of sanitized) {
     if (Buffer.byteLength(name + character) > 200) break;
     name += character;
   }
-  const path = `.agent-host/attachments/${sessionId}/${revision(bytes)}/${name}`;
+  return `.agent-host/attachments/${sessionId}/${hash}/${name}`;
+}
+function attachmentPath(sessionId: string, hash: string, original: string, root: string, bytes: Buffer) {
+  const path = filePath(sessionId, hash, original);
   const target = inside(root, path);
   mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
   inside(root, path);
@@ -164,4 +174,65 @@ function ignoreHostFiles(root: string) {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
+}
+
+type StreamMeta = { name: string; size: number; sha256: string };
+
+export async function exportFile(root: string, path: string) {
+  if (path.split(/[\\/]/).some(part => !part || part.startsWith(".") ||
+      /^(id_(rsa|ed25519|dsa|ecdsa)(\.|$)|credentials($|\.)|.*\.(pem|key|p12|pfx)$)/i.test(part)))
+    throw new HostError(403,"attachment_name_forbidden");
+  const handle = await open(inside(root,path), constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new HostError(400,"workspace_not_a_file");
+    if (stat.nlink > 1) throw new HostError(403,"attachment_hardlink_forbidden");
+    if (stat.size > 256 * 1024 ** 2) throw new HostError(413,"attachment_too_large");
+    return { size:stat.size, body:handle.createReadStream({end: Math.max(0,stat.size-1)}) };
+  } catch (error) { await handle.close(); throw error; }
+}
+
+export async function verifiedInput(root: string, session: string, item: StreamMeta) {
+  const target = inside(root,filePath(session,item.sha256,item.name));
+  const handle = await open(target,constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size !== item.size || stat.nlink !== 1)
+      throw new HostError(409,"attachment_content_conflict");
+    const sha = createHash("sha256");
+    for await (const chunk of handle.createReadStream({ autoClose:false })) sha.update(chunk);
+    if (sha.digest("hex") !== item.sha256) throw new HostError(409,"attachment_content_conflict");
+    return target;
+  } finally { await handle.close(); }
+}
+
+/** Publish only a fully verified file. Hard-link creation is exclusive on the same volume. */
+export async function streamInput(root: string, session: string, item: StreamMeta, source: Readable) {
+  const path = filePath(session,item.sha256,item.name);
+  const target = inside(root,path);
+  const disk = await statfs(root, { bigint:true });
+  if (disk.bavail * disk.bsize < BigInt(item.size)) throw new HostError(507,"attachment_disk_full");
+  mkdirSync(dirname(target), {recursive:true,mode:0o700});
+  inside(root,path);
+  ignoreHostFiles(root);
+  const temp = target + "." + randomUUID();
+  const file = await open(temp,"wx",0o600);
+  try {
+    let n = 0;
+    const sha = createHash("sha256");
+    const meter = new Transform({transform(chunk: Buffer, _enc, done) {
+      n += chunk.length;
+      if (n > item.size) return done(new HostError(413,"attachment_too_large"));
+      sha.update(chunk);
+      done(null,chunk);
+    }});
+    await pipeline(source,meter,file.createWriteStream({flush:true}));
+    if (n !== item.size || sha.digest("hex") !== item.sha256) throw new HostError(422,"sha256_mismatch");
+    inside(root,path);
+    try { await link(temp,target); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      await verifiedInput(root, session, item);
+    }
+  } finally { await file.close(); await rm(temp,{force:true}); }
 }

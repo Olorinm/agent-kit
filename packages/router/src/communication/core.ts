@@ -1,7 +1,7 @@
 import { Message, SendMessageRequest, TaskState } from "@a2a-js/sdk";
 import { z } from "zod";
 import { digest, key, terminal } from "../execution/protocol.js";
-import { cancelReceiptId, CliWork } from "../execution/work.js";
+import { cancelReceiptId, CliWork, WorkError } from "../execution/work.js";
 import { ChannelSendError, type ChannelAdapter, type ChannelContext, type ChannelMessage, type ReplyRoute, type ChannelContent, type MediaContent, type AttachmentReference, type RecordedAttachment,
   type NotifyPolicy, type NotifyPurpose } from "./types.js";
 import { DurableStore } from "./store.js";
@@ -448,8 +448,10 @@ export class CommunicationCore {
             task.status?.state === TaskState.TASK_STATE_COMPLETED ? "已完成。" :
               task.status?.message?.parts.filter((part) => part.content?.$case === "text").map((part) => part.content!.value).join("\n") || "本轮执行失败，请查看运行状态。";
           const text = answer.trim() ? answer : fallback;
+          const files = this.store.get<MessageAttachment[]>("work_output_files", task.id);
           const { eventId: finalEventId } = this.outbound(input, { id: finalId, purpose: "reply", text, turnId: task.id },
-            { kind: "message", turnId: task.id, idempotencyKey: `turn:${task.id}:final`, body: { text, final: true } });
+            { kind: "message", turnId: task.id, idempotencyKey: `turn:${task.id}:final`, body: { text, final: true, ...(files?.length ? {attachments:files} : {}) } });
+          if (files?.length && finalEventId) this.ownerUploads!.service.writeLedger(ledger,files,finalEventId);
           const state = task.status?.state === TaskState.TASK_STATE_COMPLETED ? "completed" : task.status?.state === TaskState.TASK_STATE_CANCELED ? "canceled" : "failed";
           ledger.turnState(task.id, state, { agentId: this.agentId, ...(finalEventId ? { finalEventId } : {}), ...(state === "failed" ? { error: text.slice(0, 500) } : {}) });
           if (task.status?.state !== TaskState.TASK_STATE_CANCELED) this.notifyOwner("reply", input, text, `turn:${task.id}`);
@@ -554,16 +556,41 @@ export class CommunicationCore {
     });
     return id;
   }
+  /** Read references only from trusted ledger bindings. Channels cannot supply their own blob keys. */
+  async fileInputs(taskId: string, linked: boolean): Promise<import("../execution/host.js").FileInput[]> {
+    const uploads = this.ownerUploads, input = this.input(taskId);
+    if (!uploads) return [];
+    const channel = input && !input.routed && input.connectionId !== WEB_CONNECTION;
+    if (channel && (!linked || !input.source.attachments?.length)) return [];
+    const turn = this.ledger.turn(taskId);
+    if (!turn?.originEventId) return [];
+    const event = this.ledger.event(turn.originEventId);
+    if (!event || event.body.redacted) return [];
+    const files = typeof event.body.attachmentSource === "string" ? quotedUploads(this.ledger,event.body.attachmentSource) : [];
+    if (event.body.attachmentSource && !files.length) throw new WorkError("attachment_not_found",422);
+    if (Array.isArray(event.body.attachments)) {
+      const rows = this.ledger.store.db.prepare("SELECT * FROM ledger_attachments WHERE event_id=? ORDER BY rowid").all(event.eventId);
+      if (rows.length !== event.body.attachments.length) throw new WorkError("attachment_not_found",422);
+      for (const row of rows) {
+        if (row.sha256) files.push({attachmentId:String(row.attachment_id), name:String(row.name),
+          contentType:String(row.content_type),sha256:String(row.sha256),size:Number(row.size)});
+        else if (channel) files.push(await uploads.service.resolve({ownerId:uploads.ownerId,personId:""},String(row.attachment_id)));
+        else throw new WorkError("attachment_not_found",422);
+      }
+    }
+    return files.map(file => ({ ...file, open: () => uploads.service.stream(uploads.ownerId,file) }));
+  }
   async attachments(taskId: string): Promise<MediaContent[]> {
     const input = this.input(taskId);
     if (!input || input.routed) {
       // Owner work has no channel ingress. Only read files bound by WorkSessions on its input event.
       const turn = this.ledger.turn(taskId);
-      if (turn?.admission !== "work" || !turn.originEventId) return [];
+      if ((turn?.admission !== "work" && turn?.admission !== "delegation") || !turn.originEventId) return [];
       const body = this.ledger.event(turn.originEventId)?.body;
       const files = typeof body?.attachmentSource === "string" ? quotedUploads(this.ledger, body.attachmentSource) : [];
       if (Array.isArray(body?.attachments)) files.push(...body.attachments as MessageAttachment[]);
       if (!files.length) return [];
+      if (turn.admission === "delegation") throw new WorkError("stream_files_unsupported",422);
       const uploads = this.ownerUploads;
       if (!uploads) throw new Error("attachments_unsupported");
       return Promise.all(files.map(file => uploads.service.readMedia(uploads.ownerId, file)));

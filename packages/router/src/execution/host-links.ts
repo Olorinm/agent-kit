@@ -1,4 +1,5 @@
-import { hostOperations, type GuardFactory, type OutboundGuard } from "./outbound.js";
+import { LinkFiles, type FilePeer } from "./link-files.js";
+import { OutboundBlockedError, hostOperations, type GuardFactory, type OutboundGuard } from "./outbound.js";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
@@ -55,11 +56,55 @@ const response = z.object({ type: z.literal("response"), id: z.string(), status:
 /** A linked Host takes messages only, and is offline whenever its machine is not connected. */
 class LinkedHost extends HostRuns {
   readonly restricted = true;
-  constructor(http: HostTransport, readonly online: () => boolean, guard?: OutboundGuard) { super(http, guard); }
+  constructor(http: HostTransport, readonly online: () => boolean, guard?: OutboundGuard,
+    private readonly channel?: { peer: FilePeer; files: LinkFiles }) { super(http, guard); }
+  override get guarded() { return !!this.channel || super.guarded; }
+  override async connect() {
+    await super.connect();
+    // Managed links always use blob references. Capabilities are rechecked on the live connection at dispatch.
+    this.streamFiles = !!this.channel;
+  }
+  async preflightFiles(files: import("../ledger/blobs-hub.js").AttachmentMeta[]) {
+    if (!this.channel) throw new OutboundBlockedError("policy_block");
+    await this.channel.files.checkSend(this.channel.peer, files, "preflight");
+  }
+  claimOutputs(run: import("./host.js").HostRun, requestKey: string) {
+    if (!run.outputAttachmentIds?.length || run.status !== "completed") {
+      if (run.status !== "running") this.channel?.files.close(this.channel.peer.id,run.id);
+      return [];
+    }
+    if (!this.channel) throw new WorkError("file_grant_invalid",403);
+    return this.channel.files.finish(this.channel.peer,run.id,requestKey,run.sessionId,run.outputAttachmentIds);
+  }
+  override async cancel(id: string) {
+    this.channel?.files.close(this.channel.peer.id,id);
+    await super.cancel(id);
+  }
+  override async findRun(runtimeId: string, requestKey: string) {
+    const run = await super.findRun(runtimeId,requestKey);
+    if (run) this.channel?.files.bind(this.channel.peer,requestKey,run.id,run.sessionId);
+    return run;
+  }
   override async start(input: HostStartInput, beforeDispatch?: () => void) {
-    const { instructions, tools, toolOutput, inputItems, attachments, ...message } = input;
+    const { instructions, tools, toolOutput, inputItems, attachments, files, ...message } = input;
+    if ("linkFiles" in message || "workspaceAttachments" in message) throw new WorkError("file_grant_invalid",403);
     if (instructions || tools?.length || toolOutput || inputItems?.length)
       throw new ChannelHttpError(422, "host_link_accepts_messages_only");
+    if (this.channel && attachments?.length) throw new OutboundBlockedError("policy_block");
+    if (files?.length && (!this.channel || !message.requestKey)) throw new ChannelHttpError(422,"host_link_attachments_unsupported");
+    if (this.channel && message.requestKey) {
+      const {peer,files:service} = this.channel;
+      const health = await this.http.request("/v1/health");
+      if (health.capabilities?.streamFiles === true) {
+        const manifest = await service.prepare(peer,message.requestKey,message.sessionId,
+          (files ?? []).map(({open: _,...file}) => file));
+        const request = { ...message, instructions: "", linkFiles: manifest };
+        const result = await super.start(request,beforeDispatch);
+        service.bind(peer,message.requestKey,result.id,result.sessionId);
+        return result;
+      }
+      if (files?.length) throw new ChannelHttpError(422, "host_link_attachments_unsupported");
+    }
     if (attachments?.length) {
       // A replacement connection can have a different runtime. Check before sending any bytes.
       const health = await this.http.request("/v1/health").catch((error) => {
@@ -89,6 +134,7 @@ class LinkedHost extends HostRuns {
  * most one link. Implements `HostBindingProvider` for the bindings `link:<linkId>`.
  */
 export class HostLinks {
+  files?: LinkFiles;
   private readonly sockets = new WebSocketServer({ noServer: true, maxPayload: HOST_LINK_FRAME_LIMIT });
   private readonly live = new Map<string, Connection>();
   private readonly listeners = new Set<(event: HostLinkEvent) => unknown>();
@@ -181,6 +227,7 @@ export class HostLinks {
     for (const { id, value } of this.store.entries<StoredCode>(CODES)) if (value.agentId === agentId) this.store.delete(CODES, id);
   }
   private dropped(link: StoredLink) {
+    this.files?.close(link.id);
     const connection = this.live.get(link.id);
     if (connection) { this.detach(link.id, connection); connection.ws.close(4003, "revoked"); }
     this.emit("revoked", link);
@@ -199,7 +246,9 @@ export class HostLinks {
   host(agentId: string, binding: string, guard?: OutboundGuard): HostPort {
     const http = this.transport(agentId, binding);
     guard ??= this.policy(agentId, binding);
-    const host = new LinkedHost(http, () => { const link = this.linked(agentId, binding); return Boolean(link && this.live.has(link.id)); }, guard);
+    const current = this.linked(agentId,binding);
+    const channel = current && this.files ? { files:this.files, peer:{owner:current.owner,agentId,id:current.id} } : undefined;
+    const host = new LinkedHost(http, () => { const link = this.linked(agentId, binding); return Boolean(link && this.live.has(link.id)); }, guard, channel);
     if (guard && Object.entries(hostOperations).some(([name, action]) => action === "deny" && name in host))
       throw new WorkError("guard_unsupported_host_capability", 409);
     return host;
@@ -211,7 +260,7 @@ export class HostLinks {
   }
   http(agentId: string, binding: string): HostTransport {
     const http = this.transport(agentId, binding);
-    if (!this.policy(agentId, binding)) return http;
+    if (!this.files && !this.policy(agentId, binding)) return http;
     return { baseUrl: binding, request: async (path, options) => {
       if (options?.body !== undefined) throw new WorkError("guard_requires_host_port", 403);
       return http.request(path);
@@ -234,6 +283,15 @@ export class HostLinks {
       // A frame handed to the socket may have arrived: only a later lookup can tell.
       connection.ws.send(frame, (error) => { if (error) settle(new ChannelHttpError(502, "host_link_interrupted")); });
     });
+  }
+  async transfer(req: import("express").Request,res: import("express").Response) {
+    const credential = /^Bearer (ahl_[A-Za-z0-9_-]{16,200})$/.exec(req.headers.authorization ?? "")?.[1];
+    const hash = credential && digest(credential);
+    const link = hash && this.links().find(item => item.credentialHash === hash);
+    if (!link || this.closed || !this.files) throw new WorkError("file_grant_invalid",403);
+    const current = this.live.get(link.id);
+    await this.files.handle({owner:link.owner,agentId:link.agentId,id:link.id},req,res,
+      () => !!current && this.live.get(link.id) === current && this.owns(link.owner,link.agentId));
   }
   /** HTTP upgrade for the link socket. Returns false for other paths. */
   upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {

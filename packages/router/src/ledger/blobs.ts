@@ -1,5 +1,5 @@
-import { createReadStream, readFileSync } from "node:fs";
-import { copyFile, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { createReadStream, openAsBlob, readFileSync } from "node:fs";
+import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -89,16 +89,16 @@ export class R2BlobStore implements BlobStore {
     this.client = new AwsClient({ accessKeyId: options.accessKeyId, secretAccessKey: options.secretAccessKey, service: "s3", region: "auto", retries: 2 });
     this.base = `${url.origin}/${options.bucket}/`;
   }
-  private async request(key: BlobKey, method: string, headers: Record<string, string> = {}, body?: Uint8Array) {
+  private async request(key: BlobKey, method: string, headers: Record<string, string> = {}, body?: Blob) {
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      return await this.client.fetch(this.base + objectKey(key), { method, headers, ...(body ? { body: body as Uint8Array<ArrayBuffer> } : {}), signal: controller.signal, redirect: "error" });
+      return await this.client.fetch(this.base + objectKey(key), { method, headers, ...(body ? { body } : {}), signal: controller.signal, redirect: "error" });
     } catch { throw new WorkError("blob_store_unavailable", 503); }
     finally { clearTimeout(timer); }
   }
   async put(key: BlobKey, file: BlobFile): Promise<void> {
-    const bytes = await readFile(file.path);
-    if (bytes.length !== file.size) throw new WorkError("blob_size_mismatch", 500);
+    const bytes = await openAsBlob(file.path);
+    if (bytes.size !== file.size) throw new WorkError("blob_size_mismatch", 500);
     // R2 verifies Content-MD5; If-None-Match:* makes the write create-once (412 means the object already exists).
     const response = await this.request(key, "PUT", { "Content-Type": file.contentType, "Content-MD5": Buffer.from(file.md5, "hex").toString("base64"),
       "If-None-Match": "*", "X-Amz-Content-Sha256": file.sha256 }, bytes);

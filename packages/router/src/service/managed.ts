@@ -10,6 +10,7 @@ import { DurableStore } from "../communication/store.js";
 import { digest } from "../execution/protocol.js";
 import { ObservationError } from "../execution/observation.js";
 import { WorkError } from "../execution/work.js";
+import { LinkFiles, type LinkFilePolicy } from "../execution/link-files.js";
 import { HostLinks, HOST_LINK_ENROLL_PATH, hostLinkCodeRequest, hostLinkEnrollRequest } from "../execution/host-links.js";
 import { AgentLedger } from "../ledger/ledger.js";
 import { OwnerHubs } from "../ledger/hub.js";
@@ -70,6 +71,7 @@ export interface ServiceExtension {
   readAttachment?(inputId: string, reference: AttachmentReference): Promise<MediaContent>;
 }
 export interface ServiceDependencies {
+  linkFilePolicy?: LinkFilePolicy;
   outboundGuard?: import("../execution/outbound.js").GuardFactory;
   /**
    * The embedding product's bearer tokens: resolves a token to an owner id or throws. Without it only the edge
@@ -177,6 +179,9 @@ export class ManagedService {
         if (!read) throw new Error("channel_attachment_read_unsupported");
         return read(inputId, reference);
       } });
+    this.hostLinks.files = new LinkFiles(this.store, this.attachments, dependencies.linkFilePolicy ?? (() => ({
+      revision: "closed", send: false, receive: false, check: async () => { throw new WorkError("file_policy_denied",403); }
+    })));
     this.attachments.startSweeper();
     this.web = createWebLedger({
       ...(dependencies.beforeChatPurge && {beforeChatPurge:dependencies.beforeChatPurge}),
@@ -413,7 +418,8 @@ export function createManagedApp(service: ManagedService, setup?: express.Router
   app.use((req, res, next) => {
     res.locals.startedAt = performance.now();
     // Attachment uploads stream their raw body (any content type, including application/json) to the blob store.
-    if (req.method === "POST" && req.path === "/_agent-router/v1/web/attachments") next();
+    if ((req.method === "POST" && req.path === "/_agent-router/v1/web/attachments") ||
+        (req.method === "PUT" && req.path.startsWith("/_agent-router/v1/host-links/files/"))) next();
     else jsonBody(req, res, next);
   });
   app.get("/health/live", (_req, res) => res.json({ status: "ok", component: "agent-service" }));
@@ -431,6 +437,16 @@ export function createManagedApp(service: ManagedService, setup?: express.Router
     const body = hostLinkEnrollRequest.parse(req.body);
     res.status(201).set("Cache-Control", "no-store").json(service.hostLinks.enroll(body, req.ip ?? req.socket.remoteAddress ?? "unknown"));
   });
+  const transfer = async (req: express.Request,res: express.Response) => {
+    try { await service.hostLinks.transfer(req,res); }
+    catch (error) {
+      if (res.headersSent || req.destroyed && !req.complete) { res.destroy(); return; }
+      if (!req.complete) { res.set("Connection","close"); req.resume(); }
+      throw error;
+    }
+  };
+  app.get(root + "/host-links/files/:grantId", transfer);
+  app.put(root + "/host-links/files/:grantId", transfer);
   app.use(root, async (req, res, next) => {
     const principal = await service.authenticateRequest(req);
     res.locals.principal = principal; res.locals.owner = principal.ownerId; next();

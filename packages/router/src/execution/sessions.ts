@@ -7,7 +7,8 @@ import { notificationId, replyDeliveryId, type ChannelInput, type CommunicationC
 import type { DurableStore } from "../communication/store.js";
 import { ChannelHttpError } from "../http.js";
 import type { HostAdmission, HostPort, HostRun, HostStartInput, NativeSessionInput } from "./host.js";
-import { runtimeWorkingDirectory } from "./host.js";
+import { fileName } from "./link-files.js";
+import { HttpAgentHost, runtimeWorkingDirectory } from "./host.js";
 import { DEFAULT_SETTINGS, nativeSessionId, type ExecutionSession, type RunBinding } from "./host-worker.js";
 import { digest, key } from "./protocol.js";
 import { CliWork, WorkError } from "./work.js";
@@ -37,6 +38,8 @@ export interface WorkSessionSubmission {
   clientKey?: string | undefined;
   retryOfTurnId?: string | undefined;
   /** Owner turns only. Unbound web upload IDs and, separately, a message in the owner's main chat to quote. */
+  /** Ids staged for this destination and delegation reference. */
+  delegatedAttachments?: string[];
   attachments?: string[] | undefined;
   attachmentSource?: string | undefined;
   context?: unknown | undefined; inputItems?: Record<string, unknown>[] | undefined; settings?: Record<string, unknown> | undefined; mode?: "turn" | "compact" | undefined;
@@ -105,6 +108,7 @@ export interface WorkPendingCard {
 }
 export interface WorkEventResult {
   eventId: string; taskId: string; sessionId: string; status: string; answer: string;
+  outputAttachments?: MessageAttachment[];
   runId?: string; error?: string; outcomeUnknown: boolean;
   /** Present while the turn waits for the owner to answer; the turn continues when every card is answered or closed. */
   pendingCards?: WorkPendingCard[];
@@ -273,6 +277,49 @@ export class WorkSessions {
   }
   get supportsAttachments(): boolean { return this.communication.ownerUploads?.ownerId === this.owner; }
 
+  private recipient(reference: string) {
+    identifier.parse(reference);
+    return { ownerId:this.owner, personId:"delegation:" + digest([this.owner,this.agentId,reference]) };
+  }
+
+  /** Product-only API. The embedding product authorizes the pair and obtains both session handles. */
+  private destination(target: WorkSessions, reference: string) {
+    this.validate(); target.validate();
+    const uploads = this.communication.ownerUploads;
+    if (!uploads || this.owner !== target.owner || uploads.ownerId !== this.owner ||
+        target.communication.ownerUploads?.service !== uploads.service)
+      throw new WorkError("work_attachment_admission_mismatch",403);
+    return { service:uploads.service, recipient:target.recipient(reference) };
+  }
+  shareResult(eventId: string, target: WorkSessions, reference: string, ids: string[]) {
+    const {service,recipient} = this.destination(target,reference);
+    const result = this.get(eventId);
+    const final = this.communication.ledger.turn(result.taskId)?.finalEventId;
+    if (!final || result.status !== "completed" || !ids.every(id => result.outputAttachments?.some(item => item.attachmentId === id)))
+      throw new WorkError("attachment_not_found",404);
+    return service.share(this.owner,this.agentId,final,ids,recipient.personId);
+  }
+  async stageFile(runId:string, path:string, contentType:string, target:WorkSessions, reference:string) {
+    const {service,recipient} = this.destination(target,reference);
+    if (!(this.host instanceof HttpAgentHost) || !/^[a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,96}$/.test(contentType))
+      throw new WorkError("attachment_export_denied",403);
+    const binding = this.store.entries<RunBinding>("communication_runs").find(({value}) => value.phase === "running" && value.runId === runId);
+    if (!binding || this.work.inspect(binding.value.claimId).cancelRequested) throw new WorkError("attachment_export_denied",403);
+    const name = fileName(path.split("/").at(-1) ?? "");
+    await target.host.preflightFiles?.([]);
+    const {body,size} = await this.host.exportAttachment(this.runtimeId,runId,path);
+    try { return await service.upload(recipient,body,{name,size,contentType}); }
+    finally { body.destroy(); }
+  }
+  async preflightDelegation(reference:string, ids:string[]) {
+    const uploads = this.communication.ownerUploads;
+    if (!uploads || uploads.ownerId !== this.owner || !ids.length || ids.length > ATTACHMENT_LIMITS.perMessage || new Set(ids).size !== ids.length)
+      throw new WorkError("work_attachment_admission_mismatch",403);
+    const files = uploads.service.preview(this.recipient(reference),ids);
+    await this.host.preflightFiles?.(files);
+    return files;
+  }
+
   private retryFiles(input: WorkSessionSubmission): MessageAttachment[] {
     if (!input.retryOfTurnId) return [];
     const ledger = this.communication.ledger, turn = ledger.turn(input.retryOfTurnId);
@@ -289,7 +336,10 @@ export class WorkSessions {
 
   /** Bind new uploads exactly once. Quoted files retain their original binding and count towards the same limits. */
   private withUploads(input: WorkSessionSubmission, enqueue: (files: MessageAttachment[]) => void) {
-    const ids = input.attachments ?? [];
+    const delegated = input.delegatedAttachments?.length;
+    if (delegated && (input.admission.kind !== "delegation" || input.attachments?.length || input.attachmentSource || input.retryOfTurnId))
+      throw new WorkError("work_attachment_admission_mismatch",403);
+    const ids = delegated ? input.delegatedAttachments! : input.attachments ?? [];
     const copies = this.retryFiles(input);
     if (copies.length) {
       const uploads = this.communication.ownerUploads;
@@ -300,14 +350,14 @@ export class WorkSessions {
       return;
     }
     if (!ids.length && !input.attachmentSource) return enqueue([]);
-    if (input.admission.kind !== "owner") throw new WorkError("work_attachment_admission_mismatch", 403);
+    if (!delegated && input.admission.kind !== "owner") throw new WorkError("work_attachment_admission_mismatch", 403);
     const uploads = this.communication.ownerUploads;
     if (!uploads || uploads.ownerId !== this.owner || input.mode === "compact") throw new WorkError("attachments_unsupported", 422);
     const ledger = this.communication.ledger;
     const quoted = input.attachmentSource ? quotedUploads(ledger, input.attachmentSource) : [];
     if (input.attachmentSource && !quoted.length) throw new WorkError("attachment_not_found", 422);
     if (ids.length + quoted.length > ATTACHMENT_LIMITS.perMessage) throw new WorkError("too_many_attachments", 422);
-    const owner = { ownerId: this.owner, personId: personId(this.owner) }, target = { agentId: this.agentId };
+    const owner = delegated ? this.recipient(input.admission.reference) : { ownerId: this.owner, personId: personId(this.owner) }, target = { agentId: this.agentId };
     const files = uploads.service.reserve(owner, ids, target);
     try {
       if ([...quoted, ...files].reduce((sum, file) => sum + file.size, 0) > ATTACHMENT_LIMITS.messageBytes)
@@ -346,7 +396,17 @@ export class WorkSessions {
       if (reply.connectionId !== undefined && reply.connectionId !== WEB_CONNECTION && !this.communication.connected(reply.connectionId))
         throw new WorkError("delivery_connection_not_found", 404);
     }
-    if (this.guard && input.admission.kind === "owner") {
+    if (input.delegatedAttachments?.length) {
+      if (input.admission.kind !== "delegation") throw new WorkError("work_attachment_admission_mismatch",403);
+      await this.preflightDelegation(input.admission.reference,input.delegatedAttachments);
+      this.validate();
+      const prior = this.store.get<WorkEvent>("work_session_events",input.eventId);
+      if (prior) {
+        if (prior.hash !== hash) throw new WorkError("work_event_id_reused",409);
+        return this.get(input.eventId);
+      }
+    }
+    if ((this.guard || this.host.preflightFiles) && input.admission.kind === "owner") {
       const uploads = this.communication.ownerUploads, ids = input.attachments ?? [];
       const files = input.attachmentSource ? quotedUploads(this.communication.ledger, input.attachmentSource) : this.retryFiles(input);
       if (input.attachmentSource && !files.length) throw new WorkError("attachment_not_found", 422);
@@ -356,8 +416,9 @@ export class WorkSessions {
         files.push(...uploads.service.preview({ ownerId: this.owner, personId: personId(this.owner) }, ids));
         if (files.reduce((n, file) => n + file.size, 0) > ATTACHMENT_LIMITS.messageBytes) throw new WorkError("attachments_too_large", 413);
       }
-      const attachments = await Promise.all(files.map(file => uploads!.service.readMedia(this.owner, file)));
-      await preflightMessage(this.guard, { admission: input.admission, input: input.input, ...(attachments.length ? { attachments } : {}) });
+      if (files.length) await this.host.preflightFiles?.(files);
+      const attachments = this.host.preflightFiles ? [] : await Promise.all(files.map(file => uploads!.service.readMedia(this.owner, file)));
+      if (this.guard) await preflightMessage(this.guard, { admission: input.admission, input: input.input, ...(attachments.length ? { attachments } : {}) });
       this.validate();
       const prior = this.store.get<WorkEvent>("work_session_events", input.eventId);
       if (prior) {
@@ -454,7 +515,9 @@ export class WorkSessions {
       return { cardId: card.cardId, chatId, kind: card.kind, text: body.text ?? "", choices: body.choices ?? [],
         deadlineAt: card.deadlineAt === null ? null : new Date(card.deadlineAt).toISOString(), ...(body.origin ? { origin: body.origin } : {}) };
     });
+    const outputAttachments = this.store.get<MessageAttachment[]>("work_output_files",event.taskId);
     return { eventId, taskId: event.taskId, sessionId: event.sessionId,
+      ...(outputAttachments?.length ? {outputAttachments} : {}),
       status: run?.phase === "unknown" ? "unknown" : turnStatus(task.status),
       answer: native?.answer ?? "", ...(run?.runId ? { runId: run.runId } : {}),
       ...(run?.error ? { error: run.error } : native?.outcome?.error ? { error: native.outcome.error } : {}),

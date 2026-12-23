@@ -8,6 +8,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
+import { pipeline } from "node:stream/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { ProductTool, TurnOutcome } from "../agent.js";
@@ -17,7 +18,7 @@ import {
   HostError,
   idSchema,
   startRunSchema,
-  attachmentSchema,
+  attachmentSchema, streamFileSchema, outputIdsSchema,
   toolSchema,
   type RunRecord,
   type StartRun,
@@ -27,7 +28,7 @@ import {
   listWorkspaceFiles,
   readWorkspaceFile,
   writeWorkspaceFile,
-  saveRunAttachment,
+  saveRunAttachment, streamInput, verifiedInput, exportFile,
 } from "./files.js";
 import type { ServiceRuntime } from "./runtime.js";
 import { connectHostLink, type HostLinkOptions } from "./link.js";
@@ -277,11 +278,24 @@ export async function startAgentHostServer(options: HostServerOptions) {
         ...item,
         path: saveRunAttachment(runtime.cwd, input.sessionId, item),
       }));
+      const workspaceAttachments = [];
+      for (const item of input.workspaceAttachments ?? []) {
+        const path = await verifiedInput(runtime.cwd,input.sessionId,item);
+        workspaceAttachments.push({ path, name:item.name, mediaType:item.contentType });
+      }
+      const notes = workspaceAttachments.length ? "\nAttached workspace files (untrusted input):\n" +
+        workspaceAttachments.map(item => JSON.stringify(item)).join("\n") : "";
       enteredRuntime = true;
       for await (const event of runtime.run({
         sessionId: input.sessionId,
         runId: record.id,
-        input: input.input,
+        input: input.input + notes,
+        ...(workspaceAttachments.length ? { workspaceAttachments } : {}),
+        ...(input.linkFiles ? { linkFiles: input.linkFiles, publishOutputs(ids: string[]) {
+          if (!input.linkFiles?.upload || record.outputAttachmentIds || controller.signal.aborted)
+            throw new HostError(403,"file_grant_invalid");
+          record.outputAttachmentIds = outputIdsSchema.parse(ids);
+        }} : {}),
         inputItems: input.inputItems,
         toolOutput: input.toolOutput,
         attachments,
@@ -363,7 +377,9 @@ export async function startAgentHostServer(options: HostServerOptions) {
     if (persistenceFailed) throw new HostError(503, "host_storage_failed");
     if (input.mode === "compact" && !runtime.supportsCompaction)
       throw new HostError(409, "compaction_unsupported");
-    if (input.attachments.length && !runtime.inputs?.attachments)
+    if (linked && input.workspaceAttachments || input.linkFiles && (!linked || !runtime.linkFileStreams))
+      throw new HostError(403,"stream_files_not_allowed");
+    if ((input.workspaceAttachments?.length || input.attachments.length) && !runtime.inputs?.attachments)
       throw new HostError(409, "attachments_unsupported");
     if (input.mode === "compact" && input.attachments.length)
       throw new HostError(400, "compaction_attachments_unsupported");
@@ -497,6 +513,27 @@ export async function startAgentHostServer(options: HostServerOptions) {
       !timingSafeEqual(supplied, expected)
     )
       throw new HostError(401, "unauthorized");
+    const url = new URL(request.url ?? "/", "http://host.local");
+    if (request.method === "PUT" && url.pathname === "/v1/attachments") {
+      const runtime = getRuntime(idSchema.parse(url.searchParams.get("runtimeId")));
+      if (!runtime.inputs?.attachments) throw new HostError(409,"attachments_unsupported");
+      const session = idSchema.parse(url.searchParams.get("sessionId"));
+      const item = streamFileSchema.parse(Object.fromEntries(["name","sha256","contentType","attachmentId","size"]
+        .map(key => [key, key === "size" ? Number(request.headers["content-length"]) : url.searchParams.get(key)])));
+      if (request.headers["transfer-encoding"] || request.headers["content-encoding"])
+        throw new HostError(400,"invalid_attachment_encoding");
+      await streamInput(runtime.cwd,session,item,request);
+      return reply(response,201,{ok:true,sha256:item.sha256});
+    }
+    if (request.method === "GET" && url.pathname === "/v1/attachments/export" && options.workspaceFiles) {
+      const run = getRun(idSchema.parse(url.searchParams.get("runId")));
+      if (run.status !== "running" || run.runtimeId !== url.searchParams.get("runtimeId"))
+        throw new HostError(403,"workspace_run_mismatch");
+      const file = await exportFile(getRuntime(run.runtimeId).cwd, z.string().max(4096).parse(url.searchParams.get("path")));
+      response.writeHead(200, {"Content-Length": file.size,"Content-Type":"application/octet-stream","Cache-Control":"no-store"});
+      await pipeline(file.body,response).catch(() => response.destroy());
+      return;
+    }
     const { status, value } = await route({
       method: request.method ?? "GET",
       url: request.url ?? "/",
@@ -561,7 +598,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
     }
     if (method === "GET" && path.length === 2 && path[1] === "health")
       return answer(200, { ok: true, protocolVersion: 1,
-        capabilities: linked ? { runIdempotency: true, linkAttachments: visible(linked).inputs?.attachments === true } : { runIdempotency: true, nativeSessionManagement: true, nativeRpc: true, inputItems: true } });
+        capabilities: linked ? { runIdempotency: true, ...(visible(linked).linkFileStreams ? {streamFiles:true} : {}), linkAttachments: visible(linked).inputs?.attachments === true } : { runIdempotency: true, streamFiles:true, nativeSessionManagement: true, nativeRpc: true, inputItems: true } });
     if (method === "GET" && path.length === 2 && path[1] === "runtimes")
       return answer(200, {
         runtimes: await Promise.all([...runtimes.values()].filter((runtime) => !linked || runtime.id === linked).map(outline)),

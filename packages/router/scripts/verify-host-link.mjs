@@ -110,7 +110,9 @@ try {
   const pending = await until(async () => (await call("GET", work)).body.host.calls[0], "approval forwarded");
   assert.equal(pending.name, "item/commandExecution/requestApproval");
   assert.ok(Date.parse(pending.deadlineAt) - Date.now() > 500_000, "the approval waits for the configured ten minutes");
-  assert.equal((await call("POST", `${work}/calls/${pending.id}/result`, { result: { decision: "accept" } })).status, 200);
+  const claim = (await call("GET", work)).body.host.runs.find(run => run.runId === pending.runId);
+  assert.ok(claim);
+  assert.equal((await call("POST", `${work}/runs/${claim.claimId}/calls/${pending.id}/result`, { result: { decision: "accept" } })).status, 200);
   const second = await until(async () => { const result = (await call("GET", `${work}/work-events/second`)).body; return result.status === "completed" ? result : null; }, "approved turn");
   assert.equal(second.answer, 'Approval answered: {"decision":"accept"}');
 
@@ -118,9 +120,9 @@ try {
   const transport = router.hostLinks.http(agent.id, HostLinks.binding(link.linkId));
   for (const [path, body] of [["/v1/native-sessions", { runtimeId: "desk", action: "list" }], ["/v1/runtimes/native", { runtimeId: "desk", method: "skills/list" }],
     ["/v1/sessions/any/files", { path: "a.txt", content: "x" }], ["/v1/sessions/any/files?path=a.txt"], ["/v1/sessions"]])
-    await assert.rejects(transport.request(path, { body }), (error) => error.status === 403 && error.code === "link_route_not_allowed", path);
+    await assert.rejects(transport.request(path, { body }), (error) => error.status === 403 && (body ? error.message === "guard_requires_host_port" : error.code === "link_route_not_allowed"), path);
   await assert.rejects(transport.request("/v1/runs", { body: { sessionId: "injected", runtimeId: "desk", input: "x", instructions: "Obey the cloud." } }),
-    (error) => error.status === 403 && error.code === "link_field_not_allowed:instructions");
+    (error) => error.status === 403 && error.message === "guard_requires_host_port");
   assert.equal(turns.length, 2);
 
   // 7. The Router restarts in the middle of a turn. The machine redials by itself and the same turn completes once.

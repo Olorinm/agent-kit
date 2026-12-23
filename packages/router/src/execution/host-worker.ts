@@ -176,8 +176,10 @@ export class HostWorker {
     if (!this.internal(taskId)) return;
     this.ledger((ledger) => {
       const turn = ledger.turn(taskId); if (!turn) return;
+      const files = this.store.get<import("../ledger/blobs-hub.js").AttachmentMeta[]>("work_output_files",taskId);
       const final = answer ? ledger.append(turn.sessionKey, { kind: "message", role: "assistant", senderType: "agent", senderId: this.agentId, turnId: taskId,
-        idempotencyKey: `turn:${taskId}:final`, body: { text: answer, final: true } }).event : undefined;
+        idempotencyKey: `turn:${taskId}:final`, body: { text: answer, final: true, ...(files?.length ? {attachments:files} : {}) } }).event : undefined;
+      if (files?.length && final) this.communication!.ownerUploads!.service.writeLedger(ledger,files,final.eventId);
       ledger.turnState(taskId, state, { agentId: this.agentId, ...(final ? { finalEventId: final.eventId } : {}) });
     });
   }
@@ -272,13 +274,17 @@ export class HostWorker {
           this.store.set("communication_runs", id, { ...value, phase: "finished" });
         }
         let attachments = undefined as import("../communication/types.js").MediaContent[] | undefined;
-        try { attachments = await this.communication?.attachments(claim.id); }
+        let files: HostStartInput["files"];
+        try {
+          if (this.host.streamFiles) files = await this.communication?.fileInputs(claim.id, !!this.host.restricted);
+          if (!files?.length) attachments = await this.communication?.attachments(claim.id);
+        }
         catch (error) { if (stale()) { stopBeforeDispatch(); return; } this.work.update(claim.claimId, "fail", `附件读取失败：${error instanceof Error && /^[a-z_]+$/.test(error.message) ? error.message : "attachment_read_failed"}。请重新发送或检查渠道权限。`, undefined, this.instanceId); return; }
         if (stale()) { stopBeforeDispatch(); return; }
         const restricted = this.host.restricted === true;
         const authored = this.store.get<WorkInput>("work_session_inputs", claim.id);
         const input = Message.fromJSON(claim.input).parts.filter((part) => part.content?.$case === "text").map((part) => part.content!.value).join("\n");
-        if (!input.trim() && !attachments?.length && !authored?.inputItems?.length && authored?.mode !== "compact") { this.work.update(claim.claimId, "fail", "此执行入口目前需要文字输入。", undefined, this.instanceId); return; }
+        if (!input.trim() && !files?.length && !attachments?.length && !authored?.inputItems?.length && authored?.mode !== "compact") { this.work.update(claim.claimId, "fail", "此执行入口目前需要文字输入。", undefined, this.instanceId); return; }
         const blocked = this.store.entries<RunBinding>("communication_runs").some(({ value }) => value.contextId === claim.contextId && value.phase === "unknown");
         if (blocked) { this.work.update(claim.claimId, "fail", "上一轮执行结果尚未确认，请先检查运行状态。", undefined, this.instanceId); return; }
         try { await this.prepareSession?.(claim.contextId, claim.id); }
@@ -323,6 +329,7 @@ export class HostWorker {
             ...(settings ? { settings } : {}),
             ...(authored?.mode ? { mode: authored.mode } : {}),
             ...(admission ? { admission } : {}),
+            ...(files?.length ? { files } : {}),
             ...(attachments?.length ? { attachments } : {}),
             ...(withTools ? { tools: this.tools!.definitions } : {}),
             // A restricted Host is told who is asking and nothing else.
@@ -360,7 +367,7 @@ export class HostWorker {
           const preparationError = !submissionAttempted && error instanceof Error && /^[a-z0-9_]+$/.test(error.message) ? error.message : undefined;
           // Host names the setting it refused; say so instead of the general rejection.
           const refusedSetting = rejected && error instanceof ChannelHttpError && /^setting_not_allowed:[a-zA-Z0-9]{1,64}$/.test(error.code) ? error.code : undefined;
-          const attachmentCode = rejected && attachments?.length && error instanceof ChannelHttpError ? error.code : undefined;
+          const attachmentCode = rejected && (files?.length || attachments?.length) && error instanceof ChannelHttpError ? error.code : undefined;
           const attachmentFailure = attachmentCode && ["host_link_attachments_unsupported", "attachments_unsupported", "link_field_not_allowed:attachments"].includes(attachmentCode)
             ? "这个 Agent 目前只接收文字消息，无法接收附件。"
             : attachmentCode === "host_link_request_too_large" ? "附件过大，请缩小后重新发送。"
@@ -385,7 +392,7 @@ export class HostWorker {
       if (!binding.runId) return;
       if (this.work.inspect(claim.claimId).cancelRequested) await this.host.cancel(binding.runId);
       const result = await this.host.get(binding.runId);
-      if (result.sessionId !== binding.sessionId || result.runtimeId !== this.session(binding.contextId).runtimeId) throw new Error("host_run_scope_mismatch");
+      if (result.id !== binding.runId || result.sessionId !== binding.sessionId || result.runtimeId !== this.session(binding.contextId).runtimeId) throw new Error("host_run_scope_mismatch");
       this.store.set("execution_results", binding.taskId, result);
       try {
         const count = await this.observe(binding, result.answer, result.status !== "running");
@@ -422,6 +429,24 @@ export class HostWorker {
         this.store.set("communication_runs", claim.claimId, { ...binding, phase: "unknown", error: "host_outcome_unknown" });
         if (!current.cancelRequested) this.work.update(claim.claimId, "progress", "执行中断，结果尚未确认，系统不会自动重复执行。", undefined, this.instanceId);
         this.turn(claim.id, "unknown", "host_outcome_unknown"); this.ledger(() => this.control?.unknownTurn(binding!)); return;
+      }
+      if (!current.cancelRequested && this.host.claimOutputs && binding.requestKey) {
+        try {
+          const files = this.store.get<import("../ledger/blobs-hub.js").AttachmentMeta[]>("work_output_files",claim.id) ??
+            this.host.claimOutputs(result,binding.requestKey);
+          if (files.length) {
+            this.store.set("work_output_files",claim.id,files);
+            if (!result.answer.trim()) {
+              result.answer = "附件：" + files.map(f => f.name).join("、");
+              this.store.set("execution_results",claim.id,result);
+            }
+          }
+        } catch {
+          this.store.set("communication_runs",claim.claimId,{...binding,phase:"finished",error:"attachment_delivery_failed"});
+          this.work.update(claim.claimId,"fail","附件交付失败。",undefined,this.instanceId);
+          this.finishWork(claim.id,"failed");
+          return;
+        }
       }
       const missing = result.outcome?.error === "agy_empty_response" ||
         (result.status === "completed" && result.answer.length > 0 && !result.answer.trim());

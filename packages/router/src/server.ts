@@ -58,3 +58,5 @@ export { turnStatus, turnEnded } from "./execution/sessions.js";
 export { StoreLease } from "./communication/store-lease.js";
 
 export * from "./execution/outbound.js";
+export { ATTACHMENT_LIMITS, type AttachmentMeta, type FileSnapshot } from "./ledger/blobs-hub.js";
+export type { LinkFilePolicy, FilePeer } from "./execution/link-files.js";

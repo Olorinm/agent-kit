@@ -297,3 +297,30 @@ test("the Router address is its origin or its API base, and a credential is not 
   for (const invalid of ["ws://router.example.test", "https://user:secret@router.example.test", "https://router.example.test/?a=1"])
     assert.throws(() => routerBaseUrl(invalid), /invalid_router_url/);
 });
+
+test("linked runtime receives grants separately and publishes only uploaded ids", async t => {
+  const router = await fakeRouter(t);
+  let seen;
+  const upload = "c".repeat(48), id = "at_" + "0".repeat(26);
+  const {local} = await linkedHost(t,router,{runtimes:[{
+    id:"linked",kernel:"fixture",configurationKey:"fixture",cwd:tmpdir(),linkFileStreams:true,
+    async *run(turn) {
+      seen = turn;
+      turn.publishOutputs([id]);
+      assert.throws(()=>turn.publishOutputs([id]),/file_grant_invalid/);
+      yield {type:"turn.finished",runId:turn.runId,outcome:{status:"completed"}};
+    },close(){}
+  }]});
+  const request = {sessionId:"topic",runtimeId:"linked",input:"hello",
+    linkFiles:{send:false,receive:true,upload,inputs:[]}};
+  assert.equal((await router.request("GET","/v1/health")).body.capabilities.streamFiles,true);
+  await local("/runs",request,403);
+  const {body:run,status} = await router.request("POST","/v1/runs",request);
+  assert.equal(status,202);
+  const record = await finished(router,run.id);
+  assert.equal(seen.input,"hello");
+  assert.equal(seen.linkFiles.upload,upload);
+  assert.deepEqual(record.outputAttachmentIds,[id]);
+  assert.equal(JSON.stringify(record).includes(upload),false);
+  assert.equal((await router.request("GET","/v1/attachments/export?path=.env")).status,403);
+});

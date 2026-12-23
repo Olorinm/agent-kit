@@ -46,7 +46,7 @@ export function preflightMessage(guard: OutboundGuard, value: {
 type Methods = { [K in keyof HostPort]-?: NonNullable<HostPort[K]> extends (...args: any[]) => unknown ? K : never }[keyof HostPort];
 // Denied methods only exist on unrestricted Hosts. Those bindings cannot opt into V1.
 export const hostOperations = {
-  online: "read", connect: "control", start: "check", findRun: "read", inspectRuntime: "read",
+  preflightFiles: "check", claimOutputs: "read", online: "read", connect: "control", start: "check", findRun: "read", inspectRuntime: "read",
   discoverRuntime: "deny", nativeSessions: "deny", nativeRequest: "deny", nativeNotification: "deny",
   nativeEvents: "deny", nativeRequests: "deny", resolveNativeRequest: "deny", get: "read", cancel: "control",
   calls: "read", resolve: "check", events: "read", steer: "check", readFile: "deny", writeFile: "deny",
