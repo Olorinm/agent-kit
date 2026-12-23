@@ -41,7 +41,7 @@
 
 ```sh
 mkdir my-agent && cd my-agent && npm init -y
-npm install https://github.com/Olorinm/agent-kit/releases/download/v0.11.0-alpha.39/olorinm-agent-host-0.11.0-alpha.39.tgz
+npm install https://github.com/Olorinm/agent-kit/releases/download/v0.11.0-alpha.40/olorinm-agent-host-0.11.0-alpha.40.tgz
 
 npx agent-host init --kernel codex --cwd . --config host.json
 npx agent-host doctor --config host.json

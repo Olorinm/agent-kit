@@ -7,6 +7,11 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [Unreleased]
 
+## [0.11.0-alpha.40] - 2026-12-23
+
+- Router and Host stream attachments to and from native partners over Host Link with bounded memory and per-direction permissions.
+- Router associates delivered files with the intended session and validates transfer ownership, size and integrity.
+
 ## [0.11.0-alpha.39] - 2026-12-21
 
 - Host preserves Antigravity replies when background tools report progress or finish after the answer has started. Streaming and final responses use the same message boundaries.
