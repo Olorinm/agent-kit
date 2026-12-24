@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { steerChannel } from "./steer.js";
 import { RunSummaryBuilder, type RunSummary } from "./run-summary.js";
 import { APPROVAL_BY_BUTTON, APPROVAL_ELSEWHERE, interaction } from "../communication/interaction.js";
@@ -26,7 +27,7 @@ export function nativeSessionId(store: DurableStore, agentId: string, instanceId
   const identity = generation ? key(agentId, instanceId, contextId, generation) : key(agentId, instanceId, contextId);
   return "h-" + digest(identity).slice(0, 40);
 }
-export interface ExecutionSession { sessionId: string; runtimeId: string; channelTools?: boolean; }
+export interface ExecutionSession { sessionId: string; runtimeId: string; channelTools?: boolean; fresh?: boolean; }
 
 export interface RunBinding {
   claimId: string; taskId: string; contextId: string; sessionId: string; input: string;
@@ -60,8 +61,15 @@ export class HostWorker {
       throw new Error("invalid_host_dependency_concurrency");
     const scope = "storage:" + digest({ agentId, instanceId, runtimeId, host: host.identity ?? "embedded" });
     const prior = store.get<string>("communication_host", "scope");
-    if (prior?.startsWith("storage:") && prior !== scope) throw new Error("session_storage_changed");
-    store.set("communication_host", "scope", scope);
+    store.transaction(() => {
+      if (prior && prior !== scope) {
+        const runs = store.entries<RunBinding>("communication_runs");
+        if (runs.some(({ value }) => value.phase !== "finished")) throw new Error("session_busy");
+        for (const { id, value } of store.entries<ExecutionSession>("execution_sessions"))
+          store.set("execution_sessions", id, { ...value, sessionId: "h-" + randomUUID(), runtimeId, fresh: true });
+      }
+      store.set("communication_host", "scope", scope);
+    });
     // A deferred claim without a dispatch marker cannot have reached Host. Recover after a crash in preparation.
     for (const claim of work.list()) {
       if (claim.worker !== instanceId || !claim.deferred || !claim.claimId || store.get("communication_runs", claim.claimId)) continue;
@@ -248,6 +256,17 @@ export class HostWorker {
     const pending = this.executeTool(call, allowed).catch(error => this.recordFailure(error)).finally(() => this.executingTools.delete(id));
     this.executingTools.set(id, pending);
   }
+  /** Only a definite pre-execution storage rejection is safe to requeue. */
+  private freshSession(binding: RunBinding) {
+    const { contextId, taskId, claimId } = binding;
+    if (this.work.inspect(claimId).cancelRequested || this.store.get("session_retries", taskId)) return false;
+    this.store.transaction(() => {
+      this.store.set("session_retries", taskId, true);
+      this.store.set("execution_sessions", contextId, { ...this.session(contextId), runtimeId: this.runtimeId, sessionId: "h-" + randomUUID(), fresh: true });
+      this.release(claimId, taskId);
+    });
+    return true;
+  }
   private async processClaim(claim: ReturnType<CliWork["inspect"]>): Promise<void> {
     if (!claim.claimId) return;
     try {
@@ -306,6 +325,16 @@ export class HostWorker {
         let submissionAttempted = false;
         try {
           const savedSession = this.session(claim.contextId);
+          if (savedSession.fresh) {
+            this.ledger(ledger => {
+              const turn = ledger.turn(claim.id);
+              if (turn) ledger.append(turn.sessionKey, { kind: "message", role: "assistant", senderType: "agent",
+                senderId: this.agentId, idempotencyKey: "fresh:" + sessionId,
+                body: { text: "已开启新的内核会话，聊天记录已保留。" } });
+            });
+            delete savedSession.fresh;
+            this.store.set("execution_sessions", claim.contextId, savedSession);
+          }
           const channelAllowed = this.tools?.allowed(claim.contextId, claim.id) === true;
           // Only trusted internally admitted work may reuse a catalog without a new channel message.
           // A forged external context ID must never inherit its owner's tool definitions.
@@ -369,6 +398,8 @@ export class HostWorker {
             this.finishWork(claim.id, cancelled ? "canceled" : "failed");
             return;
           }
+          if (error instanceof ChannelHttpError && error.status === 409 && error.code === "session_storage_changed" &&
+              this.freshSession(binding)) return;
           const rejected = !submissionAttempted || (error instanceof ChannelHttpError || error instanceof WorkError) && [400, 401, 403, 404, 409, 413, 422].includes(error.status);
           const preparationError = !submissionAttempted && error instanceof Error && /^[a-z0-9_]+$/.test(error.message) ? error.message : undefined;
           // Host names the setting it refused; say so instead of the general rejection.
@@ -398,6 +429,8 @@ export class HostWorker {
       if (!binding.runId) return;
       const result = await this.host.get(binding.runId);
       if (result.id !== binding.runId || result.sessionId !== binding.sessionId || result.runtimeId !== this.session(binding.contextId).runtimeId) throw new Error("host_run_scope_mismatch");
+      if (result.status === "failed" && result.outcome?.error === "session_storage_changed" &&
+          !result.outcome.outcomeUnknown && !result.answer && this.freshSession(binding)) return;
       this.store.set("execution_results", binding.taskId, result);
       try {
         const count = await this.observe(binding, result.answer, result.status !== "running");
@@ -677,6 +710,7 @@ export class HostWorker {
     const cards = ledger.openCards({ sessionKey: input.conversationId }).filter(card => {
       if (card.runId !== active.runId || typeof card.route !== "string" || (card.deadlineAt !== null && card.deadlineAt <= Date.now())) return false;
       if (action ? card.cardId !== action.card_id : card.kind === "approval" || card.kind === "connector_approval") return false;
+      if (!action && card.callId.startsWith("mau-site:")) return false;
       const original = core.inputById(card.route);
       if (!original || !(original.connectionId === input.connectionId && original.source.sender === input.source.sender ||
         core.isOwnerInput(input) && core.isOwnerInput(original))) return false;

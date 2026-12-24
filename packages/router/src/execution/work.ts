@@ -70,7 +70,11 @@ export class CliWork implements ExecutionBackend {
       return work.task;
     });
   }
-  async get(id: string): Promise<Task> { return this.load(id).task; }
+  async get(id: string): Promise<Task> {
+    const task = this.load(id).task;
+    const full = this.store.get<Task["artifacts"]>("work_artifacts", id);
+    return full ? { ...task, artifacts: full } : task;
+  }
   list(all = false) {
     return this.store.entries<Work>("cli_work").map((r) => r.value)
       .filter((w) => all || !terminal(w.task)).map((w) => this.view(w));

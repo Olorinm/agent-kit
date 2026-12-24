@@ -11,6 +11,7 @@ export interface RuntimeTurn {
   linkFiles?: NonNullable<import("./protocol.js").StartRun["linkFiles"]>;
   publishOutputs?: (ids: string[]) => void;
   settings?: SettingsSelection;
+  policy?: ReturnType<typeof import("./permission-profiles.js").permissionOptions>;
   sessionId: string;
   runId: string;
   input: string;

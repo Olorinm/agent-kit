@@ -46,7 +46,7 @@ const freePort = () => new Promise<number>((done, fail) => {
   probe.once("error", fail);
   probe.listen(0, "127.0.0.1", () => { const { port } = probe.address() as { port: number }; probe.close(() => done(port)); });
 });
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } };
 /** The workloads are this process's children and end with it. */
 const children = new Set<ChildProcess>();
 process.once("exit", () => { for (const child of children) child.kill("SIGTERM"); });
@@ -104,21 +104,33 @@ class NativeProvider implements EnvironmentProvider {
     writeFileSync(temporary, JSON.stringify(stored), { mode: 0o600, flag: "wx" });
     renameSync(temporary, file);
   }
-  /** A workload a provider that was killed has left behind holds the environment's state. It is stopped first. */
-  private async stopLeftover(id: string) {
+  /** A read-only probe. Never signal a reused PID or treat a failed process inspection as proof of exit. */
+  private async leftover(id: string) {
     const file = join(this.home(id), "workload.json");
     if (!existsSync(file)) return;
+    const { pid, command } = JSON.parse(readFileSync(file, "utf8")) as { pid: number; command: string };
+    if (!Number.isInteger(pid) || pid <= 1 || !command) throw new EnvironmentError("workload_unavailable", "Invalid workload record.");
+    if (!alive(pid)) return;
     try {
-      const { pid, command } = JSON.parse(readFileSync(file, "utf8")) as { pid: number; command: string };
-      // The process ID may have gone to another program since: only the same command line is ours.
-      if (Number.isInteger(pid) && alive(pid) && process.platform !== "win32"
-        && (await run(existsSync("/bin/ps") ? "/bin/ps" : "ps", ["-p", String(pid), "-o", "command="])).stdout.trim() === command) {
-        process.kill(pid, "SIGTERM");
-        for (const deadline = Date.now() + this.stopTimeout; alive(pid) && Date.now() < deadline;) await new Promise(done => setTimeout(done, 50));
-        if (alive(pid)) process.kill(pid, "SIGKILL");
+      if (process.platform !== "win32") {
+        const actual = await run(existsSync("/bin/ps") ? "/bin/ps" : "ps", ["-ww", "-p", String(pid), "-o", "command="]);
+        return actual.stdout.trim() === command ? pid : undefined;
       }
-    } catch { /* Not ours, or already gone. */ }
-    rmSync(file, { force: true });
+    } catch { if (!alive(pid)) return; }
+    throw new EnvironmentError("workload_unavailable", "Cannot verify the previous workload.");
+  }
+  private async stopLeftover(id: string) {
+    const pid = await this.leftover(id);
+    if (pid) {
+      for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+        if (!alive(pid) || await this.leftover(id) !== pid) break;
+        try { process.kill(pid, signal); } catch { if (alive(pid)) throw new EnvironmentError("workload_unavailable", "Cannot stop the previous workload."); }
+        const deadline = Date.now() + (signal === "SIGTERM" ? this.stopTimeout : 2000);
+        while (alive(pid) && Date.now() < deadline) await new Promise(done => setTimeout(done, 50));
+      }
+      if (await this.leftover(id) === pid) throw new EnvironmentError("workload_unavailable", "The previous workload is still running.");
+    }
+    rmSync(join(this.home(id), "workload.json"), { force: true });
   }
   /** The last line the workload wrote, which is where a program that gives up says why. */
   private lastOutput(id: string) {
@@ -187,15 +199,18 @@ class NativeProvider implements EnvironmentProvider {
     return { provider: this.id, id };
   }
   /**
-   * `running` is a workload process that is alive. An environment that is not paused and has none, because the
-   * provider started again, gets one here. One whose workload ended by itself is `unknown` until it is resumed.
+   * A surviving workload has no attached endpoint after restart. Leave it alone on info/list.
+   * Resume verifies and stops it before starting another Host.
    */
   async info(id: string): Promise<EnvironmentInfo> {
     const stored = this.read(id);
     if (!stored) return { provider: this.id, id, state: "missing", metadata: {} };
     const found = { provider: this.id, id, template: stored.template, metadata: stored.metadata, directory: this.directory(id) };
     if (stored.paused) return { ...found, state: "paused" };
-    if (!this.workloads.has(id)) return { ...found, state: "unknown" };
+    if (!this.workloads.has(id)) {
+      if (!this.starting.has(id) && !this.ended.has(id) && await this.leftover(id)) return { ...found, state: "unknown" };
+      return { ...found, state: this.workloads.has(id) ? "running" : "unknown" };
+    }
     return { ...found, state: "running" };
   }
   async list(metadata: Record<string, string> = {}): Promise<EnvironmentInfo[]> {

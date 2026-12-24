@@ -1,3 +1,4 @@
+import { storageIdentity } from "../storage.js";
 import { convertibleImage, convertImage } from "./convert-image.js";
 import { diagnosticObserver } from "../diagnostic.js";
 import { spawn } from "node:child_process";
@@ -22,7 +23,7 @@ import {
   type InteractionHandler,
 } from "../interactions.js";
 import { mcpToolResult } from "../image-content.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   query as nativeQuery,
   type Options,
@@ -302,7 +303,7 @@ export class ClaudeAgent {
       registered = true;
       context.signal.throwIfAborted();
       const native = { ...this.options.native, ...request.native };
-      const fingerprint = "storage:" + createHash("sha256").update(JSON.stringify({ cwd: request.cwd, env: this.options.env })).digest("hex");
+      const fingerprint = storageIdentity(request.cwd, this.options);
       const store = request.bindings ?? this.bindings;
       const binding = await store.get(request.sessionId);
       if (binding && binding.fingerprint !== fingerprint)

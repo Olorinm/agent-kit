@@ -156,15 +156,14 @@ test("a linked submission refuses instructions, tools, native items and tool out
   assert.deepEqual(await router.request("POST", "/v1/runs", { sessionId: "mine", runtimeId: "linked", input: "cloud turn" }), { status: 409, body: { error: "session_storage_changed" } });
 });
 
-test("an approval asked on the machine is answered over the link, within the configured time", async (t) => {
+test("an approval asked on the machine is answered over the link, without a default deadline", async (t) => {
   const router = await fakeRouter(t);
-  await linkedHost(t, router, { interactionTimeoutMs: 600_000 });
+  await linkedHost(t, router);
   const { body: run } = await router.request("POST", "/v1/runs", { sessionId: "approve", runtimeId: "linked", input: "approval" });
   const { calls } = await until(async () => (await router.request("GET", `/v1/runs/${run.id}/calls`)).body, (value) => value.calls.length === 1);
   assert.equal(calls[0].kind, "interaction");
   assert.equal(calls[0].name, "item/commandExecution/requestApproval");
-  const wait = Date.parse(calls[0].deadlineAt) - Date.parse(calls[0].createdAt);
-  assert.ok(wait > 590_000 && wait <= 600_000, String(wait));
+  assert.equal(calls[0].deadlineAt, null);
   assert.equal((await router.request("POST", `/v1/runs/${run.id}/steer`, { input: "note" })).status, 200);
   assert.deepEqual(await router.request("POST", `/v1/runs/${run.id}/calls/${calls[0].id}/result`, { result: { decision: "decline" } }), { status: 200, body: { ok: true } });
   assert.match((await finished(router, run.id)).answer, /decline/);
@@ -174,23 +173,6 @@ test("an approval asked on the machine is answered over the link, within the con
   assert.equal((await finished(router, waiting.id)).status, "cancelled");
 });
 
-test("an unanswered approval closes after interactionTimeoutMs, which host.json sets and bounds", async (t) => {
-  const router = await fakeRouter(t);
-  await linkedHost(t, router, { interactionTimeoutMs: 150 });
-  const { body: run } = await router.request("POST", "/v1/runs", { sessionId: "expire", runtimeId: "linked", input: "approval" });
-  const { calls } = await until(async () => (await router.request("GET", `/v1/runs/${run.id}/calls`)).body, (value) => value.calls[0]?.status === "timed_out");
-  assert.equal((await router.request("POST", `/v1/runs/${run.id}/calls/${calls[0].id}/result`, { result: { decision: "accept" } })).status, 409);
-  // Nobody answered: the kernel is told so in its own terms and the turn goes on instead of failing.
-  const ended = await finished(router, run.id);
-  assert.equal(ended.status, "completed");
-  assert.match(ended.answer, /deadline/);
-  assert.doesNotMatch(ended.answer, /decline/);
-  const profile = { runtimes: [{ id: "codex", kernel: "codex", cwd: "." }] };
-  assert.equal(configSchema.parse(profile).interactionTimeoutMs, undefined);
-  assert.equal(configSchema.parse({ ...profile, interactionTimeoutMs: 1_800_000 }).interactionTimeoutMs, 1_800_000);
-  for (const invalid of [999, 86_400_001, 1.5, "600000"]) assert.throws(() => configSchema.parse({ ...profile, interactionTimeoutMs: invalid }));
-  await assert.rejects(startAgentHostServer({ runtimes: [], stateDirectory: tmpdir(), token, interactionTimeoutMs: 0 }), /invalid_interaction_timeout/);
-});
 
 test("the Host reconnects by itself after a lost connection and after the Router restarts, and a run survives both", async (t) => {
   let router = await fakeRouter(t);
@@ -242,7 +224,7 @@ test("a silent Router is dropped and redialed; a refused credential is retried s
 test("agent-host link pairs once and stores the credential privately; serve then connects by itself", async (t) => {
   const router = await fakeRouter(t), root = await mkdtemp(join(tmpdir(), "agent-host-link-cli-"));
   const config = join(root, "host.json"), stateDirectory = join(root, "state"), profile = (id) => ({ id, kernel: "codex", cwd: root, command: process.execPath, args: [resolve("test/fixtures/codex-server.mjs")] });
-  await writeFile(config, JSON.stringify({ stateDirectory, port: 0, interactionTimeoutMs: 900_000, runtimes: [profile("codex")] }));
+  await writeFile(config, JSON.stringify({ stateDirectory, port: 0, runtimes: [profile("codex")] }));
   const children = [];
   t.after(async () => {
     for (const child of children) { child.kill(); await new Promise((resolve) => child.exitCode === null ? child.once("exit", resolve) : resolve()); }

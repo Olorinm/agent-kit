@@ -182,6 +182,12 @@ describe("owner event socket", () => {
     s.socket.send("ping"); await s.wait((frame) => frame === "pong");
     await t.api(`${root}/web/chats/${enc(chatId)}/read`, "alice", "POST", { seq: 4 });
     expect((await s.wait((frame) => frame.event === "chat.read")).data).toEqual({ chatId, readSeq: 4, lastSeq: 4, generation: 1, unread: 0 });
+    const text = "大".repeat(400000);
+    const full = t.ledger.atomic(() => t.ledger.append(session, { kind: "message", role: "assistant", senderType: "agent", senderId: t.agent.id, body: { text } })).event;
+    const frame = await s.wait(frame => frame.event === "chat.event" && frame.data.seq === full.seq);
+    expect(frame.data).toEqual({ chatId, generation: 1, seq: full.seq, eventId: full.eventId, bodyRef: full.eventId });
+    const page = (await t.api(`${root}/web/chats/${enc(chatId)}/events?after=4&generation=1`)).data;
+    expect(page.events[0].text.length).toBe(text.length);
     t.ledger.atomic(() => t.ledger.purge(session));
     expect((await s.wait((frame) => frame.event === "snapshot_required")).data).toEqual({ chatId, reason: "generation_changed" });
     expect((await t.api(`${root}/web/chats/${enc(chatId)}/events?after=4&generation=1`)).data).toMatchObject({ mode: "reset", reset: { reason: "generation_changed" } });

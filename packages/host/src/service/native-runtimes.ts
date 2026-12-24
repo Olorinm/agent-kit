@@ -1,3 +1,4 @@
+import { storageIdentity } from "../storage.js";
 import type { CodexAppServerClient } from "../codex/client.js";
 import type { SessionManager } from "../sessions.js";
 import { selectableSettings, validateSettings, type AllowedSettings } from "../settings.js";
@@ -226,13 +227,7 @@ export function createNativeRuntime(
   );
   const bindings = new FileBindingStore(join(root, "bindings"));
   const options = config.options as Record<string, unknown> | undefined;
-  const environment = Object.entries(options?.env ?? {}).filter(([name]) =>
-    /(?:HOME|DIR|PATH|PROFILE|ACCOUNT|ENDPOINT|BASE_URL|CONFIG_ROOT)$/.test(name)).sort();
-  const configurationKey = createHash("sha256").update(JSON.stringify({
-    root, cwd, kernel: config.kernel, environment, endpoint: options?.endpoint,
-    gateway: options?.url, sessionKey: options?.sessionKey, sessionRoot: options?.sessionRoot,
-    provider: config.kernel === "codex" ? config.thread?.modelProvider : undefined,
-  })).digest("hex");
+  const configurationKey = storageIdentity(cwd, options, root, config.kernel);
   let command: string | undefined;
   let env: NodeJS.ProcessEnv | undefined;
   let run: ServiceRuntime["run"];
@@ -295,11 +290,11 @@ export function createNativeRuntime(
           initialModel: config.model,
           thread: {
             ...config.runOptions?.thread,
-            ...config.thread,
+            ...(request.policy?.thread ?? config.thread),
           },
           turn: {
             ...config.runOptions?.turn,
-            ...config.turn,
+            ...(request.policy?.turn ?? config.turn),
             ...request.settings,
             ...(request.toolOutput ? { toolOutput: request.toolOutput } : {}),
           },
@@ -362,7 +357,7 @@ export function createNativeRuntime(
           throw new Error("setting_not_allowed:fastMode");
         yield* agent.run({
           ...config.runOptions, ...request, cwd,
-          native: { ...config.runOptions?.native, ...selected,
+          native: { ...config.runOptions?.native, ...selected, ...request.policy?.native,
             ...(fastMode !== undefined ? { settings: { ...(typeof settings === "object" ? settings : {}), fastMode } } : {}) },
           content: content.length ? content : undefined,
           model: typeof request.settings?.model === "string" ? request.settings.model : config.model,
@@ -425,7 +420,7 @@ export function createNativeRuntime(
           skillsDirectory: config.skillsDirectory,
           thinkingLevel: (request.settings?.thinkingLevel ??
             config.runOptions?.thinkingLevel) as PiRunRequest["thinkingLevel"],
-          toolApproval: config.toolApproval === true,
+          toolApproval: request.policy?.toolApproval ?? config.toolApproval === true,
           images: request.attachments
             ?.filter((item) => item.mediaType.startsWith("image/"))
             .map((item) => ({

@@ -31,6 +31,17 @@ export class RoomChannel implements ChannelAdapter, RoomDelivery {
     if (!this.context) throw new Error("room_channel_not_started");
     this.core.receive(ROOM_CONNECTION, message);
   }
+  commitContext(message: ChannelMessage, through: number) {
+    const roomId = message.reply.data.roomId;
+    if (roomId) this.hub().moveCursor(roomId, this.agentId, through);
+  }
+  readBody(message: ChannelMessage, ref: string, offset: number) {
+    const roomId = message.reply.data.roomId, rooms = this.hub();
+    const event = roomId && rooms.agentIds(roomId).includes(this.agentId) && rooms.event(roomId, ref);
+    if (!event || event.kind !== "message" || event.body.redacted) throw new Error("body_unavailable");
+    const chars = Array.from(String(event.body.text ?? ""));
+    return { text: chars.slice(offset, offset + 6000).join(""), nextOffset: offset + 6000 < chars.length ? offset + 6000 : null };
+  }
   turnContext(message: ChannelMessage) {
     const roomId = message.reply.data.roomId, seq = Number(message.externalId.slice(message.externalId.lastIndexOf(":") + 1));
     if (!roomId || !Number.isSafeInteger(seq)) return undefined;

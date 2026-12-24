@@ -1,3 +1,4 @@
+import { storageIdentity } from "../storage.js";
 import { SessionManager, sessionPage } from "../sessions.js";
 import { projectProgress } from "../progress.js";
 import { routeInteraction, type InteractionHandler } from "../interactions.js";
@@ -166,7 +167,7 @@ export class CodexAgent {
   }
   private sessionManager?: SessionManager;
   private fingerprint(request: Pick<CodexRunRequest, "cwd" | "instructions" | "tools" | "thread">) {
-    return "storage:" + fingerprintJson({ cwd: resolve(request.cwd), provider: request.thread?.modelProvider, env: this.options.env, endpoint: this.options.endpoint });
+    return storageIdentity(request.cwd, this.options);
   }
   async adoptSession(nativeId: string, request: Pick<CodexRunRequest, "sessionId" | "cwd" | "instructions" | "tools" | "thread">) {
     const native = object(await (await this.connect()).request("thread/read", { threadId: nativeId, includeTurns: false }));
@@ -174,7 +175,7 @@ export class CodexAgent {
     if (thread?.id !== nativeId) throw new Error("native_session_identity_mismatch");
     if (typeof thread.cwd === "string" && resolve(thread.cwd) !== resolve(request.cwd)) throw new Error("native_session_workspace_mismatch");
     if (object(thread.status)?.type === "active") throw new Error("native_session_busy");
-    return this.sessions.adopt(request.sessionId, { threadId: nativeId, fingerprint: this.fingerprint(request) });
+    return this.sessions.adopt(request.sessionId, { threadId: nativeId, fingerprint: this.fingerprint(request), catalogHash: fingerprintJson(nativeToolDefinitions(request.tools ?? [])) });
   }
   constructor(private readonly options: CodexAgentOptions = {}) {
     this.bindings = options.bindings ?? new MemoryBindingStore();
@@ -349,11 +350,19 @@ export class CodexAgent {
       if (new Set(names).size !== names.length)
         throw new Error("duplicate_tool_name");
       const fingerprint = this.fingerprint(request);
-      const existing = await this.bindings.get(request.sessionId);
+      let existing = await this.bindings.get(request.sessionId);
       if (request.mode === "compact" && !existing)
         throw new Error("session_not_found");
       if (existing && existing.fingerprint !== fingerprint)
         throw new Error("session_storage_changed");
+      const dynamicTools = nativeToolDefinitions(specs);
+      const catalogHash = fingerprintJson(dynamicTools);
+      // A thread owns its tool catalog. The session lease excludes overlapping turns.
+      if (existing && request.mode !== "compact" && existing.catalogHash !== catalogHash) {
+        if (client.updateDynamicTools) {
+          await client.updateDynamicTools(existing.threadId, dynamicTools);
+        } else existing = undefined;
+      }
       const params: JsonObject = {
         ...(!existing && request.initialModel ? { model: request.initialModel } : {}),
         ...request.thread,
@@ -363,7 +372,7 @@ export class CodexAgent {
           : { developerInstructions: request.instructions }),
         ...(existing
           ? { threadId: existing.threadId, excludeTurns: true }
-          : { dynamicTools: nativeToolDefinitions(specs) }),
+          : { dynamicTools }),
       };
       // Startup can finish before thread/start or resume acknowledges the thread.
       // Delay attribution until the binding is known. Never attribute process-wide notices.
@@ -387,7 +396,8 @@ export class CodexAgent {
       )
         throw new Error("native_session_identity_mismatch");
       context.threadId = threadId;
-      await this.bindings.set(request.sessionId, { threadId, fingerprint });
+      await this.bindings.set(request.sessionId, { threadId, fingerprint,
+        catalogHash: request.mode === "compact" ? existing?.catalogHash : catalogHash });
       emit({
         type: "session.bound",
         runId,

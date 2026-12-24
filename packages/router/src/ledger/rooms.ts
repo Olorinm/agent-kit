@@ -11,6 +11,11 @@ export const ROOM_LIMITS = {
   failAfterMs: 24 * 3600_000, backoffMaxMs: 5 * 60_000,
   pageEvents: 200, pageBytes: 1024 * 1024, deltaGap: 1000, socketReplayEvents: 500, socketReplayBytes: 1024 * 1024,
 };
+export function socketEvent(frame: ChatEvent) {
+  if (size(frame) <= 512 * 1024) return frame;
+  const { chatId, eventId, seq, generation } = frame;
+  return { chatId, eventId, seq, generation, bodyRef: eventId };
+}
 export const isRoomChat = (chatId: string) => chatId.startsWith("room:");
 export const roomChatId = (roomId: string) => `room:${roomId}`;
 const roomIdPattern = /^rm_[0-9A-Za-z]{10,40}$/;
@@ -285,7 +290,7 @@ export class HubRooms {
     if (lastSeq - cursor > ROOM_LIMITS.socketReplayEvents) { snapshot(); return; }
     let bytes = 0;
     for (const event of this.events(roomId, { after: cursor, limit: ROOM_LIMITS.socketReplayEvents })) {
-      const frame = this.render(roomId, event, false); bytes += size(frame);
+      const frame = socketEvent(this.render(roomId, event, false)); bytes += size(frame);
       if (bytes > ROOM_LIMITS.socketReplayBytes) { snapshot(); return; }
       socket.send({ type: "event", event: "chat.event", data: frame });
       socket.subscriptions.set(chatId, { cursor: event.seq, generation });
@@ -479,26 +484,36 @@ export class HubRooms {
   /**
    * Room messages the agent has not seen since its previous turn: `context_seq < seq < originSeq`, without redacted
    * messages, the agent's own messages and inputs addressed to it.
-   * `commit` moves the cursor to `originSeq` once the turn has started.
+   * A bounded prefix of the unread range is delivered, newest bodies first within its byte budget.
    */
-  context(roomId: string, agentId: string, originSeq: number): { text: string; commit(): void } | undefined {
+  context(roomId: string, agentId: string, originSeq: number) {
     if (!this.room(roomId)) return undefined;
-    const from = this.cursor(roomId, agentId);
-    const rows = this.rows(`SELECT * FROM hub_room_events e WHERE e.room_id=? AND e.kind='message' AND e.seq>? AND e.seq<?
+    const rows = this.rows(`SELECT e.event_id, e.seq FROM hub_room_events e WHERE e.room_id=? AND e.kind='message' AND e.seq>? AND e.seq<?
       AND NOT (e.sender_type='agent' AND e.sender_id=?)
-      AND NOT EXISTS (SELECT 1 FROM hub_fanout f WHERE f.room_id=e.room_id AND f.seq=e.seq AND f.agent_id=?) ORDER BY e.seq`,
-      roomId, from, originSeq, agentId, agentId).map(eventRow).filter((event) => !event.body.redacted);
-    const commit = () => this.moveCursor(roomId, agentId, originSeq);
-    if (!rows.length) return { text: "", commit };
+      AND NOT EXISTS (SELECT 1 FROM hub_fanout f WHERE f.room_id=e.room_id AND f.seq=e.seq AND f.agent_id=?)
+      AND NOT coalesce(json_extract(e.body,'$.redacted'),0) ORDER BY e.seq LIMIT 2049`,
+      roomId, this.cursor(roomId, agentId), originSeq, agentId, agentId);
+    const page = rows.slice(0, 2048);
+    const through = rows.length > page.length ? Number(page.at(-1)!.seq) : originSeq;
+    const commit = () => this.moveCursor(roomId, agentId, through);
     const time = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-    const lines: string[] = [];
-    for (const event of rows) {
+    const lines = page.map(row => `[bodyRef: ${row.event_id}]`);
+    const refs = new Set(page.map(row => String(row.event_id)));
+    let remaining = 320 * 1024 - size(lines);
+    for (let i = page.length - 1; i >= Math.max(0, page.length - 48); i--) {
+      const event = this.event(roomId, String(page[i]!.event_id))!;
       const name = event.senderType === "person" ? "主人" : event.senderType === "agent" ? this.directory.agentName(event.senderId) : event.senderId;
       const attachments = Array.isArray(event.body.attachments) ? (event.body.attachments as Array<{ name?: unknown }>).map((item) => `[附件: ${String(item.name ?? "attachment")}]`) : [];
       const line = [`[${time.format(event.createdAt)}] ${name}: ${String(event.body.text ?? "")} [${event.eventId}]`, ...attachments].join("\n");
-      lines.push(line);
+      const cost = size(line) - size(lines[i]);
+      if (cost > remaining) continue;
+      lines[i] = line;
+      remaining -= cost;
+      refs.delete(event.eventId);
     }
-    return { text: `群聊上下文（自你上次参与以来 ${rows.length} 条）：\n${lines.join("\n")}`, commit };
+    const hint = refs.size ? "（用 channel 的 body 操作按 bodyRef 读取原文）\n" : "";
+    const text = lines.length ? `群聊上下文（自你上次参与以来 ${lines.length} 条）：\n${hint}${lines.join("\n")}` : "";
+    return { text, through, refs: [...refs], commit };
   }
 
   // ---- replies and mirror (17.4) ----------------------------------------------------------------------------

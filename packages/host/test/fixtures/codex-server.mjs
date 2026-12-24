@@ -31,7 +31,9 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     appendFileSync(process.env.CODEX_TEST_LOG, JSON.stringify(m) + "\n");
   const p = m.params ?? {};
   if (m.method === "initialize")
-    return reply(m.id, { userAgent: "codex/0.162.0" });
+    return reply(m.id, { userAgent: "codex/0.162.0", ...(process.env.TEST_DYNAMIC_UPDATE === "true" ?
+      { capabilities: { dynamicTools: { updateMethod: "thread/dynamicTools/update" } } } : {}) });
+  if (m.method === "thread/dynamicTools/update") return reply(m.id, {});
   if (m.method === "initialized") return;
   if (m.method === "thread/start") {
     if (

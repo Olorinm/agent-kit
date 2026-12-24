@@ -6,7 +6,7 @@ import { WorkError } from "../execution/work.js";
 import { cardSource, conversationKey, legacySession, ulid, type AgentLedger, type LedgerEvent, type LedgerSession } from "./ledger.js";
 import { WEB_CONNECTION, webAccount, webTarget } from "./surfaces.js";
 import { OWNER_HUB_SCHEMA } from "./schema.js";
-import { HubRooms, isRoomChat } from "./rooms.js";
+import { HubRooms, isRoomChat, socketEvent } from "./rooms.js";
 import { quotedUploads } from "./blobs-hub.js";
 
 export interface Actor { type: "person" | "agent" | "system" | "external"; id: string; name: string }
@@ -223,7 +223,7 @@ export class OwnerHub {
     }
     let bytes = 0;
     for (const event of ledger.events(sessionKey, { after: cursor, limit: LIMITS.socketReplayEvents })) {
-      const frame = this.render(chatId, agentId, ledger, session.generation, event, false);
+      const frame = socketEvent(this.render(chatId, agentId, ledger, session.generation, event, false));
       bytes += size(frame);
       if (bytes > LIMITS.socketReplayBytes) {
         socket.subscriptions.set(chatId, { cursor: session.lastSeq, generation: session.generation });

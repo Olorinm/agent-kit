@@ -1042,19 +1042,21 @@ test("a local session can relay only its enabled tool to its own active runtime"
 });
 
 
-test("explicit interaction deadlines never fabricate an answer", async t => {
+test("interactions stay open without affecting individual tool deadlines", async t => {
   const { TaskStore } = await import("../dist/service/store.js");
   const { CallBroker } = await import("../dist/service/calls.js");
   const dir = await mkdtemp(join(tmpdir(), "host-deadline-"));
   const store = new TaskStore(join(dir, "tasks.db"));
   const signal = new AbortController().signal;
-  const broker = new CallBroker(store, "run", signal, 15);
+  const broker = new CallBroker(store, "run", signal);
   const keepAlive = setInterval(() => {}, 500);
   t.after(async () => { clearInterval(keepAlive); broker.close(); store.close(); await rm(dir, { recursive: true }); });
   const context = { sessionId: "one", threadId: "thread", turnId: "turn", signal };
-  for (const method of ["session/request_permission", "item/permissions/requestApproval", "item/tool/requestUserInput"])
-    await assert.rejects(broker.interaction({ method, params: {} }, context), /deadline/);
-  assert.ok(store.calls("run").every(call => call.status === "timed_out"));
+  const waiting = broker.interaction({ method: "item/tool/requestUserInput", params: {} }, context);
+  const question = store.calls("run")[0];
+  assert.equal(question.deadlineAt, null);
+  broker.resolve(question.id, { answers: {} });
+  assert.deepEqual(await waiting, { answers: {} });
   const [tool] = broker.tools([{ name: "lookup", description: "Find", inputSchema: { type: "object" }, timeoutMs: 1000 }]);
   const running = tool.execute({}, context);
   const call = store.calls("run").find(call => call.name === "lookup");

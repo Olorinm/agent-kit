@@ -4,13 +4,14 @@ import type { HostTool, HostToolResult } from "../execution/tools.js";
 import type { CommunicationCore } from "./core.js";
 import type { MediaContent } from "./types.js";
 const argumentsSchema = z.object({
-  operation: z.enum(["capabilities", "message", "send", "delivery", "native"]), text: z.string().max(100_000).optional(), html: z.string().max(100_000).optional(), deliveryId: z.string().optional(),
+  operation: z.enum(["capabilities", "message", "send", "delivery", "native", "body"]), text: z.string().max(100_000).optional(), html: z.string().max(100_000).optional(), deliveryId: z.string().optional(),
+  bodyRef: z.string().optional(), offset: z.number().int().nonnegative().optional(),
   files: z.array(z.object({ path: z.string(), name: z.string(), mediaType: z.string() }).strict()).max(30).optional(),
   card: z.record(z.string(), z.unknown()).optional(), nativeOperation: z.string().optional(), args: z.record(z.string(), z.unknown()).optional(),
 }).strict();
 export class ChannelTools {
   readonly definition: HostTool = { name: "channel", timeoutMs: 180_000,
-    description: "Use the current conversation's native channel capabilities. Inspect capabilities and nativeArguments first. message returns the received message and native metadata. send queues text, supported HTML/cards, or files from this Host session's workspace and returns a delivery receipt. Only state=accepted confirms submission; inspect delivery with deliveryId before claiming success. native invokes an advertised operation with the described args. Never claim an unsupported channel or model capability.",
+    description: "Use the current conversation's native channel capabilities. Inspect capabilities and nativeArguments first. body reads a room context bodyRef, repeat with offset=nextOffset until null. message returns the received message and native metadata. send queues text, supported HTML/cards, or files from this Host session's workspace and returns a delivery receipt. Only state=accepted confirms submission; inspect delivery with deliveryId before claiming success. native invokes an advertised operation with the described args. Never claim an unsupported channel or model capability.",
     inputSchema: z.toJSONSchema(argumentsSchema) };
   constructor(readonly core: CommunicationCore, readonly host: HostPort) {}
   async execute(call: HostCall): Promise<HostToolResult> {
@@ -20,6 +21,7 @@ export class ChannelTools {
     if (!binding) throw new Error("channel_run_not_active");
     let result: unknown;
     if (input.operation === "capabilities") result = this.core.capabilities(binding.taskId);
+    if (input.operation === "body") result = this.core.readBody(binding.taskId, input.bodyRef ?? "", input.offset ?? 0);
     if (input.operation === "message") {
       const source = this.core.input(binding.taskId)?.source;
       // CDN encryption keys/context tokens are transport credentials, not model context.

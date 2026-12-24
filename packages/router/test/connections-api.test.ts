@@ -260,8 +260,10 @@ describe("managed CLI setup", () => {
     expect((await a.api(work, {eventId: "second", input: "continue", sessionId: first.data.sessionId})).status).toBe(202);
     await vi.waitFor(async () => expect((await a.api(work + "/second")).data).toMatchObject({status: "completed", answer: "Fixture reply: continue"}), {timeout: 7000});
     expect([...f.hostRuns.values()][1].sessionId).toBe([...f.hostRuns.values()][0].sessionId);
-    await expect(f.host(agent, "other")).rejects.toThrow("session_storage_changed");
-    expect(f.hostRuns.size).toBe(2);
+    await f.host(agent, "other");
+    expect((await a.api(work, {eventId: "third", input: "next", sessionId: first.data.sessionId})).status).toBe(202);
+    await vi.waitFor(async () => expect((await a.api(work + "/third")).data).toMatchObject({status: "completed", answer: "Fixture reply: next"}), {timeout: 7000});
+    expect([...f.hostRuns.values()][2].sessionId).not.toBe([...f.hostRuns.values()][0].sessionId);
   }, 20000);
 });
 

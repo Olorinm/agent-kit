@@ -40,9 +40,8 @@ new human instruction to bypass this distinction.
 not convert either into text. A caller that must deliver input from a non-human
 source to such a runtime sends it as `input` and states its source in that text.
 
-Set `permissionRuntimeIds` on a base profile to offer native permission modes with separate session bindings.
-For example, `{"id":"worker","kernel":"codex","cwd":".","permissionRuntimeIds":{"ask":"worker-ask","auto":"worker-auto","bypass":"worker-full"}}`.
-Each available variant in `GET /v1/runtimes` reports `permissionVariant` with its `baseId` and `mode`.
+Offer supported modes with `"permissionModes":["ask","auto","bypass"]` on the runtime.
+Select one with `settings.permissionMode` per run. The runtime ID and storage binding stay stable.
 The base ID retains the operator's settings. The standalone `@olorinm/agent-host/permission-profiles`
 export can describe supported modes for a profile before provisioning it.
 
@@ -276,7 +275,7 @@ The optional `outputSchema` on a product tool and `structuredContent` on a succe
 
 OpenClaw profiles can enable `questionInput` for run-scoped text and choice questions. The Gateway must support `question.requested` and `question.resolve`. Secret and resource prompts are cancelled. Question events stay out of the background feed. Ordinary interaction responses still follow the service's retention policy.
 
-Session runtime, stable instructions, tool definitions and server configuration are bound on the first task. A mismatch returns `409 session_configuration_conflict`. The owner's `allowedSettings` list and `nativeAccess` policy are not part of that binding: changing them keeps existing sessions, and a selected value is checked on each task. Mutable product state goes in per-turn `context`. There is one active task per session. Hermes additionally permits one active task per profile. Native sessions and transcript storage stay with the selected adapter/Kernel.
+The runtime, local or link origin and storage location bind a session. A mismatch returns `409 session_storage_changed`. The caller may start a new native session with a fresh ID and retain the product transcript. Instructions, tools and allowed settings are evaluated per turn. Only one task runs per session.
 
 ## HTTP operations
 
@@ -317,7 +316,7 @@ Workspace file access is opt-in via `workspaceFiles: true`. Paths stay under the
 - The Host writes live events as SQLite rows. After the terminal event commits, it packs the retained rows into versioned Zstandard blocks (target 128 KiB before compression) in the same database. A single large event can occupy a larger block. The switch is atomic and preserves event numbers, gaps and the original retention limits. A failed conversion leaves the rows readable. Older runs stay in their original format.
 - Older Host releases cannot read compressed events. Before an upgrade that may need rollback, stop the Host and back up its state directory. A rollback to that backup also discards later state.
 - Event pages report `historyTruncated` only when durable events before the cursor were lost; this requires explicit acknowledgement through `onHistoryGap`. `liveGap` means superseded fragments before the cursor are gone; rebuild from completed items or the stored final answer.
-- Product-tool call deadlines default to 120 seconds (`timeoutMs` of a tool). Native approvals and questions wait for `interactionTimeoutMs` of `host.json` (default `1800000`, at most `86400000`). One that nobody answered is closed as `timed_out` and the kernel is told that no one answered, so its turn goes on ([how each kernel is told](host-link.md#approvals-that-wait-for-a-person)). Cancellation/deadline aborts pending handlers and rejects late replies. It cannot undo an effect already committed by a product.
+- Product-tool deadlines default to 120 seconds. Native approvals and questions wait until answered, cancelled or ended by the run or upstream provider. Host rejects late replies.
 - Reposting the same result for a completed call succeeds, including after restart. A different result conflicts. The same SDK task object caches executions across repeated observation; different clients/pages can execute the same pending call. The product must persist a `callId` receipt together with its business change. This is not an exactly-once side-effect guarantee.
 - SQLite saves task results/events/call records independently of the product. It holds one process's exclusive state lock, released by the OS on crash. A second service cannot share this state directory concurrently.
 - After a crash, unfinished runs become `failed` with `outcomeUnknown: true` and `host_restarted`; pending calls become cancelled. Nothing is replayed automatically. Completed native bindings can be continued by a new, explicitly submitted turn. Preserve both Host state and the Kernel's native storage.

@@ -25,3 +25,14 @@ test("an unanswered interaction becomes the kernel's own reply, and other failur
     /boom/,
   );
 });
+
+test("partial answers preserve IDs and a fully skipped questionnaire uses its native protocol", async () => {
+  const { answerInteraction, describeInteraction } = await import("../dist/interactions.js");
+  const questions = ["a", "b"].map(id => ({ id, questionId: id, question: id }));
+  for (const [method, expected] of [["item/tool/requestUserInput", { answers: {} }], ["AskUserQuestion", { behavior: "deny", message: "Questions cancelled" }], ["question.requested", { cancel: true }]]) {
+    const prompt = describeInteraction({ method, params: { questions, input: { questions } } });
+    for (const answer of [{ action: "cancel" }, { answers: {} }]) assert.deepEqual(answerInteraction(prompt, answer), expected);
+    const result = answerInteraction(prompt, { answers: { b: "ok" } });
+    assert.match(JSON.stringify(result), /"ok"/);
+  }
+});

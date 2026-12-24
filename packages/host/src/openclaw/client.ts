@@ -76,6 +76,11 @@ export class OpenClawGatewayClient {
   private connectPromise?: Promise<void>;
   private nextId = 1;
   private pending = new Map<string, PendingGatewayRequest>();
+  private disconnects = new Set<() => void>();
+  onDisconnect(fn: () => void) {
+    this.disconnects.add(fn);
+    return () => this.disconnects.delete(fn);
+  }
   private eventListeners = new Set<(frame: GatewayEventFrame) => void>();
 
   constructor(
@@ -162,6 +167,7 @@ export class OpenClawGatewayClient {
         settled = true;
         cleanupConnect();
         this.connected = false;
+        for (const fn of this.disconnects) fn();
         reject(error);
       };
       const sendConnect = () => {
@@ -227,6 +233,7 @@ export class OpenClawGatewayClient {
         if (this.ws !== ws) return;
         cleanupConnect();
         this.connected = false;
+        for (const fn of this.disconnects) fn();
         for (const pending of this.pending.values()) {
           pending.cleanup();
           pending.reject(new Error("openclaw gateway closed"));

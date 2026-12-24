@@ -59,6 +59,7 @@ export function createAcpServiceRuntime(
       effort: typeof effort === "string" ? effort : config.effort,
       config: {
         ...config.runOptions?.config,
+        ...request.policy?.config,
         ...(request.settings?.config as JsonObject | undefined),
         ...(typeof tier === "string" ? { service_tier: tier } : {}),
       },

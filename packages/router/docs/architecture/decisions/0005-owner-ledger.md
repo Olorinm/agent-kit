@@ -1126,8 +1126,8 @@ POST /_agent-router/v1/web/chats/:chatId/reset
   - increment `ledger_sessions.window`
   - append the `window` event
 - The dispatcher passes the window's `context_id` to `work.send` from then on, so the next turn opens a new
-  Host session. Mau's per-session records (`business_session_instructions` and others) are keyed by session
-  id and therefore start fresh too.
+  Host session. An incompatible native storage binding can also start a fresh native session within the
+  same window, preserving the owner ledger and recording a notice.
 - **Every owner channel is affected** (decision 4b).
 - From any owner channel, the control commands `/new`, `/reset` and `新对话` run the same reset (with
   `cancelActive:false`). They reply with a `notice` "已开始新对话。" (or "当前任务进行中，请先停止。") to

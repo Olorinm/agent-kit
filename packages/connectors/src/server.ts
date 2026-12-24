@@ -102,8 +102,8 @@ async function handle(options: HttpOptions, request: IncomingMessage, response: 
       if (!view) throw new ServiceError("operation_not_found", 404);
       return reply(response, 200, view);
     }
-    if (path.length === 4 && path[3] === "deny" && request.method === "POST") {
-      options.service.deny(id!);
+    if (path.length === 4 && (path[3] === "deny" || path[3] === "expire") && request.method === "POST") {
+      options.service.deny(id!, path[3] === "expire" ? "expired" : "denied");
       return reply(response, 200, { ok: true });
     }
   }

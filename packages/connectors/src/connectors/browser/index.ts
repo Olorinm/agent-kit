@@ -183,7 +183,7 @@ export function browserConnector(options: BrowserOptions = {}): Connector {
   const attach = async (context: ToolContext, saved: State, current: BrowserRunAccount): Promise<Attached> => {
     const id = context.connection.id, token = createHash("sha256").update(current.token).digest("hex");
     const live = sessions.get(id);
-    if (live && live.sessionId === saved.sessionId && live.token === token && !live.verify && (saved.handoff || Date.now() - live.usedAt < keepAliveMs - 60_000)) {
+    if (live && live.sessionId === saved.sessionId && live.token === token && !live.verify && (saved.handoff && !saved.handoff.completed || Date.now() - live.usedAt < keepAliveMs - 60_000)) {
       // No command runs unguarded: a dropped CDP connection is restored first.
       if (!live.guard || live.guard.closed) live.guard = await guarded(current, live.sessionId, saved, context.signal);
       return live;
@@ -458,6 +458,7 @@ export function browserConnector(options: BrowserOptions = {}): Connector {
       execute: (context, value: { handoffId: string }) => locked(context, async (run) => {
         const { handoff, ...rest } = await load(context);
         if (handoff?.handoffId !== value.handoffId) throw new ConnectorError("browser_handoff_not_found");
+        await save(context, { ...rest, handoff: { ...handoff, completed: true } });
         // Browser Run documents no revoke command; a Live View is bound to its tab, so close that tab.
         if (handoff.targetId) {
           const opened = await cli(run, ["tab", "new"]);

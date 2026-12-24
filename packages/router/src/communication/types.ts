@@ -97,7 +97,9 @@ export interface ChannelAdapter {
   progress?(route: ReplyRoute, text: string, streamKey: string, final: boolean): Promise<SendReceipt>;
   native?(route: ReplyRoute, operation: string, args: Record<string, unknown>): Promise<unknown>;
   /** Text prefixed to the model input when a turn starts; `commit` runs once the turn has started (group context). */
-  turnContext?(message: ChannelMessage): { text: string; commit(): void } | undefined;
+  turnContext?(message: ChannelMessage): { text: string; through: number; refs: string[]; commit(): void } | undefined;
+  commitContext?(message: ChannelMessage, through: number): void;
+  readBody?(message: ChannelMessage, ref: string, offset: number): unknown;
 }
 export class ChannelSendError extends Error {
   constructor(readonly disposition: "retry" | "failed" | "uncertain", code: string, readonly retryAfterMs = 0) {

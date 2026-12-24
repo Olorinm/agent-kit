@@ -24,7 +24,6 @@ export class CallBroker {
     private readonly store: TaskStore,
     private readonly runId: string,
     private readonly signal: AbortSignal,
-    private readonly interactionTimeoutMs: number | null = null,
   ) {}
 
   tools(specs: ToolDefinition[]): ProductTool[] {
@@ -61,13 +60,16 @@ export class CallBroker {
     request: { method: string; params?: JsonValue },
     context: InteractionContext,
   ): Promise<JsonValue> {
-    return this.request("interaction", request.method, request.params ?? null, context, this.interactionTimeoutMs);
+    return this.request("interaction", request.method, request.params ?? null, context, null);
   }
   resolve(id: string, result: JsonValue) {
     const call = this.store.call(id);
     if (!call || call.runId !== this.runId)
       throw new HostError(404, "call_not_found");
     if (call.kind === "tool") productResultSchema.parse(result);
+    if (call.kind === "interaction" && call.name === "exec.approval.requested" &&
+        !["allow-once", "allow-always", "deny"].includes(String((result as { decision?: unknown } | null)?.decision)))
+      throw new HostError(422, "invalid_approval_decision");
     if (call.status === "completed") {
       if (!isDeepStrictEqual(call.result, result))
         throw new HostError(409, "call_result_conflict");

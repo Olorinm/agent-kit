@@ -68,35 +68,15 @@ limited to 4,000 characters (`413 link_context_too_large`); it is per-turn conte
 another `runtimeId`, does not exist for the link (`404 run_not_found`, `403 link_runtime_not_allowed`).
 
 Sessions the link starts are marked `origin: "link"`. Only the link continues them, and the link cannot continue a
-session that a local client started (`409 session_configuration_conflict`).
+session that a local client started (`409 session_storage_changed`).
 
 The local HTTP listener is unchanged: it still listens on `127.0.0.1` with the owner token, and the owner there keeps
 full access. The link opens no listening port.
 
 ## Approvals that wait for a person
 
-A native approval or question waits for an answer for `interactionTimeoutMs` (default `1800000`, half an hour;
-between `1000` and `86400000`). Set another time in `host.json`:
-
-```json
-{
-  "interactionTimeoutMs": 600000,
-  "runtimes": [{ "id": "local-codex", "kernel": "codex", "cwd": "./workspace" }]
-}
-```
-
-An unanswered call is closed as `timed_out`, and a late answer is refused. The kernel is told that no one answered,
-which is neither a refusal by the person nor a failure of the turn, and its turn goes on:
-
-| Kernel | What it is told |
-| --- | --- |
-| Codex | A JSON-RPC error. Codex treats the request as failed: a command or file change is not run, a question has no answers. |
-| Claude | The tool is denied with "No one answered this request before it expired."; an elicitation is cancelled. |
-| Pi | The tool call is blocked with the same sentence. |
-| Hermes and other ACP kernels | `cancelled` for a permission request; an elicitation is cancelled. |
-| OpenClaw | Nothing: the approval expires in OpenClaw by its own time. |
-
-A run's own `timeoutMs` (default one hour) still ends the run, also while an approval waits.
+Native questions and approvals stay pending until answered or the run or upstream request ends.
+A disconnect does not count as a user decision. Late answers to closed requests are rejected.
 
 ## Connection behavior
 
@@ -109,7 +89,7 @@ A run's own `timeoutMs` (default one hour) still ends the run, also while an app
 - A lost connection is retried after 1 second, then with doubling delays up to 30 seconds, for as long as the service
   runs. A Router restart needs no action on the machine.
 - A run keeps going while the connection is down. The Router finds it again by its run id or `requestKey`. Approvals
-  asked meanwhile wait for `interactionTimeoutMs`.
+  asked meanwhile remain pending while the run and native request are active.
 - `agent-host serve` prints each change: `Host link online`, `offline; reconnecting`, `rejected by the Router` (the
   credential was revoked or replaced; retried every 30 seconds until you pair again) and `taken over by another
   process` (a second service used the same `link.json`; this one stops linking).

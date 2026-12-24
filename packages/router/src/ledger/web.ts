@@ -373,7 +373,9 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
     const client: HubSocket = { personId: owner.personId, index: false, subscriptions: new Map(), send: (data) => {
       if (ws.readyState !== ws.OPEN) return;
       if (ws.bufferedAmount > 1024 * 1024) { ws.close(4408, "backpressure"); return; }
-      ws.send(JSON.stringify(data));
+      const frame = JSON.stringify(data);
+      if (data.type === "event" && data.event === "chat.stream" && Buffer.byteLength(frame) > 512 * 1024) return;
+      ws.send(frame);
     } };
     target.sockets.add(client);
     // The credential is re-checked every 10 minutes; a revoked session closes the socket. An edge principal closes at its `exp`.

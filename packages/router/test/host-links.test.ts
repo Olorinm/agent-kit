@@ -304,6 +304,20 @@ describe("a Host that is not connected", () => {
     host.finish(1, "Here."); await h.round();
     expect(h.sessions.get("queued")).toMatchObject({ taskId: submitted.taskId, status: "completed", answer: "Here." });
   });
+  it("continues a storage-conflicted turn once under a fresh native ID", async () => {
+    const host = new WorkHost();
+    host.failStart = new ChannelHttpError(409, "session_storage_changed");
+    const h = await harness({ host }); cleanup.push(() => h.close());
+    const submitted = await h.sessions.submit({ eventId: "changed", input: "Continue.", admission: admission("owner") });
+    await h.worker.tick();
+    expect(h.sessions.get("changed")).toMatchObject({ status: "submitted", outcomeUnknown: false });
+    host.failStart = undefined;
+    await h.round();
+    expect(host.starts).toHaveLength(2);
+    expect(host.starts[1]!.sessionId).not.toBe(host.starts[0]!.sessionId);
+    host.finish(2, "Continued."); await h.round();
+    expect(h.sessions.get("changed")).toMatchObject({ taskId: submitted.taskId, status: "completed", answer: "Continued." });
+  });
   it("returns a claim to the queue when the Host left before the submission was sent", async () => {
     const host = new WorkHost(); host.failStart = new ChannelHttpError(503, HOST_OFFLINE);
     const h = await harness({ host }); cleanup.push(() => h.close());

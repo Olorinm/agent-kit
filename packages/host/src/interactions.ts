@@ -297,17 +297,16 @@ export function answerInteraction(
     return { decision: selected?.id ?? "cancel" };
   }
   if (interaction.kind === "questions") {
-    if (method === "question.requested" && cancel) return { cancel: true };
-    if (cancel)
+    const skipped = cancel || ("answers" in answer && !Object.keys(answer.answers).length);
+    if (method === "question.requested" && skipped) return { cancel: true };
+    if (skipped)
       return method === "AskUserQuestion"
         ? { behavior: "deny", message: "Questions cancelled" }
         : { answers: {} };
     if (!("answers" in answer)) throw new Error("interaction_answers_required");
-    for (const q of interaction.questions ?? [])
-      if (!(q.id in answer.answers)) throw new Error(`missing_answer:${q.id}`);
     if (method === "question.requested") {
       const values = (interaction.questions ?? []).map(q => {
-        const value = answer.answers[q.id]!;
+        const value = answer.answers[q.id] ?? [];
         return [q.id, Array.isArray(value) ? value : [value]];
       });
       return { answers: { answers: Object.fromEntries(values) } };

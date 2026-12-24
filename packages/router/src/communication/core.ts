@@ -377,6 +377,11 @@ export class CommunicationCore {
           catch { this.connection(value.connectionId).lastError = "quoted_message_unavailable"; }
         }
         const prepared = this.connection(value.connectionId).adapter.turnContext?.(value.source);
+        // The accepted task can be recovered by message ID after a crash. Preserve its exact cursor.
+        if (prepared && !this.work.taskForMessage(`channel-${id}`)) {
+          this.store.set("channel_context", id, { through: prepared.through, refs: prepared.refs });
+        }
+        if (quote && quote.length > 16000) quote = quote.slice(0, 16000) + "…";
         const text = [prepared?.text ?? "", quote ? `引用消息：${quote}` : value.source.quoted?.messageId ? `引用消息 ID：${value.source.quoted.messageId}` : "", value.source.text,
           value.source.event ? JSON.stringify(value.source.event) : "",
           ...(this.includeAttachmentNames ? value.source.attachments ?? [] : []).map((item) => `附件：${item.name} (${item.mediaType})`)].filter(Boolean).join("\n");
@@ -539,7 +544,13 @@ export class CommunicationCore {
   /** The newest received message of a turn (a resumed turn has several). */
   accepted(taskId: string) {
     const input = this.input(taskId);
-    if (input) this.connections.get(input.connectionId)?.adapter.turnContext?.(input.source)?.commit();
+    const saved = input && this.store.get<{ through: number }>("channel_context", input.id);
+    if (input && saved) this.connections.get(input.connectionId)?.adapter.commitContext?.(input.source, saved.through);
+  }
+  readBody(taskId: string, ref: string, offset: number) {
+    const input = this.input(taskId);
+    if (!input || !this.store.get<{ refs: string[] }>("channel_context", input.id)?.refs.includes(ref)) throw new Error("body_unavailable");
+    return this.connection(input.connectionId).adapter.readBody?.(input.source, ref, offset);
   }
   input(taskId: string): ChannelInput | undefined {
     const inputId = this.ledger.inputForTurn(taskId);

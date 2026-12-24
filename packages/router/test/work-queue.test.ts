@@ -103,10 +103,11 @@ describe("work queue", () => {
     await expect(work.send(request(), { ...source, approved: false })).rejects.toThrow("work_source_not_admitted");
     expect(work.claim("worker")).toBeNull();
   });
-  it("retains large answers and returns the task reference", async () => {
+  it("returns full artifacts on get and keeps bounded event references", async () => {
     const work = queue(), task = await work.send(request(), source), claim = work.claim("worker")!;
     work.update(claim.claimId!, "reply", "\n".repeat(50000));
-    expect(JSON.stringify((await work.get(task.id)).artifacts)).toContain(task.id);
+    expect(JSON.stringify(work.events().at(-1)!.value.artifacts)).toContain(task.id);
+    expect((await work.get(task.id)).artifacts[0]?.parts[0]?.content.value).toBe("\n".repeat(50000));
     expect((await work.get(task.id)).status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
   });
   it("isolates senders and room contexts and rejects changed retries", async () => {

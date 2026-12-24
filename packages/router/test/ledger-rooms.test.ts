@@ -8,6 +8,7 @@ import { withChat } from "./fixtures/chat-channel.js";
 import type { HostPort, HostRun } from "../src/execution/host.js";
 import { AgentLedger } from "../src/ledger/ledger.js";
 import { personId } from "../src/ledger/registry.js";
+import { RoomChannel } from "../src/channels/room/channel.js";
 import { ROOM_LIMITS } from "../src/ledger/rooms.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
@@ -199,6 +200,29 @@ describe("native groups (ADR 0005 phase 5)", () => {
     await rooms.deliver(channel, at + ROOM_LIMITS.failAfterMs + 1);
     expect(order).toEqual([`${roomId}:2`, `${roomId}:4`]);
   }, 20_000);
+
+  it("caps a backlog over 1 MiB, preserving references, recent text and the exact accepted cursor", async () => {
+    const t = await setup(), [helper, writer] = t.agents, roomId = (await group(t)).slice(5), rooms = t.rooms();
+    await t.service.fanout!.stop();
+    const first = rooms.reply(writer!.id, roomId, "big", { kind: "message", text: "长".repeat(400000) });
+    for (let i = 0; i < 2050; i++) rooms.reply(writer!.id, roomId, "small-" + i, { kind: "message", text: "short-" + i });
+    const origin = rooms.send(roomId, personId(owner), { idempotencyKey: "ctx-many-1234567890123456789", text: "now", mentions: { agentIds: [helper!.id] } });
+    const context = rooms.context(roomId, helper!.id, origin.event.seq)!;
+    expect(Buffer.byteLength(JSON.stringify(context.text))).toBeLessThan(350000);
+    expect(context.refs).toContain(first);
+    const channel = new RoomChannel({} as never, helper!.id, owner, () => rooms);
+    const message = { reply: { data: { roomId } } } as never;
+    expect(channel.readBody(message, first, 0)).toEqual({ text: "长".repeat(6000), nextOffset: 6000 });
+    expect(channel.readBody(message, first, 399999)).toEqual({ text: "长", nextOffset: null });
+    expect(() => channel.readBody({ reply: { data: { roomId: "other" } } } as never, first, 0)).toThrow("body_unavailable");
+    expect(context.text).toContain("short-2046");
+    context.commit();
+    expect(rooms.cursor(roomId, helper!.id)).toBeLessThan(origin.event.seq);
+    const rest = rooms.context(roomId, helper!.id, origin.event.seq)!;
+    expect(rest.text).toContain("short-2049");
+    rest.commit();
+    expect(rooms.cursor(roomId, helper!.id)).toBe(origin.event.seq);
+  }, 30000);
 
   it("builds complete group context with references, the cursor and exclusions", async () => {
     const t = await setup(), [helper, writer] = t.agents, chatId = await group(t), roomId = chatId.slice(5), rooms = t.rooms();

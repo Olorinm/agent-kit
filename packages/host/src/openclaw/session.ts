@@ -415,6 +415,7 @@ export class OpenClawAgent {
         }),
       );
       const waitController = new AbortController();
+      cleanup.push(this.client.onDisconnect(() => waitController.abort(new Error("openclaw_gateway_disconnected"))));
       let grace: ReturnType<typeof setTimeout> | undefined;
       let cancelFailure: unknown;
       let cancellation: Promise<boolean> | undefined;
@@ -706,18 +707,21 @@ function handleGatewayInteraction(
         }))) return { cancel: true };
     return routeInteraction(request, { method: event, params: payload }, { ...context, signal });
   };
-  void abortable(ask(), signal)
-    .then(answer => {
+  const resolve = async () => {
+      let answer = await abortable(ask(), signal);
+      if (!question && !["allow-once", "allow-always", "deny"].includes(String(object(answer).decision))) {
+        answer = await abortable(routeInteraction(request, { method: event, params: { ...payload, error: "invalid_approval_decision", message: "请选择允许一次、始终允许或拒绝。" } }, { ...context, signal }), signal);
+      }
       if (signal.aborted) return;
       const reply = object(answer);
       const decision = reply.decision;
-      if (!question && !["allow-once", "allow-always", "deny"].includes(String(decision))) return;
+      if (!question && !["allow-once", "allow-always", "deny"].includes(String(decision))) throw new Error("invalid_approval_decision");
       const params = question
         ? reply.cancel === true || !reply.answers ? { id, cancel: true } : { id, answers: reply.answers }
         : { id, decision };
       return client.request(kind + ".resolve", params, { timeoutMs: 10_000, signal });
-    })
-    .catch(error => {
+  };
+  void resolve().catch(error => {
       if (error instanceof InteractionUnanswered) return;
       if (!signal.aborted) controller.abort(error);
     })

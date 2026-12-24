@@ -1,3 +1,4 @@
+import { storageIdentity } from "../storage.js";
 import { agyLaunch, type AgyLaunch } from "./agy-launch.js";
 import { AgyHttpBridge } from "./agy-http.js";
 import { SessionManager, sessionPage } from "../sessions.js";
@@ -5,7 +6,6 @@ import { acpPlans } from "../plans.js";
 import { usageEvidence, projectProgress } from "../progress.js";
 import { routeInteraction, type InteractionHandler } from "../interactions.js";
 import { createHash, randomUUID } from "node:crypto";
-import { resolve } from "node:path";
 import { productToolBridge } from "../product-tool-bridge.js";
 import { AsyncEventQueue } from "../async-event-queue.js";
 import type { JsonObject, JsonValue } from "../types.js";
@@ -660,7 +660,7 @@ export class AcpAgent {
           notification: { method: "host/diagnostic", params } });
       }));
       signal.throwIfAborted();
-      const fingerprint = "storage:" + createHash("sha256").update(JSON.stringify({ cwd: resolve(request.cwd), env: Object.entries(this.options.env ?? {}).filter(([key]) => !["DSH_PERMISSION_MODE", "HERMES_YOLO_MODE"].includes(key)).sort(), runtime: this.options.agyLaunch?.runtimeId })).digest("hex");
+      const fingerprint = storageIdentity(request.cwd, this.options);
       const bindingStore = request.bindings ?? this.bindings;
       const binding = await bindingStore.get(request.sessionId);
       const agy = object(this.getInitialization(client).agentInfo).name === "Antigravity ACP Server";

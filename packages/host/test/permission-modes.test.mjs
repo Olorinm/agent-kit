@@ -84,3 +84,37 @@ test("kernel profiles preserve fork constraints and native settings", async () =
   assert.deepEqual(kernelProfile("claude").speedSettings.fastMode.values, [false, true]);
   assert.equal(kernelProfile("other").speedSettings, undefined);
 });
+
+test("Codex keeps one client for ask → bypass → ask and renegotiates a changed catalog", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "host-tool-change-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  for (const update of [false, true]) {
+    const log = join(cwd, String(update) + ".jsonl");
+    const base = profile("codex", { cwd, command: process.execPath,
+      args: [fileURLToPath(new URL("./fixtures/codex-server.mjs", import.meta.url))],
+      env: { CODEX_TEST_LOG: log, TEST_DYNAMIC_UPDATE: String(update) } });
+    const [runtime] = createConfiguredRuntimes(configSchema.parse({ runtimes: [base] }), join(cwd, "host.json"));
+    try {
+      for (const [i, mode] of ["ask", "bypass", "ask", "ask"].entries()) {
+        const tools = i === 3 ? [{ name: "recent", description: "test", inputSchema: { type: "object", properties: {} } }] : [];
+        for await (const e of runtime.run({ runId: "run" + i, sessionId: "tools-" + update, input: "hello", tools, settings: { permissionMode: mode },
+          instructions: "", mode: "turn", signal: AbortSignal.timeout(15000), onRequest: async () => ({}) })) {
+          if (e.type === "turn.finished") assert.equal(e.outcome.status, "completed", e.outcome.error);
+        }
+      }
+      const calls = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+      assert.equal(calls.filter(c => c.method === "initialize").length, 1);
+      const threads = calls.filter(c => ["thread/start", "thread/resume"].includes(c.method));
+      assert.deepEqual(threads.map(c => c.params.approvalPolicy), ["on-request", "never", "on-request", "on-request"]);
+      assert.deepEqual(threads.map(c => c.method), ["thread/start", "thread/resume", "thread/resume", update ? "thread/resume" : "thread/start"]);
+      assert.equal(calls.filter(c => c.method === "thread/dynamicTools/update").length, Number(update));
+    } finally { await runtime.close(); }
+  }
+});
+
+test("only storage-bearing options change session identity", async () => {
+  const { storageIdentity } = await import("../dist/storage.js");
+  const id = env => storageIdentity(".", { env });
+  assert.equal(id({ PATH: "/bin", HTTPS_PROXY: "a", API_KEY: "first" }), id({ PATH: "/other", API_KEY: "second" }));
+  for (const key of ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME"]) assert.notEqual(id({ [key]: "a" }), id({ [key]: "b" }));
+});

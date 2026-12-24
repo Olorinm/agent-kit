@@ -152,7 +152,6 @@ export const configSchema = z
     workspaceFiles: z.boolean().default(false),
     sessionRelayTools: z.array(idSchema).max(64).optional(),
     /** How long a native approval or question waits for a person to answer before it is closed as timed out. */
-    interactionTimeoutMs: z.number().int().min(1_000).max(86_400_000).optional(),
     runtimes: z.array(profileSchema).min(1),
   })
   .strict();
@@ -255,44 +254,52 @@ export function createConfiguredRuntimes(
     const base = build(profile, !profile.args);
     const modes = profile.permissionModes?.filter(mode => permissionOptions(profile, mode)) ?? [];
     if (!modes.length) return base;
-    // A mode can change native launch flags. Keep one storage root, one session manager
-    // and one public runtime. Only create a launcher when that policy is actually used.
-    const launchers = new Map<NativePermissionMode, typeof base>();
+    // Only launch-time policies get a separate process. A session never has two live owners.
+    const launches = ["agy", "dsh", "hermes"].includes(profile.kernel);
+    const sessions = new Map<string, { mode: NativePermissionMode | undefined; runtime: typeof base }>();
     const active = new Map<string, typeof base>();
     let notify: import("../agent.js").SessionNotificationHandler | undefined;
     function select(settings: import("../settings.js").SettingsSelection = {}) {
       const { permissionMode, ...rest } = settings;
-      if (permissionMode === undefined) return { runtime: base, settings: rest };
       const mode = modes.find(item => item === permissionMode);
-      if (!mode) throw new Error("permission_mode_unavailable");
-      const options = permissionOptions(profile, mode)!;
-      if (options.config && rest.config) throw new Error("permission_config_locked");
-      let runtime = launchers.get(mode);
-      if (!runtime) {
-        runtime = build({ ...profile, ...options } as RuntimeProfile, !profile.args);
-        if (notify) runtime.setSessionNotificationHandler?.(notify);
-        launchers.set(mode, runtime);
-      }
-      return { runtime, settings: rest };
+      if (permissionMode !== undefined && !mode) throw new Error("permission_mode_unavailable");
+      const policy = mode && permissionOptions(profile, mode);
+      if (policy?.config && rest.config) throw new Error("permission_config_locked");
+      return { mode, policy, settings: rest };
     }
     const configured: typeof base = {
       ...base, permissionModes: modes,
       validateSettings(input) {
-        const { runtime, settings } = select(input);
-        return runtime.validateSettings?.(settings);
+        return base.validateSettings?.(select(input).settings);
       },
       async *run(input) {
-        const { runtime, settings } = select(input.settings);
-        active.set(input.sessionId, runtime);
-        try { yield* runtime.run({ ...input, settings }); }
-        finally { active.delete(input.sessionId); }
+        const { mode, policy, settings } = select(input.settings);
+        const id = input.sessionId;
+        if (active.has(id)) throw new Error("session_busy");
+        active.set(id, base);
+        try {
+          if (!launches) {
+            yield* base.run({ ...input, settings, policy });
+            return;
+          }
+          let slot = sessions.get(id);
+          if (!slot || slot.mode !== mode) {
+            await slot?.runtime.close();
+            const runtime = build({ ...profile, ...policy } as RuntimeProfile, !profile.args);
+            if (notify) runtime.setSessionNotificationHandler?.(notify);
+            sessions.set(id, slot = { mode, runtime });
+          }
+          active.set(id, slot.runtime);
+          yield* slot.runtime.run({ ...input, settings });
+        } finally { active.delete(id); }
       },
-      async close() { await Promise.all([base, ...launchers.values()].map(runtime => runtime.close())); },
+      async close() { await Promise.all([base, ...Array.from(sessions.values(), s => s.runtime)].map(runtime => runtime.close())); },
     };
     if (base.steer) configured.steer = (session, text) => (active.get(session) ?? base).steer!(session, text);
     if (base.setSessionNotificationHandler) configured.setSessionNotificationHandler = handler => {
       notify = handler;
-      for (const runtime of [base, ...launchers.values()]) runtime.setSessionNotificationHandler?.(handler);
+      base.setSessionNotificationHandler?.(handler);
+      for (const { runtime } of sessions.values()) runtime.setSessionNotificationHandler?.(handler);
     };
     return configured;
   });

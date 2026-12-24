@@ -406,10 +406,10 @@ export class ConnectorService {
     return this.#finish(row, entry, payload, signal);
   }
 
-  deny(id: string) {
+  deny(id: string, reason: "denied" | "expired" = "denied") {
     const row = this.options.store.operation(id);
     if (!row) throw new ServiceError("operation_not_found", 404);
-    if (!this.options.store.transition(id, "pending", "denied", this.#now())) throw new ServiceError(`operation_${row.status}`, 409);
+    if (!this.options.store.transition(id, "pending", reason, this.#now())) throw new ServiceError(`operation_${row.status}`, 409);
   }
 
   #allowed(caller: Caller, connection: ConnectionConfig) {

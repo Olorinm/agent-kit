@@ -41,7 +41,6 @@ export interface HostServerOptions {
   allowedOrigins?: string[];
   eventLimit?: number;
   durableEventLimit?: number;
-  interactionTimeoutMs?: number;
   /** Product tools callable by native session ID within a trusted local sandbox. Disabled by default. */
   sessionRelayTools?: string[];
   /** Trusted local file access is opt-in, separate from native Agent permissions. */
@@ -116,9 +115,6 @@ export async function startAgentHostServer(options: HostServerOptions) {
       throw new Error("invalid_runtime_configuration");
     runtimes.set(runtime.id, runtime);
   }
-  const interactionTimeoutMs = options.interactionTimeoutMs ?? null;
-  if (interactionTimeoutMs !== null && (!Number.isInteger(interactionTimeoutMs) || interactionTimeoutMs < 1 || interactionTimeoutMs > 86_400_000))
-    throw new Error("invalid_interaction_timeout");
   if (options.link && !runtimes.has(options.link.runtimeId)) throw new Error("link_runtime_not_found");
   const store = new TaskStore(
     join(resolve(options.stateDirectory), "tasks.sqlite"),
@@ -444,7 +440,6 @@ export async function startAgentHostServer(options: HostServerOptions) {
       store,
       record.id,
       controller.signal,
-      interactionTimeoutMs,
     );
     const task: ActiveRun = {
       record,

@@ -9,11 +9,9 @@ import { signCallerToken, signServiceToken, signGrant } from "@olorinm/agent-con
    Refresh it before expiry; never write the private key into the Agent's environment.
 2. **Discover approvals.** Poll `GET /v1/operations` (service token), or inspect an `approval_required`
    tool result surfaced by Host, then fetch `GET /v1/operations/:id`. Deliver only to that operation's owner.
-3. **Present** the connector's `summary` and `input` on a device allowed to approve writes. Do not show
-   or trust text produced by the Agent as the description of what will happen. The summary is never shortened:
-   a write whose summary is longer than `APPROVAL_SUMMARY_LIMIT` (3500 characters) fails with
-   `approval_too_long_to_display` and no operation is created. Show the summary and the arguments in full, or
-   deny the operation; do not shorten them.
+3. **Present** the connector's full summary and input to an approved device. Long arguments may be
+   collapsed if the complete text is available before approval. Use the authoritative operation data.
+   Close orphaned requests via `POST /v1/operations/:id/expire` so system cleanup is distinct from user denial.
 4. **Approve:** `POST /v1/operations/:id/approve` with `{"grant": signGrant({owner, operationId, digest, approver})}`.
    The response is the operation outcome. **Deny:** `POST /v1/operations/:id/deny` (service token).
 5. The Agent can check the outcome with the `operation_status` tool.

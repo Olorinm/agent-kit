@@ -76,8 +76,8 @@ For external token management or custom process discovery, supply `connect`, ret
 
 ## Sessions, events and recovery
 
-- `session.bound` distinguishes a new thread from a resumed native thread. A resume error is a failure; the adapter never starts a replacement thread or injects old messages as an imitation of native continuation.
-- The default binding fingerprint covers the adapter’s session-defining configuration, such as workspace, instructions, tools and supplied provider configuration. An incompatible reuse fails with `session_scope_changed`; choose a new product session deliberately.
+- `session.bound` reports whether the native thread resumed. When Codex tools change, the adapter updates a capable server or starts a new thread at the next idle turn. It never replays a transcript to imitate continuation.
+- A storage fingerprint includes workspace and storage paths, endpoint or gateway. Instructions, permissions, tool definitions, credentials, proxies and executable search paths can change between turns. Incompatible storage returns `session_storage_changed`.
 - `MemoryBindingStore` is the default. `FileBindingStore` persists only IDs and fingerprints, validates reads and atomically replaces each session file. Applications must enforce one writer per product session across processes. Corrupt bindings fail explicitly.
 - `native.notification` preserves native events alongside final-text and product-tool events. Event projection never executes a tool. Repeated tool calls with the same call ID share one in-flight result within a turn; this is not a durable exactly-once guarantee across crashes.
 - Each run emits one `turn.finished`, including errors. A completed answer is reported as `model.response`; failed or empty turns may have no answer. Terminal status is `completed`, `cancelled` or `failed`. Transport loss, request timeout or unconfirmed cancellation can set `outcomeUnknown`; do not automatically retry side effects.

@@ -102,6 +102,6 @@ export class Store {
 function fromRow(row: Record<string, string>): OperationRow {
   return {
     id: row.id!, owner: row.owner!, agentId: row.agent_id!, connectionId: row.connection_id!, tool: row.tool!, digest: row.digest!, content: row.content!,
-    status: row.status as OperationStatus, createdAt: row.created_at!, expiresAt: row.status === "pending" ? null : row.expires_at || null, updatedAt: row.updated_at!, payload: row.payload!,
+    status: row.status as OperationStatus, createdAt: row.created_at!, expiresAt: row.expires_at || null, updatedAt: row.updated_at!, payload: row.payload!,
   };
 }
