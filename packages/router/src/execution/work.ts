@@ -34,7 +34,7 @@ export class CliWork implements ExecutionBackend {
   /** The task a message id already created, whatever the message says now. */
   taskForMessage(messageId: string): Task | undefined {
     const prior = this.store.get<{ id: string }>("cli_message_ids", messageId);
-    return prior ? this.load(prior.id).task : undefined;
+    return prior ? this.result(this.load(prior.id).task) : undefined;
   }
   /** Synchronous embedding hook: attach trusted task context in the same transaction as admission. */
   submit(request: SendMessageRequest, source?: ExecutionSource, admitted?: (task: Task) => void): Task {
@@ -46,7 +46,7 @@ export class CliWork implements ExecutionBackend {
       const hash = digest({ request, source });
       if (prior) {
         if (prior.hash !== hash) throw new WorkError("work_message_id_reused");
-        const task = this.load(prior.id).task;
+        const task = this.result(this.load(prior.id).task);
         admitted?.(task);
         return task;
       }
@@ -71,8 +71,12 @@ export class CliWork implements ExecutionBackend {
     });
   }
   async get(id: string): Promise<Task> {
-    const task = this.load(id).task;
-    const full = this.store.get<Task["artifacts"]>("work_artifacts", id);
+    return this.result(this.load(id).task);
+  }
+  /** Only hydrate final results for a reader. Claims, receipts and queued events stay bounded. */
+  result(task: Task): Task {
+    if (!task.artifacts.length) return task;
+    const full = this.store.get<Task["artifacts"]>("work_artifacts", task.id);
     return full ? { ...task, artifacts: full } : task;
   }
   list(all = false) {

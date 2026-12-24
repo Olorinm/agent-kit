@@ -441,7 +441,7 @@ export class CommunicationCore {
         const finalId = replyDeliveryId(task.id);
         // Published once: the turn then has its final event (kept on the turn after a purge) or its reply delivery.
         if (terminal(task) && !ledger.turn(task.id)?.finalEventId && !ledger.delivery(finalId)) {
-          const parts = task.artifacts.flatMap((artifact) => artifact.parts);
+          const parts = this.work.result(task).artifacts.flatMap((artifact) => artifact.parts);
           const answer = this.store.get<string>("communication_results", task.id) ??
             parts.filter((part) => part.content?.$case === "text").map((part) => part.content!.value).join("\n");
           const fallback = task.status?.state === TaskState.TASK_STATE_CANCELED ? "已取消。" :

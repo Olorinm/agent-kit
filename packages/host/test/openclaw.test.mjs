@@ -474,3 +474,23 @@ test("OpenClaw reads the bound session only, and never uses its budget or a stal
     assert.equal(usage.native.title,undefined);
   }
 });
+
+test("disconnect during agent.wait fails the active OpenClaw run without waiting for the slice", { timeout: 7000 }, async () => {
+  const gateway = await startOpenClawFixture({});
+  const agent = new OpenClawAgent({ ...gateway, waitSliceMs: 60000 });
+  let closed;
+  const monitor = setInterval(() => {
+    if (!closed && gateway.calls.some(call => call.method === "agent.wait")) closed = gateway.close();
+  }, 5);
+  try {
+    const events = [];
+    for await (const event of agent.run({ ...request, method: "agent", input: "HANG" })) events.push(event);
+    assert.ok(closed);
+    assert.equal(events.at(-1).outcome.status, "failed");
+    assert.equal(events.filter(event => event.type === "turn.finished").length, 1);
+  } finally {
+    clearInterval(monitor);
+    agent.close();
+    await (closed ?? gateway.close());
+  }
+});

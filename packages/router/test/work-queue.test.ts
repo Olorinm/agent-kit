@@ -104,8 +104,9 @@ describe("work queue", () => {
     expect(work.claim("worker")).toBeNull();
   });
   it("returns full artifacts on get and keeps bounded event references", async () => {
-    const work = queue(), task = await work.send(request(), source), claim = work.claim("worker")!;
+    const work = queue(), input = request(), task = await work.send(input, source), claim = work.claim("worker")!;
     work.update(claim.claimId!, "reply", "\n".repeat(50000));
+    expect((await work.send(input, source)).artifacts[0]?.parts[0]?.content.value).toBe("\n".repeat(50000));
     expect(JSON.stringify(work.events().at(-1)!.value.artifacts)).toContain(task.id);
     expect((await work.get(task.id)).artifacts[0]?.parts[0]?.content.value).toBe("\n".repeat(50000));
     expect((await work.get(task.id)).status?.state).toBe(TaskState.TASK_STATE_COMPLETED);

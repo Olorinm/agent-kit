@@ -1057,6 +1057,12 @@ test("interactions stay open without affecting individual tool deadlines", async
   assert.equal(question.deadlineAt, null);
   broker.resolve(question.id, { answers: {} });
   assert.deepEqual(await waiting, { answers: {} });
+  const pending = broker.interaction({ method: "exec.approval.requested", params: {} }, context);
+  const approval = store.calls("run").find(call => call.name === "exec.approval.requested");
+  assert.throws(() => broker.resolve(approval.id, { decision: "typo" }), /invalid_approval_decision/);
+  assert.equal(store.call(approval.id).status, "pending");
+  broker.resolve(approval.id, { decision: "deny" });
+  assert.deepEqual(await pending, { decision: "deny" });
   const [tool] = broker.tools([{ name: "lookup", description: "Find", inputSchema: { type: "object" }, timeoutMs: 1000 }]);
   const running = tool.execute({}, context);
   const call = store.calls("run").find(call => call.name === "lookup");
