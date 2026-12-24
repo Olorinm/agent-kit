@@ -49,6 +49,8 @@ export interface ServiceRuntime {
   capabilities?: AgentCapabilities;
   run(request: RuntimeTurn): AsyncIterable<ServiceEvent | AgentEvent>;
   setSessionNotificationHandler?(handler: import("../agent.js").SessionNotificationHandler): void;
+  /** Unload just the live native session, retaining its durable binding for resume. */
+  unloadSession?(sessionId: string): Promise<void>;
   commands?(sessionId: string): Promise<readonly import("../types.js").JsonObject[]>;
   steer?(sessionId: string, input: string): Promise<unknown>;
   supportsCompaction?: boolean;

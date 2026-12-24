@@ -208,8 +208,6 @@ export class CodexAppServerClient {
     this.notifyCloseHandlers(new Error("codex app-server closed by host"));
   }
 
-  /** Set only by transports with a negotiated in-place tool catalog operation. */
-  updateDynamicTools?: (threadId: string, tools: JsonValue) => Promise<void>;
   async initialize(
     clientInfo = { name: "agent_host", title: "Agent Host", version: "0.1.0" },
     timeoutMs = 60_000,
@@ -227,10 +225,6 @@ export class CodexAppServerClient {
     );
     assertSupportedCodexAppServerVersion(response);
     this.initializeResponse = response;
-    const capabilitiesOffered = (response as { capabilities?: { dynamicTools?: { updateMethod?: string } } }).capabilities;
-    const update = capabilitiesOffered?.dynamicTools?.updateMethod;
-    if (update === "thread/dynamicTools/update")
-      this.updateDynamicTools = async (threadId, dynamicTools) => { await this.request(update, { threadId, dynamicTools }); };
     this.notify("initialized");
   }
 

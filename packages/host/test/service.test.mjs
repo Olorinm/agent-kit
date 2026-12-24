@@ -91,6 +91,19 @@ async function until(read, predicate) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+test("adapter storage conflicts are definite rejections while other thrown outcomes stay unknown", async t => {
+  const { api } = await fixture(t, { configure: cwd => [{
+    id: "probe", kernel: "codex", cwd, configurationKey: "test", close() {},
+    async *run(request) { throw new Error(request.input); },
+  }] });
+  for (const input of ["session_storage_changed", "transport_failure"]) {
+    const run = await api("/runs", { sessionId: input, runtimeId: "probe", input }, 202);
+    const result = await until(() => api("/runs/" + run.id), value => value.status !== "running");
+    assert.equal(result.outcome.error, input);
+    assert.equal(Boolean(result.outcome.outcomeUnknown), input !== "session_storage_changed");
+  }
+});
+
 test("streaming deltas are live-only: completed items survive, deltas never evict them and are dropped at finish", async (t) => {
   // A live window of one transient event: every new delta evicts the previous one.
   const { api } = await fixture(t, { eventLimit: 1 });

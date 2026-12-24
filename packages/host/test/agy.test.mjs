@@ -491,7 +491,7 @@ test("native mode cache follows successful empty set_mode responses", async () =
       return { stopReason: "end_turn" };
     },
   };
-  agent.openedSessions.set(client, new Set());
+  agent.openedSessions.set(client, new Map());
   agent.connect = async () => client;
   for (const mode of ["default", "auto", "auto", "default"]) {
     for await (const event of agent.run({ sessionId: "demo", cwd: process.cwd(), input: "test", config: { mode } }))

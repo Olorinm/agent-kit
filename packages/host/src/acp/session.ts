@@ -95,10 +95,8 @@ export class AcpAgent {
   private client?: StdioJsonRpcClient;
   private closed = false;
   private readonly bindings: BindingStore;
-  private readonly openedSessions = new WeakMap<
-    StdioJsonRpcClient,
-    Set<string>
-  >();
+  // Native IDs can collide across processes. Keep the owning logical session with each open ID.
+  private readonly openedSessions = new WeakMap<StdioJsonRpcClient, Map<string, string>>();
   private readonly capabilities = new WeakMap<StdioJsonRpcClient, JsonObject>();
   private readonly initialization = new WeakMap<
     StdioJsonRpcClient,
@@ -270,7 +268,7 @@ export class AcpAgent {
         env: this.options.env,
       });
       this.client = client;
-      this.openedSessions.set(client, new Set());
+      this.openedSessions.set(client, new Map());
       // Configuration/commands may arrive before session/new returns or while idle.
       client.addNotificationHandler((notification) => {
         const params = object(notification.params);
@@ -535,6 +533,24 @@ export class AcpAgent {
     } while (cursor);
     throw new Error("native_session_not_found");
   }
+  async unloadSession(sessionId: string): Promise<void> {
+    const clients = [...this.retired, ...(this.client ? [this.client] : [])];
+    if (!clients.length) return;
+    const binding = await this.bindings.get(sessionId);
+    if (!binding) return;
+    for (const client of clients) {
+      const opened = this.openedSessions.get(client);
+      if (opened?.get(binding.threadId) !== sessionId) continue;
+      if (client === this.client && object(this.getCapabilities(client).sessionCapabilities).close) {
+        await client.request("session/close", { sessionId: binding.threadId }, { timeoutMs: 10_000 });
+        opened.delete(binding.threadId);
+      } else {
+        // No session/close: let unrelated turns finish, then wait for physical exit before resuming.
+        this.retire(client);
+        await new Promise<void>(resolve => client.addExitHandler(resolve));
+      }
+    }
+  }
   async close(): Promise<void> {
     this.closed = true;
     for (const controller of this.active.values()) controller.abort();
@@ -776,7 +792,7 @@ export class AcpAgent {
       }
       const awaitCatalogue = !opened.has(threadId);
       context.threadId = threadId;
-      opened.add(threadId);
+      opened.set(threadId, request.sessionId);
       const currentBinding = { ...binding, threadId, fingerprint, catalogHash,
         ...(this.options.agyLaunch?.runtimeId && { agyRuntimeId: this.options.agyLaunch.runtimeId }) };
       await bindingStore.set(request.sessionId, currentBinding);

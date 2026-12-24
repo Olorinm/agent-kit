@@ -151,7 +151,6 @@ export const configSchema = z
     allowedOrigins: z.array(z.string().url()).default([]),
     workspaceFiles: z.boolean().default(false),
     sessionRelayTools: z.array(idSchema).max(64).optional(),
-    /** How long a native approval or question waits for a person to answer before it is closed as timed out. */
     runtimes: z.array(profileSchema).min(1),
   })
   .strict();
@@ -256,7 +255,7 @@ export function createConfiguredRuntimes(
     if (!modes.length) return base;
     // Only launch-time policies get a separate process. A session never has two live owners.
     const launches = ["agy", "dsh", "hermes"].includes(profile.kernel);
-    const sessions = new Map<string, { mode: NativePermissionMode | undefined; runtime: typeof base }>();
+    const runtimes = new Map<NativePermissionMode | undefined, typeof base>([[undefined, base]]);
     const active = new Map<string, typeof base>();
     let notify: import("../agent.js").SessionNotificationHandler | undefined;
     function select(settings: import("../settings.js").SettingsSelection = {}) {
@@ -282,24 +281,24 @@ export function createConfiguredRuntimes(
             yield* base.run({ ...input, settings, policy });
             return;
           }
-          let slot = sessions.get(id);
-          if (!slot || slot.mode !== mode) {
-            await slot?.runtime.close();
-            const runtime = build({ ...profile, ...policy } as RuntimeProfile, !profile.args);
+          for (const [otherMode, other] of runtimes)
+            if (otherMode !== mode) await other.unloadSession!(id);
+          let runtime = runtimes.get(mode);
+          if (!runtime) {
+            runtime = build({ ...profile, ...policy } as RuntimeProfile, !profile.args);
             if (notify) runtime.setSessionNotificationHandler?.(notify);
-            sessions.set(id, slot = { mode, runtime });
+            runtimes.set(mode, runtime);
           }
-          active.set(id, slot.runtime);
-          yield* slot.runtime.run({ ...input, settings });
+          active.set(id, runtime);
+          yield* runtime.run({ ...input, settings });
         } finally { active.delete(id); }
       },
-      async close() { await Promise.all([base, ...Array.from(sessions.values(), s => s.runtime)].map(runtime => runtime.close())); },
+      async close() { await Promise.all(Array.from(runtimes.values(), runtime => runtime.close())); },
     };
     if (base.steer) configured.steer = (session, text) => (active.get(session) ?? base).steer!(session, text);
     if (base.setSessionNotificationHandler) configured.setSessionNotificationHandler = handler => {
       notify = handler;
-      base.setSessionNotificationHandler?.(handler);
-      for (const { runtime } of sessions.values()) runtime.setSessionNotificationHandler?.(handler);
+      for (const runtime of runtimes.values()) runtime.setSessionNotificationHandler?.(handler);
     };
     return configured;
   });

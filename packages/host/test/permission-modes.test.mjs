@@ -85,31 +85,56 @@ test("kernel profiles preserve fork constraints and native settings", async () =
   assert.equal(kernelProfile("other").speedSettings, undefined);
 });
 
-test("Codex keeps one client for ask → bypass → ask and renegotiates a changed catalog", async t => {
+test("Codex resumes across wording and permission changes but rejects a structural tool change before dispatch", async t => {
   const cwd = await mkdtemp(join(tmpdir(), "host-tool-change-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
-  for (const update of [false, true]) {
-    const log = join(cwd, String(update) + ".jsonl");
-    const base = profile("codex", { cwd, command: process.execPath,
-      args: [fileURLToPath(new URL("./fixtures/codex-server.mjs", import.meta.url))],
-      env: { CODEX_TEST_LOG: log, TEST_DYNAMIC_UPDATE: String(update) } });
-    const [runtime] = createConfiguredRuntimes(configSchema.parse({ runtimes: [base] }), join(cwd, "host.json"));
-    try {
-      for (const [i, mode] of ["ask", "bypass", "ask", "ask"].entries()) {
-        const tools = i === 3 ? [{ name: "recent", description: "test", inputSchema: { type: "object", properties: {} } }] : [];
-        for await (const e of runtime.run({ runId: "run" + i, sessionId: "tools-" + update, input: "hello", tools, settings: { permissionMode: mode },
-          instructions: "", mode: "turn", signal: AbortSignal.timeout(15000), onRequest: async () => ({}) })) {
-          if (e.type === "turn.finished") assert.equal(e.outcome.status, "completed", e.outcome.error);
-        }
-      }
-      const calls = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
-      assert.equal(calls.filter(c => c.method === "initialize").length, 1);
-      const threads = calls.filter(c => ["thread/start", "thread/resume"].includes(c.method));
-      assert.deepEqual(threads.map(c => c.params.approvalPolicy), ["on-request", "never", "on-request", "on-request"]);
-      assert.deepEqual(threads.map(c => c.method), ["thread/start", "thread/resume", "thread/resume", update ? "thread/resume" : "thread/start"]);
-      assert.equal(calls.filter(c => c.method === "thread/dynamicTools/update").length, Number(update));
-    } finally { await runtime.close(); }
+  const log = join(cwd, "native.jsonl");
+  const base = profile("codex", { cwd, command: process.execPath,
+    args: [fileURLToPath(new URL("./fixtures/codex-server.mjs", import.meta.url))], env: { CODEX_TEST_LOG: log } });
+  const [runtime] = createConfiguredRuntimes(configSchema.parse({ runtimes: [base] }), join(cwd, "host.json"));
+  t.after(() => runtime.close());
+  const tool = { name: "recent", description: "test", inputSchema: { type: "object", properties: {} } };
+  const changed = { ...tool, inputSchema: { type: "object", properties: { query: { type: "string" } } } };
+  const turns = [[tool], [{ ...tool, description: "new wording" }], [tool], [changed], [], [changed]];
+  for (const [i, tools] of turns.entries()) {
+    const events = await Array.fromAsync(runtime.run({ runId: "run" + i, sessionId: i === 5 ? "fresh" : "tools", input: "hello", tools,
+      settings: { permissionMode: i === 1 ? "bypass" : "ask" }, instructions: "", mode: "turn",
+      signal: AbortSignal.timeout(15000), onRequest: async () => ({}) }));
+    const outcome = events.at(-1).outcome;
+    if (i === 3 || i === 4) {
+      assert.equal(outcome.error, "session_storage_changed");
+      assert.ok(!outcome.outcomeUnknown);
+    } else assert.equal(outcome.status, "completed", outcome.error);
   }
+  const calls = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(calls.filter(c => c.method === "initialize").length, 1);
+  const threads = calls.filter(c => ["thread/start", "thread/resume"].includes(c.method));
+  assert.deepEqual(threads.map(c => c.params.approvalPolicy), ["on-request", "never", "on-request", "on-request"]);
+  assert.deepEqual(threads.map(c => c.method), ["thread/start", "thread/resume", "thread/resume", "thread/start"]);
+});
+
+for (const close of [true, false]) test(`AGY shares launch modes and unloads before switching (session/close: ${close})`, async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "host-agy-modes-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const log = join(cwd, "native.jsonl");
+  const base = profile("agy", { cwd, command: process.execPath,
+    args: [fileURLToPath(new URL("./fixtures/agy-acp-server.mjs", import.meta.url))], env: { ACP_TEST_LOG: log, ...(close ? {} : { AGY_NO_CLOSE: "1" }) } });
+  const [runtime] = createConfiguredRuntimes(configSchema.parse({ runtimes: [base] }), join(cwd, "host.json"));
+  t.after(() => runtime.close());
+  let n = 0;
+  const turn = async (sessionId, permissionMode) => {
+    const events = await Array.fromAsync(runtime.run({ runId: "run" + n++, sessionId, input: "hello", tools: [], settings: { permissionMode },
+      instructions: "", mode: "turn", signal: AbortSignal.timeout(15000), onRequest: async () => ({}) }));
+    assert.equal(events.at(-1).outcome.status, "completed", events.at(-1).outcome.error);
+  };
+  await Promise.all(["one", "two", "three"].map(id => turn(id)));
+  await Promise.all(["four", "five", "six"].map(id => turn(id, "ask")));
+  await turn("one", "bypass");
+  await turn("one");
+  const calls = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(calls.filter(c => c.method === "initialize").length, close ? 3 : 4);
+  assert.deepEqual(calls.filter(c => ["session/close", "session/resume"].includes(c.method)).map(c => c.method),
+    close ? ["session/close", "session/resume", "session/close", "session/resume"] : ["session/resume", "session/resume"]);
 });
 
 test("only storage-bearing options change session identity", async () => {

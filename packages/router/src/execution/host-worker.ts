@@ -27,7 +27,7 @@ export function nativeSessionId(store: DurableStore, agentId: string, instanceId
   const identity = generation ? key(agentId, instanceId, contextId, generation) : key(agentId, instanceId, contextId);
   return "h-" + digest(identity).slice(0, 40);
 }
-export interface ExecutionSession { sessionId: string; runtimeId: string; channelTools?: boolean; fresh?: boolean; }
+export interface ExecutionSession { sessionId: string; runtimeId: string; channelTools?: boolean; fresh?: boolean; renewOnDispatch?: boolean; }
 
 export interface RunBinding {
   claimId: string; taskId: string; contextId: string; sessionId: string; input: string;
@@ -63,10 +63,12 @@ export class HostWorker {
     const prior = store.get<string>("communication_host", "scope");
     store.transaction(() => {
       if (prior && prior !== scope) {
-        const runs = store.entries<RunBinding>("communication_runs");
-        if (runs.some(({ value }) => value.phase !== "finished")) throw new Error("session_busy");
+        // Reconcile outstanding work against its original binding. Rotate only on its next safe dispatch.
+        const retained = new Set(store.entries<RunBinding>("communication_runs")
+          .filter(({ value }) => value.phase !== "finished" && value.phase !== "checking")
+          .map(({ value }) => value.contextId));
         for (const { id, value } of store.entries<ExecutionSession>("execution_sessions"))
-          store.set("execution_sessions", id, { ...value, sessionId: "h-" + randomUUID(), runtimeId, fresh: true });
+          store.set("execution_sessions", id, retained.has(id) ? { ...value, renewOnDispatch: true } : this.renew(value));
       }
       store.set("communication_host", "scope", scope);
     });
@@ -256,13 +258,16 @@ export class HostWorker {
     const pending = this.executeTool(call, allowed).catch(error => this.recordFailure(error)).finally(() => this.executingTools.delete(id));
     this.executingTools.set(id, pending);
   }
+  private renew({ renewOnDispatch: _, ...session }: ExecutionSession): ExecutionSession {
+    return { ...session, runtimeId: this.runtimeId, sessionId: "h-" + randomUUID(), fresh: true };
+  }
   /** Only a definite pre-execution storage rejection is safe to requeue. */
   private freshSession(binding: RunBinding) {
     const { contextId, taskId, claimId } = binding;
     if (this.work.inspect(claimId).cancelRequested || this.store.get("session_retries", taskId)) return false;
     this.store.transaction(() => {
       this.store.set("session_retries", taskId, true);
-      this.store.set("execution_sessions", contextId, { ...this.session(contextId), runtimeId: this.runtimeId, sessionId: "h-" + randomUUID(), fresh: true });
+      this.store.set("execution_sessions", contextId, this.renew(this.session(contextId)));
       this.release(claimId, taskId);
     });
     return true;
@@ -311,6 +316,8 @@ export class HostWorker {
         if (!input.trim() && !files?.length && !attachments?.length && !authored?.inputItems?.length && authored?.mode !== "compact") { this.work.update(claim.claimId, "fail", "此执行入口目前需要文字输入。", undefined, this.instanceId); return; }
         const blocked = this.store.entries<RunBinding>("communication_runs").some(({ value }) => value.contextId === claim.contextId && value.phase === "unknown");
         if (blocked) { this.work.update(claim.claimId, "fail", "上一轮执行结果尚未确认，请先检查运行状态。", undefined, this.instanceId); return; }
+        const prior = this.store.get<ExecutionSession>("execution_sessions", claim.contextId);
+        if (prior?.renewOnDispatch) this.store.set("execution_sessions", claim.contextId, this.renew(prior));
         try { await this.prepareSession?.(claim.contextId, claim.id); }
         catch (error) {
           await this.recordFailure(error);

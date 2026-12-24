@@ -596,3 +596,45 @@ it("requeues a checking claim on restart, while uncertain submissions stay unkno
     expect(h.host.starts).toEqual([]);
   } finally { h.close(); }
 });
+
+it("rotates idle contexts on scope change, retaining active and unknown bindings for reconciliation", async () => {
+  const h = await harness(); cleanup.push(() => h.close());
+  const { HostWorker } = await import("../src/execution/host-worker.js");
+  const start = await h.sessions.submit({ eventId: "old", input: "hello", admission: admission("owner") });
+  await h.round();
+  const old = h.host.starts[0]!.sessionId;
+  const inactive = { sessionId: "idle", runtimeId: "old" };
+  h.store.set("execution_sessions", "idle", inactive);
+  h.store.set("execution_sessions", "blocked", { ...inactive, sessionId: "blocked" });
+  h.store.set("communication_runs", "pending", { phase: "unknown", contextId: "blocked", sessionId: "blocked" });
+  h.store.set("communication_host", "scope", "previous");
+  const worker = new HostWorker(h.worker.agentId, "instance", h.store, h.work, h.host, "runtime");
+  expect(h.store.get("execution_sessions", "idle")).toMatchObject({ fresh: true, runtimeId: "runtime", sessionId: expect.not.stringMatching(/^idle$/) });
+  expect(h.store.get("execution_sessions", "blocked")).toMatchObject({ sessionId: "blocked", runtimeId: "old" });
+  expect(h.store.get("execution_sessions", start.sessionId)).toMatchObject({ sessionId: old });
+  h.host.finish(1, "Reconciled.");
+  await worker.tick();
+  await h.sessions.submit({ sessionId: start.sessionId, eventId: "next", input: "continue", admission: admission("owner") });
+  await h.round();
+  expect(h.host.starts).toHaveLength(2);
+  expect(h.host.starts[1]!.sessionId).not.toBe(old);
+  expect(h.store.get("communication_runs", "pending")).toMatchObject({ phase: "unknown" });
+});
+
+it("retries a definite adapter conflict only once without resending an uncertain or answered turn", async () => {
+  for (const [answer, outcomeUnknown, expected] of [["", false, 2], ["", true, 1], ["partial", false, 1]] as const) {
+    const h = await harness(); cleanup.push(() => h.close());
+    await h.sessions.submit({ eventId: "catalog", input: "hello", admission: admission("owner") });
+    await h.round();
+    const fail = async (id: number) => {
+      Object.assign(h.host.runs.get("run-" + id)!, { status: "failed", answer, outcome: { error: "session_storage_changed", outcomeUnknown } });
+      await h.round();
+    };
+    await fail(1);
+    if (expected === 2) {
+      expect(h.host.starts[1]!.sessionId).not.toBe(h.host.starts[0]!.sessionId);
+      await fail(2);
+    }
+    expect(h.host.starts).toHaveLength(expected);
+  }
+});

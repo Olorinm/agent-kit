@@ -249,6 +249,7 @@ export function createNativeRuntime(
   let discover: ServiceRuntime["discover"];
   let native: CodexNativeBridge | undefined;
   let adopt: ServiceRuntime["adopt"];
+  let unloadSession: ServiceRuntime["unloadSession"];
   switch (config.kernel) {
     case "codex": {
       command = config.options?.endpoint ? undefined : config.options?.command ?? "codex";
@@ -399,6 +400,7 @@ export function createNativeRuntime(
         capabilities: () => getKernelCapabilities(config.kernel, "http"),
       }));
       commands = id => agent.sessionCommands(id);
+      unloadSession = id => agent.unloadSession(id);
       if (config.kernel === "opencode" || config.kernel === "agy") steer = (id, input) => agent.steer(id, input);
       nativeCompaction = compaction !== undefined;
       break;
@@ -472,6 +474,7 @@ export function createNativeRuntime(
         capabilities: () => getKernelCapabilities("hermes", "http"),
       }));
       commands = id => agent.sessionCommands(id);
+      unloadSession = id => agent.unloadSession(id);
       close = async () => {
         try {
           await agent.close();
@@ -710,6 +713,7 @@ export function createNativeRuntime(
               ? "negotiated"
               : "workspace",
     },
+    unloadSession,
     supportsCompaction: nativeCompaction || Boolean(compact),
     steer,
     commands,

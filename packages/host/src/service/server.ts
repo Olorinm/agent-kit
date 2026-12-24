@@ -334,10 +334,11 @@ export async function startAgentHostServer(options: HostServerOptions) {
         store.append(record, event);
       }
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       outcome = {
         status: "failed",
-        error: error instanceof Error ? error.message : String(error),
-        outcomeUnknown: enteredRuntime,
+        error: message,
+        outcomeUnknown: enteredRuntime && message !== "session_storage_changed",
       };
     } finally {
       clearTimeout(timeout);

@@ -175,7 +175,7 @@ export class CodexAgent {
     if (thread?.id !== nativeId) throw new Error("native_session_identity_mismatch");
     if (typeof thread.cwd === "string" && resolve(thread.cwd) !== resolve(request.cwd)) throw new Error("native_session_workspace_mismatch");
     if (object(thread.status)?.type === "active") throw new Error("native_session_busy");
-    return this.sessions.adopt(request.sessionId, { threadId: nativeId, fingerprint: this.fingerprint(request), catalogHash: fingerprintJson(nativeToolDefinitions(request.tools ?? [])) });
+    return this.sessions.adopt(request.sessionId, { threadId: nativeId, fingerprint: this.fingerprint(request), catalogHash: toolCatalogHash(request.tools ?? []) });
   }
   constructor(private readonly options: CodexAgentOptions = {}) {
     this.bindings = options.bindings ?? new MemoryBindingStore();
@@ -350,19 +350,18 @@ export class CodexAgent {
       if (new Set(names).size !== names.length)
         throw new Error("duplicate_tool_name");
       const fingerprint = this.fingerprint(request);
-      let existing = await this.bindings.get(request.sessionId);
+      const existing = await this.bindings.get(request.sessionId);
       if (request.mode === "compact" && !existing)
         throw new Error("session_not_found");
       if (existing && existing.fingerprint !== fingerprint)
         throw new Error("session_storage_changed");
       const dynamicTools = nativeToolDefinitions(specs);
-      const catalogHash = fingerprintJson(dynamicTools);
-      // A thread owns its tool catalog. The session lease excludes overlapping turns.
-      if (existing && request.mode !== "compact" && existing.catalogHash !== catalogHash) {
-        if (client.updateDynamicTools) {
-          await client.updateDynamicTools(existing.threadId, dynamicTools);
-        } else existing = undefined;
-      }
+      const catalogHash = toolCatalogHash(specs);
+      // Legacy bindings hashed the whole wire catalog. Upgrade an exact match in place.
+      // A structural change must go through Router's visible, pre-execution session retry.
+      if (existing && request.mode !== "compact" && existing.catalogHash !== catalogHash &&
+          existing.catalogHash !== fingerprintJson(dynamicTools))
+        throw new Error("session_storage_changed");
       const params: JsonObject = {
         ...(!existing && request.initialModel ? { model: request.initialModel } : {}),
         ...request.thread,
@@ -814,6 +813,12 @@ function codexToolResult(result: ProductToolResult, structured: boolean): CodexD
     }
   }
   return { success, contentItems };
+}
+
+function toolCatalogHash(specs: Array<CodexDynamicToolSpec & { namespace?: string }>): string {
+  return fingerprintJson(specs.map(({ namespace, name, inputSchema }) => ({
+    name: [namespace ?? null, name], inputSchema,
+  })).sort((a, b) => JSON.stringify(a.name).localeCompare(JSON.stringify(b.name))));
 }
 
 function nativeToolDefinitions(

@@ -76,7 +76,7 @@ async function handle({ id, method, params, result }) {
   if (method === "initialize") {
     const sessionCapabilities = {
       resume: {},
-      close: {},
+      ...(process.env.AGY_NO_CLOSE ? {} : { close: {} }),
       load: {},
       list: {},
       additionalDirectories: {},
