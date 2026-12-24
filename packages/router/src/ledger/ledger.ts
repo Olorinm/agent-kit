@@ -231,6 +231,17 @@ export class AgentLedger {
     return Number(this.row(`SELECT COUNT(*) AS n FROM ledger_events WHERE session_key=? AND seq>? AND kind IN ('message','card')
       AND NOT (sender_type='person' AND sender_id=?)`, sessionKey, afterSeq, personId)!.n);
   }
+  /** Only a completed, visible final answer covers delegated work. Seek on the session/seq
+   * primary key and follow turn IDs back to the product input, even on a later history page. */
+  reportedInputs(sessionKey: string, after: number, through: number): LedgerEvent[] {
+    return this.rows(`SELECT i.* FROM ledger_events f
+      JOIN ledger_turns t ON t.turn_id=f.turn_id AND t.final_event_id=f.event_id
+      JOIN ledger_events i ON i.event_id=t.origin_event_id AND i.session_key=f.session_key
+      WHERE f.session_key=? AND f.seq>? AND f.seq<=? AND f.kind='message' AND f.role='assistant'
+        AND t.admission='delegation' AND t.state='completed'
+        AND json_extract(f.body,'$.redacted') IS NOT 1 AND json_extract(i.body,'$.redacted') IS NOT 1`,
+      sessionKey, after, through).map(eventRow);
+  }
   /** The newest event worth a chat-list preview. */
   latestVisible(sessionKey: string): LedgerEvent | undefined {
     const row = this.row(`SELECT * FROM ledger_events WHERE session_key=? AND kind IN ('message','notice','card') ORDER BY seq DESC LIMIT 1`, sessionKey);

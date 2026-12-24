@@ -599,6 +599,10 @@ Folding rules for clients:
 - A `turn` event with state `queued`/`running`/`waiting` shows activity. A terminal state clears the
   turn's in-flight text.
 - `unread` counts only `message` and `card` events with `seq > readSeq` that were not sent by the reader.
+- An embedding product may link a completed delegation report to specific final replies in other observed
+  chats of this owner. Only a direct web read crossing the final report advances those markers. The hub
+  resolves immutable reply IDs, skips busy chats and pending cards, and commits all markers together before
+  emitting receipts. The optional `linked` array carries those receipts even without a socket.
 
 ### 8.3 Endpoints
 
@@ -612,7 +616,7 @@ Folding rules for clients:
 | `GET /chats/:chatId/events` | query below | `EventPage` |
 | `POST /chats/:chatId/messages` | `SendRequest` | `SendResponse` |
 | `POST /chats/:chatId/reset` | `{ idempotencyKey, cancelActive? }` | `{ window, event: ChatEvent }` |
-| `POST /chats/:chatId/read` | `{ seq }` | `{ readSeq, unread }`. Monotonic: a lower seq is ignored. |
+| `POST /chats/:chatId/read` | `{ seq }` | `{ readSeq, unread, linked?: ReadReceipt[] }`. Monotonic: a lower seq is ignored. |
 | `GET /chats/:chatId/turns/:turnId` | — | `TurnDetail` |
 | `POST /chats/:chatId/turns/:turnId/cancel` | `{}` | `{ status:"accepted" \| "already_finished" }` |
 | `POST /chats/:chatId/turns/:turnId/steer` | `{ idempotencyKey, text }` | `{ status:"accepted" \| "unsupported" }` |
@@ -749,7 +753,7 @@ WebSocket, so the client gets a ticket from `POST /socket-tickets` first.
 { "type": "event", "event": "chat.stream", "data": { "chatId": "dm:4f…", "turnId": "t…", "agentId": "…",
   "state": "delta", "text": "<accumulated text so far>", "afterSeq": 815 } }
 { "type": "event", "event": "chats.updated", "data": ChatSummary }          // only with index:true
-{ "type": "event", "event": "chat.read", "data": { "chatId": "…", "readSeq": 815 } }   // other tabs
+{ "type": "event", "event": "chat.read", "data": { "chatId": "…", "readSeq": 815, "lastSeq": 816, "generation": 1, "unread": 0 } }   // ReadReceipt for DM and observed chats. Rooms send chatId and readSeq.
 { "type": "event", "event": "snapshot_required", "data": { "chatId": "…", "reason": "gap_too_large" | "generation_changed" } }
 ```
 

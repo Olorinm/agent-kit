@@ -10,6 +10,8 @@ import { HubRooms, isRoomChat } from "./rooms.js";
 import { quotedUploads } from "./blobs-hub.js";
 
 export interface Actor { type: "person" | "agent" | "system" | "external"; id: string; name: string }
+export interface ReadTarget { agentId: string; sessionId: string; finalEventId: string }
+interface ReadReceipt { chatId: string; readSeq: number; unread: number; lastSeq: number; generation: number }
 export interface ChatSummary {
   chatId: string; kind: "dm" | "group" | "observed"; title: string; agentIds: string[]; readOnly: boolean; lastSeq: number; generation: number;
   readSeq: number; unread: number; lastEvent: { eventId: string; at: string; preview: string; sender: Actor } | null;
@@ -356,17 +358,53 @@ export class OwnerHub {
         return cached?.text ? [{ turnId: run.taskId, agentId, text: cached.text, updatedAt: iso(Date.now()), afterSeq }] : [];
       });
   }
-  /** Monotonic read marker; other tabs of the same person get `chat.read`. */
-  read(chatId: string, personId: string, seq: number): { readSeq: number; unread: number } {
-    if (isRoomChat(chatId)) return this.rooms.read(chatId, personId, seq);
-    const { sessionKey, ledger } = this.resolve(chatId);
-    const lastSeq = ledger.session(sessionKey)?.lastSeq ?? 0;
+  private mark(chatId: string, personId: string, seq: number, ledger: AgentLedger, sessionKey: string): ReadReceipt {
+    const session = ledger.session(sessionKey), lastSeq = session?.lastSeq ?? 0;
     this.store.db.prepare(`INSERT INTO hub_read_markers(chat_id,person_id,read_seq,updated_at) VALUES(?,?,?,?)
       ON CONFLICT(chat_id,person_id) DO UPDATE SET read_seq=MAX(read_seq,excluded.read_seq), updated_at=excluded.updated_at`)
       .run(chatId, personId, Math.min(Math.max(0, seq), lastSeq), Date.now());
     const readSeq = this.readSeq(chatId, personId);
-    for (const socket of this.sockets) if (socket.personId === personId) socket.send({ type: "event", event: "chat.read", data: { chatId, readSeq } });
-    return { readSeq, unread: ledger.unread(sessionKey, readSeq, personId) };
+    return { chatId, readSeq, lastSeq, generation: session?.generation ?? 1, unread: ledger.unread(sessionKey, readSeq, personId) };
+  }
+  /** Resolve by immutable final ID so purging and reusing sequence numbers cannot cover a new turn. */
+  private linkedRead(target: ReadTarget, personId: string): ReadReceipt | undefined {
+    const { agentId, sessionId, finalEventId } = target;
+    if (!this.directory.owns(this.ownerId, agentId)) return;
+    const ledger = this.directory.ledger(agentId), session = ledger?.session(sessionId);
+    if (!ledger || !session || session.archived || session.kind === "owner_main" || session.kind === "room") return;
+    const event = ledger.event(finalEventId);
+    if (!event?.turnId || event.sessionKey !== sessionId || event.kind !== "message" || event.role !== "assistant" || event.body.redacted) return;
+    const turn = ledger.turn(event.turnId);
+    if (turn?.state !== "completed" || turn.finalEventId !== finalEventId) return;
+    const chatId = this.chatId(agentId, session);
+    if (this.readSeq(chatId, personId) >= event.seq) return;
+    const busy = ledger.busy(sessionId);
+    if (busy.activeTurns.length || busy.queuedInputs.length || ledger.pendingCards(sessionId)) return;
+    return this.mark(chatId, personId, event.seq, ledger, sessionId);
+  }
+  /** A direct web read may cover other replies. All markers commit together before socket fan-out.
+   * Indirect reads and administrative reads (e.g. archive) never cascade. */
+  read(chatId: string, personId: string, seq: number, targets?: (owner: string, inputs: LedgerEvent[]) => ReadTarget[]):
+    { readSeq: number; unread: number; linked?: ReadReceipt[] } {
+    if (isRoomChat(chatId)) return this.rooms.read(chatId, personId, seq);
+    const { sessionKey, ledger } = this.resolve(chatId);
+    const linked: ReadReceipt[] = [];
+    const receipt = this.store.transaction(() => {
+      const before = this.readSeq(chatId, personId);
+      const source = this.mark(chatId, personId, seq, ledger, sessionKey);
+      if (targets && source.readSeq > before) {
+        const inputs = ledger.reportedInputs(sessionKey, before, source.readSeq);
+        if (inputs.length) for (const target of targets(this.ownerId, inputs)) {
+          const changed = this.linkedRead(target, personId);
+          if (changed) linked.push(changed);
+        }
+      }
+      return source;
+    });
+    for (const socket of this.sockets) if (socket.personId === personId) {
+      for (const data of [receipt, ...linked]) socket.send({ type: "event", event: "chat.read", data });
+    }
+    return { readSeq: receipt.readSeq, unread: receipt.unread, ...(linked.length ? { linked } : {}) };
   }
   turn(chatId: string, turnId: string) {
     if (isRoomChat(chatId)) return this.rooms.turn(chatId, turnId);

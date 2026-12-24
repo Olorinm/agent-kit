@@ -21,6 +21,8 @@ import { identityRoutes } from "./identity-web.js";
 
 export type { OwnerPrincipal, OwnerAuthenticator, OwnerRequest } from "../auth/edge-identity.js";
 export interface OwnerWork {
+  /** Trusted product links for reports the owner just read. Never accepted in a web request. */
+  readTargets?(owner: string, inputs: import("./ledger.js").LedgerEvent[]): import("./hub.js").ReadTarget[];
   allows(owner: string, agent: string, session: string): boolean;
   validate(text: string): void;
   record(session: string, event: import("./ledger.js").LedgerEvent, withdrawn: boolean): void;
@@ -155,7 +157,7 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
   });
   router.post("/chats/:chatId/read", async (req, res) => {
     const body = readRequest.parse(req.body);
-    res.json((await chat(res, req.params.chatId)).read(req.params.chatId, principal(res).personId, body.seq));
+    res.json((await chat(res, req.params.chatId)).read(req.params.chatId, principal(res).personId, body.seq, dependencies.ownerWork?.()?.readTargets));
   });
   router.get("/chats/:chatId/turns/:turnId", async (req, res) => res.json((await chat(res, req.params.chatId)).turn(req.params.chatId, req.params.turnId)));
   // Per person, after authentication: each send may start a turn.

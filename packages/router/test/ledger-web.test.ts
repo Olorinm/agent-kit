@@ -52,6 +52,37 @@ async function setup(overrides: Partial<ServiceConfig> = {}) {
 const enc = encodeURIComponent;
 
 describe("owner history API", () => {
+  it("commits linked markers before notifying, rolls back together and ignores missing or replaced targets", async () => {
+    const { service, agent, ledger } = await setup(), hub = service.hubs.hub(owner), reader = personId(owner);
+    const report = (sessionKey: string) => {
+      ledger.ensureSession(sessionKey, "delegation", sessionKey);
+      const turnId = "turn-" + sessionKey;
+      const input = ledger.append(sessionKey, { kind: "message", role: "user", senderType: "system", senderId: "work", turnId, body: {} }).event;
+      ledger.ensureTurn({ sessionKey, turnId, admission: "delegation", originEventId: input.eventId });
+      const reply = ledger.append(sessionKey, { kind: "message", role: "assistant", senderType: "agent", senderId: agent.id, turnId, body: { text: "done" } }).event;
+      ledger.turnState(turnId, "completed", { finalEventId: reply.eventId });
+      return { chatId: `obs:${agent.id}:${sessionKey}`, agentId: agent.id, sessionId: sessionKey, finalEventId: reply.eventId, seq: reply.seq };
+    };
+    const source = report("source"), target = report("target"), stale = report("old");
+    ledger.atomic(() => ledger.purge(stale.sessionId));
+    const frames: unknown[] = [];
+    hub.sockets.add({ personId: reader, index: false, subscriptions: new Map(), send(frame) {
+      expect(hub.store.db.isTransaction).toBe(false);
+      expect(hub.readSeq(target.chatId, reader)).toBe(target.seq);
+      frames.push(frame);
+    } });
+    hub.store.db.exec(`CREATE TEMP TRIGGER reject_target BEFORE INSERT ON hub_read_markers
+      WHEN NEW.chat_id LIKE '%:target' BEGIN SELECT RAISE(ABORT,'test_failure'); END`);
+    expect(() => hub.read(source.chatId, reader, source.seq, () => [target])).toThrow("test_failure");
+    expect(hub.readSeq(source.chatId, reader)).toBe(0);
+    expect(frames).toHaveLength(0);
+    hub.store.db.exec("DROP TRIGGER reject_target");
+    const result = hub.read(source.chatId, reader, source.seq, () => [stale, { ...target, sessionId: "missing" },
+      { ...target, agentId: "foreign" }, target, target]);
+    expect(result.linked).toEqual([{ chatId: target.chatId, readSeq: target.seq, lastSeq: target.seq + 1, generation: 1, unread: 0 }]);
+    expect(frames).toHaveLength(2);
+    expect(hub.readSeq(stale.chatId, reader)).toBe(0);
+  });
   it("serves the merged owner DM from the ledger with paging, catch-up and reset", async () => {
     const t = await setup(), chatId = `dm:${t.agent.id}`, session = legacySession(t.agent.id, "owner-main");
     for (const id of ["m1", "m2", "m3"]) t.core.receive("feishu", t.message(id));
@@ -150,7 +181,7 @@ describe("owner event socket", () => {
     expect((await s.wait((frame) => frame.event === "chat.stream")).data).toEqual({ chatId, turnId: "task-1", agentId: t.agent.id, state: "delta", text: "正在", afterSeq: 4 });
     s.socket.send("ping"); await s.wait((frame) => frame === "pong");
     await t.api(`${root}/web/chats/${enc(chatId)}/read`, "alice", "POST", { seq: 4 });
-    expect((await s.wait((frame) => frame.event === "chat.read")).data).toEqual({ chatId, readSeq: 4 });
+    expect((await s.wait((frame) => frame.event === "chat.read")).data).toEqual({ chatId, readSeq: 4, lastSeq: 4, generation: 1, unread: 0 });
     t.ledger.atomic(() => t.ledger.purge(session));
     expect((await s.wait((frame) => frame.event === "snapshot_required")).data).toEqual({ chatId, reason: "generation_changed" });
     expect((await t.api(`${root}/web/chats/${enc(chatId)}/events?after=4&generation=1`)).data).toMatchObject({ mode: "reset", reset: { reason: "generation_changed" } });
