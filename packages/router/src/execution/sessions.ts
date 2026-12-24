@@ -13,7 +13,7 @@ import { DEFAULT_SETTINGS, nativeSessionId, type ExecutionSession, type RunBindi
 import { digest, key } from "./protocol.js";
 import { CliWork, WorkError } from "./work.js";
 import { jsonObject, type WorkInput, type WorkSender } from "./delivery.js";
-import { closeRequest, createRequest, displaySchema, displayTooLarge, expireRequests, ownerRequestSchema, requestCardId, requestDeliveryId,
+import { closeRequest, createRequest, displaySchema, expireRequests, ownerRequestSchema, requestCardId, requestDeliveryId,
   type OwnerRequestInput, type WorkDisplay } from "../ledger/requests.js";
 import { AgentLedger, legacySession, type CardKind } from "../ledger/ledger.js";
 import type { CardOrigin, CardView } from "../ledger/control.js";
@@ -80,12 +80,12 @@ interface SessionMetadata { createdAt: string; title?: string; parentSessionId?:
 /** What a routed output reports about its route: the connection, whether that is a push, and why it is only recorded. */
 interface RouteFacts { connectionId: string; push?: boolean; error?: string }
 interface WorkEvent { eventId: string; sessionId: string; hash: string; taskId: string; reply?: RouteFacts; }
-interface RequestRecord { hash: string; cardId: string; route: RouteFacts; expiresAt: string }
+interface RequestRecord { hash: string; cardId: string; route: RouteFacts; expiresAt: string | null }
 export type { OwnerRequestInput, WorkDisplay } from "../ledger/requests.js";
 export type { WorkSender } from "./delivery.js";
 /** An owner request as the product reads it (`WorkSessions.request`). */
 export interface OwnerRequestResult {
-  eventId: string; cardId: string; sessionId: string; expiresAt: string;
+  eventId: string; cardId: string; sessionId: string; expiresAt: string | null;
   /** `expired`: nobody answered before `expiresAt`, or the owner cleared the conversation. `withdrawn`: `withdrawRequest`. */
   status: "pending" | "answered" | "expired" | "withdrawn";
   /** The `id` of the chosen choice, when answered. */
@@ -234,12 +234,11 @@ export class WorkSessions {
     const { sessionId, eventId, text } = input;
     identifier.parse(sessionId); identifier.parse(eventId);
     const display = displaySchema.parse(input.display);
-    if (Buffer.byteLength(text) > 24_000 || displayTooLarge(display)) throw new WorkError("work_display_too_large", 413);
     const ledger = this.communication.ledger, idempotencyKey = "opening:" + eventId;
     return ledger.atomic(() => {
       const previous = ledger.eventByKey(sessionId, idempotencyKey);
       if (previous) {
-        if (previous.body.text !== text || digest(previous.body.display) !== digest(display)) throw new WorkError("work_event_id_reused", 409);
+        if (previous.body.text !== text) throw new WorkError("work_event_id_reused", 409);
         return previous;
       }
       if (sessionId === this.ownerSession || ledger.session(sessionId)) throw new WorkError("target_session_exists", 409);
@@ -391,7 +390,7 @@ export class WorkSessions {
     admissionSchema.parse(input.admission);
     if (input.admission.agentId !== this.agentId || input.admission.owner !== this.owner || !input.admission.reference)
       throw new WorkError("work_admission_scope_mismatch", 403);
-    const { clientKey: _transportKey, ...intent } = input;
+    const { clientKey: _transportKey, display: _display, ...intent } = input;
     const hash = digest(intent), existing = this.store.get<WorkEvent>("work_session_events", input.eventId);
     if (existing) {
       if (existing.hash !== hash && existing.hash !== digest(input)) throw new WorkError("work_event_id_reused", 409);
@@ -399,14 +398,12 @@ export class WorkSessions {
     }
     if (input.admission.expiresAt && Date.parse(input.admission.expiresAt) <= Date.now()) throw new WorkError("work_admission_expired", 403);
     if (input.admission.kind === "schedule" && !input.admission.toolGrants) throw new WorkError("scheduled_work_grants_required", 403);
-    if (Buffer.byteLength(input.input) > 24_000) throw new WorkError("work_input_too_large", 413);
     const sessionId = input.sessionId ?? `w-${digest(key(this.agentId, input.eventId)).slice(0, 40)}`;
     const reply = input.reply === undefined ? undefined : replySchema.parse(input.reply);
     const sender = input.sender === undefined ? undefined : senderSchema.parse(input.sender);
     if (sender && input.admission.kind === "owner") throw new WorkError("work_sender_admission_mismatch", 403);
     if (input.json && (input.admission.kind === "owner" || !jsonObject(input.input))) throw new WorkError("work_input_not_delivered_json", 400);
     const display = input.display === undefined ? undefined : displaySchema.parse(input.display);
-    if (display && displayTooLarge(display)) throw new WorkError("work_display_too_large", 413);
     if (reply) {
       if (sessionId !== this.ownerSession) throw new WorkError("reply_requires_owner_conversation", 403);
       if (input.mode === "compact") throw new WorkError("compaction_reply_unsupported", 400);
@@ -736,8 +733,7 @@ export class WorkSessions {
     const hash = digest(request), prior = this.store.get<RequestRecord>("work_session_requests", request.eventId);
     if (prior && prior.hash !== hash) throw new WorkError("owner_request_event_id_reused", 409);
     if (!prior) {
-      if (!(Date.parse(request.expiresAt) > Date.now())) throw new WorkError("owner_request_expired", 400);
-      if (request.display && displayTooLarge(request.display)) throw new WorkError("owner_request_display_too_large", 413);
+      if (request.expiresAt !== null && !(Date.parse(request.expiresAt) > Date.now())) throw new WorkError("owner_request_expired", 400);
       if (target !== undefined && target !== WEB_CONNECTION && !this.communication.connected(target)) throw new WorkError("delivery_connection_not_found", 404);
       const { sessionId } = this.openOwnerConversation();
       this.store.transaction(() => {

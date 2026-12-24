@@ -96,16 +96,14 @@ describe("ledger ingress", () => {
     expect(h.ledger.pruneTombstones(1000 + 29 * 24 * 3600_000)).toBe(0);
     expect(h.ledger.pruneTombstones(1000 + 30 * 24 * 3600_000)).toBe(1);
   });
-  it("never writes unknown senders to a transcript and records oversized input as a notice plus delivery", () => {
+  it("never writes unknown senders to a transcript and preserves large inputs", () => {
     const h = harness();
     expect(h.core.receive("feishu", message("stranger", "stranger")).state).toBe("ignored");
     expect(h.ledger.claimFor("feishu", "stranger")).toMatchObject({ state: "ignored", reason: "sender_not_allowed", eventId: null });
     expect(h.ledger.sessions()).toHaveLength(0);
-    h.core.receive("feishu", message("large", "owner-feishu", { text: "中".repeat(9000) }));
-    expect(h.ledger.claimFor("feishu", "large")).toMatchObject({ state: "ignored", reason: "input_too_large" });
-    const [notice] = h.ledger.events(ownerMain);
-    expect(notice).toMatchObject({ kind: "notice", senderType: "system" });
-    expect(h.ledger.deliveriesFor(notice!.eventId)).toMatchObject([{ purpose: "notice", status: "queued", connectionId: "feishu" }]);
+    const text = "中".repeat(9000);
+    h.core.receive("feishu", message("large", "owner-feishu", { text }));
+    expect(h.ledger.events(ownerMain)[0]?.body.text).toBe(text);
   });
   it("records reactions, edits and redactions against the original event without a pending input", () => {
     const h = harness();

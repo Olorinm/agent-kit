@@ -13,6 +13,7 @@ export interface ProductToolResult {
 export interface SessionBinding {
   threadId: string;
   fingerprint: string;
+  catalogHash?: string;
   /** Original Host identity used by session-derived configuration fingerprints. Preserve on native forks. */
   configurationSessionId?: string;
   /** Last duty accepted by a native ACP session. */

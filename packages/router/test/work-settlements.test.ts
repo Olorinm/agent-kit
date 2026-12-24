@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ChannelHttpError } from "../src/http.js";
 import { legacySession } from "../src/ledger/ledger.js";
 import { admission, AGENT, harness, OWNER_ON_CHAT, OWNER_PERSON, WorkHost, type Harness, type HarnessOptions } from "./fixtures/work-harness.js";
 
@@ -97,4 +98,40 @@ describe("settlements", () => {
     await ownerOnChat(h);
     expect(h.sessions.settlements()).toEqual({ data: [], cursor: 0 });
   });
+});
+
+it("releases four ended ambiguous runs without reopening their sessions", async () => {
+  const h = await setup();
+  for (let n = 1; n <= 4; n++) await h.sessions.submit({ eventId: "lost-" + n, input: "probe", admission: admission("delegation") });
+  await h.round();
+  expect(h.host.runs.size).toBe(4);
+  for (const run of h.host.runs.values()) Object.assign(run, { status: "failed", outcome: { outcomeUnknown: true } });
+  await h.round();
+  expect(h.worker.status().runs.filter(r => r.phase === "unknown")).toHaveLength(4);
+  await h.sessions.submit({ eventId: "next", input: "next", admission: admission("delegation") });
+  await h.round();
+  expect(h.host.starts).toHaveLength(5);
+});
+it("keeps a slot for the owner when ordinary work fills the pool", async () => {
+  const h = await setup();
+  for (let n = 1; n <= 5; n++) await h.sessions.submit({ eventId: "job-" + n, input: "job", admission: admission("delegation") });
+  await h.round();
+  expect(h.host.starts).toHaveLength(4);
+  h.chat.say("direct", "Hello", OWNER_ON_CHAT);
+  await h.round();
+  expect(h.host.starts).toHaveLength(5);
+  expect(h.host.starts.at(-1)?.input).toContain("Hello");
+});
+it("requeues runtime_busy and preserves a large encoded result after completion", async () => {
+  const h = await setup();
+  h.host.failStart = new ChannelHttpError(409, "runtime_busy");
+  await h.sessions.submit({eventId: "large", input: "one", admission: admission("delegation")});
+  await h.round(1);
+  expect(h.sessions.get("large").status).toBe("submitted");
+  h.host.failStart = undefined;
+  await h.round();
+  const text = '中文"\\'.repeat(30000);
+  h.host.finish(h.host.starts.length, text);
+  await h.round();
+  expect(h.sessions.get("large")).toMatchObject({status: "completed", answer: text});
 });

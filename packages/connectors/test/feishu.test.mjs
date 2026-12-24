@@ -244,8 +244,9 @@ test("the approval summary shows every argument in full, or the write is refused
   const pending = await f.call("cli_write", ["mail", "+send", "--to", "a@example.com", "--body", body]);
   assert.equal(pending.summary, `Feishu: lark-cli mail +send --to a@example.com --body ${JSON.stringify(body)}`);
   const refused = await f.call("cli_write", ["mail", "+send", "--to", "a@example.com", "--body", "x".repeat(3500)]);
-  assert.deepEqual([refused.status, refused.error, refused.operationId], ["failed", "approval_too_long_to_display", undefined]);
-  assert.equal((await f.service.pending()).length, 1);
+  assert.equal(refused.status, "approval_required");
+  assert.ok(refused.summary.includes("x".repeat(3500)));
+  assert.equal((await f.service.pending()).length, 2);
 });
 
 test("an option given twice is refused before approval unless the CLI declares it repeatable", async (t) => {

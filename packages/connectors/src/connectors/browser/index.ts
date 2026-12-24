@@ -39,7 +39,7 @@ const state = z.object({ version: z.literal(1), sessionId: z.string().optional()
   origins: z.array(z.unknown()).max(500).default([]),
   webAccess: z.enum(["direct", "ask"]).default("direct"), sites: z.array(siteKey).max(MAX_SITES).default([]),
   grants: z.array(z.object({ task, site: siteKey, expiresAt: z.string() }).strict()).max(MAX_TASK_GRANTS).default([]),
-  handoff: z.object({ handoffId: z.string(), targetId: z.string().optional(), expiresAt: z.string() }).optional() }).strict();
+  handoff: z.object({ handoffId: z.string(), targetId: z.string().optional(), expiresAt: z.string().nullable(), instructions: z.string().optional(), nativeId: z.string().optional(), renewAt: z.number().optional(), completed: z.boolean().optional() }).optional() }).strict();
 type State = z.infer<typeof state>;
 const blank = (): State => ({ version: 1, cookies: [], origins: [], webAccess: "direct", sites: [], grants: [] });
 const accessInput = z.object({ webAccess: z.enum(["direct", "ask"]).optional(),
@@ -183,7 +183,7 @@ export function browserConnector(options: BrowserOptions = {}): Connector {
   const attach = async (context: ToolContext, saved: State, current: BrowserRunAccount): Promise<Attached> => {
     const id = context.connection.id, token = createHash("sha256").update(current.token).digest("hex");
     const live = sessions.get(id);
-    if (live && live.sessionId === saved.sessionId && live.token === token && !live.verify && Date.now() - live.usedAt < keepAliveMs - 60_000) {
+    if (live && live.sessionId === saved.sessionId && live.token === token && !live.verify && (saved.handoff || Date.now() - live.usedAt < keepAliveMs - 60_000)) {
       // No command runs unguarded: a dropped CDP connection is restored first.
       if (!live.guard || live.guard.closed) live.guard = await guarded(current, live.sessionId, saved, context.signal);
       return live;
@@ -239,12 +239,13 @@ export function browserConnector(options: BrowserOptions = {}): Connector {
         session.usedAt = Date.now();
         // An idle connection is released, so the remote browser can end with its keep-alive.
         clearTimeout(session.idle);
-        session.idle = setTimeout(() => {
+        const handoff = (await load(context)).handoff;
+        if (!handoff || handoff.completed) session.idle = setTimeout(() => {
           if (sessions.get(id) !== session) return;
           sessions.delete(id);
           void stop(session, AbortSignal.timeout(30_000));
         }, Math.max(keepAliveMs - 60_000, 1_000));
-        session.idle.unref();
+        session.idle?.unref();
         // Persist what the browser now holds (for example a sign-in the owner just completed), merged with what the tool saved.
         if (!inspect && sessions.get(id) === session) await persist(run).catch(() => { session.verify = true; });
       }
@@ -409,18 +410,20 @@ export function browserConnector(options: BrowserOptions = {}): Connector {
       description: "Ask the owner to take over the browser (login, CAPTCHA, a choice only they can make). The owner gets a Live View of the current tab " +
         "with your instructions and Done/Failed buttons; the URL is for the owner only, never repeat it to anyone else. Poll handoff_status until done, " +
         "then take a new snapshot: the page may have changed.",
-      input: z.object({ instructions: z.string().min(1).max(500), timeoutSeconds: z.number().int().min(60).max(MAX_HANDOFF_MS / 1000).default(900) }).strict(),
-      execute: (context, value: { instructions: string; timeoutSeconds: number }) => locked(context, async (run) => {
+      input: z.object({ instructions: z.string().min(1).max(500), timeoutSeconds: z.number().int().min(60).optional() }).strict(),
+      execute: (context, value: { instructions: string; timeoutSeconds?: number }) => locked(context, async (run) => {
         const guard = run.session.guard;
         if (!guard || guard.closed) throw new ConnectorError("browser_run_unavailable", { reason: "cdp_closed" });
         const targetId = await activeTarget(run);
         // The site the owner is asked to act on, for the composer to show next to the link.
         const page = URL.parse(await currentUrl(run)), pageHost = page && /^https?:$/.test(page.protocol) ? page.host : undefined;
-        const liveViewUrl = await api.liveView(run.account, run.session.sessionId, targetId, Math.min(value.timeoutSeconds * 1000 + 60_000, 3_600_000), context.signal);
+        const duration = Math.min((value.timeoutSeconds ?? Infinity) * 1000, MAX_HANDOFF_MS);
+        const liveViewUrl = await api.liveView(run.account, run.session.sessionId, targetId, Math.min(duration + 60_000, 3_600_000), context.signal);
         // Cloudflare's structured handoff: the banner with the instructions and Done/Failed in the live view.
         const note = handoffNote(value.instructions) || LINK_REMOVED;
-        const handoffId = await guard.handoff(targetId, note, value.timeoutSeconds * 1000);
-        const handoff = { handoffId, targetId, expiresAt: new Date(Date.now() + value.timeoutSeconds * 1000).toISOString() };
+        const handoffId = await guard.handoff(targetId, note, duration);
+        const handoff = { handoffId, targetId, instructions: note, renewAt: Date.now() + duration,
+          expiresAt: value.timeoutSeconds ? new Date(Date.now() + value.timeoutSeconds * 1000).toISOString() : null };
         await save(context, { ...(await load(context)), handoff });
         return { handoffId, liveViewUrl, expiresAt: handoff.expiresAt, instructions: note, ...(pageHost ? { pageHost } : {}) };
       }) },
@@ -432,10 +435,20 @@ export function browserConnector(options: BrowserOptions = {}): Connector {
         if (handoff?.handoffId !== value.handoffId || !handoff.targetId) throw new ConnectorError("browser_handoff_not_found");
         const guard = run.session.guard;
         if (!guard || guard.closed) throw new ConnectorError("browser_run_unavailable", { reason: "cdp_closed" });
-        const expired = Date.parse(handoff.expiresAt) <= Date.now();
+        const expired = handoff.expiresAt !== null && Date.parse(handoff.expiresAt) <= Date.now();
         const exists = await api.target(run.account, run.session.sessionId, handoff.targetId, context.signal);
-        const state = exists ? await guard.handoffState(handoff.targetId, value.handoffId) : { active: false };
+        const state = exists ? await guard.handoffState(handoff.targetId, handoff.nativeId ?? value.handoffId) : { active: false };
+        if (!expired && exists && !state.active && state.success === undefined && handoff.instructions &&
+            handoff.renewAt && Date.now() >= handoff.renewAt) {
+          const nativeId = await guard.handoff(handoff.targetId, handoff.instructions, MAX_HANDOFF_MS);
+          const liveViewUrl = await api.liveView(run.account, run.session.sessionId, handoff.targetId, MAX_HANDOFF_MS + 60_000, context.signal);
+          await save(context, { ...(await load(context)), handoff: { ...handoff, nativeId, renewAt: Date.now() + MAX_HANDOFF_MS } });
+          return { handoffId: value.handoffId, active: true, done: false, liveViewUrl, expiresAt: handoff.expiresAt } as Json;
+        }
         const active = !expired && state.active;
+        if (!active) {
+          await save(context, { ...(await load(context)), handoff: { ...handoff, completed: true } });
+        }
         return { handoffId: value.handoffId, active, done: !active, ...(state.success !== undefined ? { success: state.success } : {}),
           ...(state.reason ? { reason: state.reason } : expired ? { reason: "expired" } : !exists ? { reason: "tab_closed" } : {}), url: await currentUrl(run) };
       }) },

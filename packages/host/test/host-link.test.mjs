@@ -153,7 +153,7 @@ test("a linked submission refuses instructions, tools, native items and tool out
   await local("/runs", { sessionId: "cloud", runtimeId: "linked", input: "local turn" }, 409);
   const mine = await local("/runs", { sessionId: "mine", runtimeId: "linked", input: "hello" }, 202);
   await until(() => local(`/runs/${mine.id}`), (value) => value.status !== "running");
-  assert.deepEqual(await router.request("POST", "/v1/runs", { sessionId: "mine", runtimeId: "linked", input: "cloud turn" }), { status: 409, body: { error: "session_configuration_conflict" } });
+  assert.deepEqual(await router.request("POST", "/v1/runs", { sessionId: "mine", runtimeId: "linked", input: "cloud turn" }), { status: 409, body: { error: "session_storage_changed" } });
 });
 
 test("an approval asked on the machine is answered over the link, within the configured time", async (t) => {
@@ -183,9 +183,10 @@ test("an unanswered approval closes after interactionTimeoutMs, which host.json 
   // Nobody answered: the kernel is told so in its own terms and the turn goes on instead of failing.
   const ended = await finished(router, run.id);
   assert.equal(ended.status, "completed");
-  assert.match(ended.answer, /decline/);
+  assert.match(ended.answer, /deadline/);
+  assert.doesNotMatch(ended.answer, /decline/);
   const profile = { runtimes: [{ id: "codex", kernel: "codex", cwd: "." }] };
-  assert.equal(configSchema.parse(profile).interactionTimeoutMs, 1_800_000);
+  assert.equal(configSchema.parse(profile).interactionTimeoutMs, undefined);
   assert.equal(configSchema.parse({ ...profile, interactionTimeoutMs: 1_800_000 }).interactionTimeoutMs, 1_800_000);
   for (const invalid of [999, 86_400_001, 1.5, "600000"]) assert.throws(() => configSchema.parse({ ...profile, interactionTimeoutMs: invalid }));
   await assert.rejects(startAgentHostServer({ runtimes: [], stateDirectory: tmpdir(), token, interactionTimeoutMs: 0 }), /invalid_interaction_timeout/);

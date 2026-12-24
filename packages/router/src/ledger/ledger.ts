@@ -74,7 +74,7 @@ export interface Delivery {
 export interface SettlementRecord { seq: number; kind: "work" | "request"; eventId: string; settledAt: number }
 export interface IngressFailure { connectionId: string; externalId: string; inputId: string; hash: string; source: unknown; error: string; receivedAt: number }
 type Row = Record<string, SQLInputValue>;
-const TOMBSTONE_MS = 30 * 24 * 3600_000, MAX_BODY = 256 * 1024;
+const TOMBSTONE_MS = 30 * 24 * 3600_000;
 const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /** Lexicographically time-ordered id (ULID layout: 48-bit ms time, 80 random bits). */
 export function ulid(now = Date.now()): string {
@@ -110,7 +110,27 @@ export class AgentLedger {
   private readonly streams = new Set<(sessionKey: string, turnId: string, text: string) => void>();
   private dirty = new Set<string>();
   private scheduled = false;
-  private constructor(readonly store: DurableStore) {}
+  private constructor(readonly store: DurableStore) {
+    this.db.exec("CREATE TABLE IF NOT EXISTS ledger_bodies(event_id TEXT PRIMARY KEY, body TEXT NOT NULL)");
+  }
+  private encodeBody(id: string, body: Record<string, unknown>) {
+    const encoded = JSON.stringify(body);
+    if (Buffer.byteLength(encoded) <= 256 * 1024) {
+      this.run("DELETE FROM ledger_bodies WHERE event_id=?", id);
+      return encoded;
+    }
+    this.run("INSERT OR REPLACE INTO ledger_bodies(event_id,body) VALUES(?,?)", id, encoded);
+    const { text, display, card, ...metadata } = body;
+    return JSON.stringify({ ...metadata, bodyRef: id });
+  }
+  private decodeEvent = (row: Row) => {
+    const event = eventRow(row);
+    if (event.body.bodyRef === event.eventId) {
+      const stored = this.row("SELECT body FROM ledger_bodies WHERE event_id=?", event.eventId);
+      if (stored) event.body = JSON.parse(String(stored.body));
+    }
+    return event;
+  };
   private get db() { return this.store.db; }
   private row(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).get(...args) as Row | undefined; }
   private rows(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).all(...args) as Row[]; }
@@ -194,7 +214,7 @@ export class AgentLedger {
   append(sessionKey: string, input: EventInput): { event: LedgerEvent; duplicate: boolean } {
     if (input.idempotencyKey) {
       const prior = this.row("SELECT * FROM ledger_events WHERE session_key=? AND idempotency_key=?", sessionKey, input.idempotencyKey);
-      if (prior) return { event: eventRow(prior), duplicate: true };
+      if (prior) return { event: this.decodeEvent(prior), duplicate: true };
     }
     const session = this.session(sessionKey);
     if (!session) throw new Error("ledger_session_not_found");
@@ -204,27 +224,27 @@ export class AgentLedger {
     this.run(`INSERT INTO ledger_events(session_key,seq,event_id,window,kind,role,sender_type,sender_id,conversation_id,turn_id,
       ref_event_id,idempotency_key,created_at,body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, sessionKey, seq, eventId, window,
       input.kind, input.role, input.senderType, input.senderId, input.conversationId ?? null, input.turnId ?? null,
-      input.refEventId ?? null, input.idempotencyKey ?? null, at, bounded(input.body));
+      input.refEventId ?? null, input.idempotencyKey ?? null, at, this.encodeBody(eventId, input.body));
     this.run("UPDATE ledger_sessions SET last_seq=?, updated_at=MAX(updated_at,?) WHERE session_key=?", seq, at, sessionKey);
     this.touch(sessionKey);
     return { event: this.event(eventId)!, duplicate: false };
   }
   event(eventId: string): LedgerEvent | undefined {
     const row = this.row("SELECT * FROM ledger_events WHERE event_id=?", eventId);
-    return row ? eventRow(row) : undefined;
+    return row ? this.decodeEvent(row) : undefined;
   }
   eventByKey(sessionKey: string, idempotencyKey: string): LedgerEvent | undefined {
     const row = this.row("SELECT * FROM ledger_events WHERE session_key=? AND idempotency_key=?", sessionKey, idempotencyKey);
-    return row ? eventRow(row) : undefined;
+    return row ? this.decodeEvent(row) : undefined;
   }
   /** Ascending seq. `after`/`before` are exclusive bounds; `latest` returns the newest `limit` events. */
   events(sessionKey: string, options: { after?: number; before?: number; limit?: number; latest?: boolean } = {}): LedgerEvent[] {
     const limit = options.limit ?? 200;
     if (options.latest || options.before !== undefined) {
       return this.rows(`SELECT * FROM ledger_events WHERE session_key=? AND seq<? ORDER BY seq DESC LIMIT ?`,
-        sessionKey, options.before ?? Number.MAX_SAFE_INTEGER, limit).map(eventRow).reverse();
+        sessionKey, options.before ?? Number.MAX_SAFE_INTEGER, limit).map(this.decodeEvent).reverse();
     }
-    return this.rows("SELECT * FROM ledger_events WHERE session_key=? AND seq>? ORDER BY seq LIMIT ?", sessionKey, options.after ?? 0, limit).map(eventRow);
+    return this.rows("SELECT * FROM ledger_events WHERE session_key=? AND seq>? ORDER BY seq LIMIT ?", sessionKey, options.after ?? 0, limit).map(this.decodeEvent);
   }
   /** `message` and `card` events after `afterSeq` that the reader did not send (ADR 8.2 unread rule). */
   unread(sessionKey: string, afterSeq: number, personId: string): number {
@@ -240,27 +260,28 @@ export class AgentLedger {
       WHERE f.session_key=? AND f.seq>? AND f.seq<=? AND f.kind='message' AND f.role='assistant'
         AND t.admission='delegation' AND t.state='completed'
         AND json_extract(f.body,'$.redacted') IS NOT 1 AND json_extract(i.body,'$.redacted') IS NOT 1`,
-      sessionKey, after, through).map(eventRow);
+      sessionKey, after, through).map(this.decodeEvent);
   }
   /** The newest event worth a chat-list preview. */
   latestVisible(sessionKey: string): LedgerEvent | undefined {
     const row = this.row(`SELECT * FROM ledger_events WHERE session_key=? AND kind IN ('message','notice','card') ORDER BY seq DESC LIMIT 1`, sessionKey);
-    return row ? eventRow(row) : undefined;
+    return row ? this.decodeEvent(row) : undefined;
   }
   /** Events that refer to a target (redactions, edits, reactions), oldest first. */
   references(eventId: string, kind: string): LedgerEvent[] {
-    return this.rows("SELECT * FROM ledger_events WHERE ref_event_id=? AND kind=? ORDER BY seq", eventId, kind).map(eventRow);
+    return this.rows("SELECT * FROM ledger_events WHERE ref_event_id=? AND kind=? ORDER BY seq", eventId, kind).map(this.decodeEvent);
   }
-  turnEvents(turnId: string): LedgerEvent[] { return this.rows("SELECT * FROM ledger_events WHERE turn_id=? ORDER BY session_key, seq", turnId).map(eventRow); }
+  turnEvents(turnId: string): LedgerEvent[] { return this.rows("SELECT * FROM ledger_events WHERE turn_id=? ORDER BY session_key, seq", turnId).map(this.decodeEvent); }
   /** Patch an event that has not changed meaning (backfill linking only). */
   annotate(eventId: string, patch: { turnId?: string; body?: Record<string, unknown> }): void {
     const event = this.event(eventId); if (!event) return;
     this.run("UPDATE ledger_events SET turn_id=COALESCE(?,turn_id), body=? WHERE event_id=?", patch.turnId ?? null,
-      bounded({ ...event.body, ...patch.body }), eventId);
+      this.encodeBody(eventId, { ...event.body, ...patch.body }), eventId);
   }
   /** Redaction removes the content of the target and keeps its place (seq, sender, channel). */
   redactBody(eventId: string, at = Date.now()): void {
     const event = this.event(eventId); if (!event) return;
+    this.run("DELETE FROM ledger_bodies WHERE event_id=?", eventId);
     this.run("UPDATE ledger_events SET body=? WHERE event_id=?", JSON.stringify({ text: "", redacted: true, redactedAt: new Date(at).toISOString(),
       ...(typeof event.body.channel === "string" ? { channel: event.body.channel } : {}),
       ...(event.body.steer === true ? { steer: true } : {}),
@@ -641,6 +662,7 @@ export class AgentLedger {
       this.settle("request", String(row.call_id).slice(REQUEST_CALL_PREFIX.length), at);
     this.run("DELETE FROM ledger_card_tokens WHERE card_id IN (SELECT card_id FROM ledger_cards WHERE session_key=?)", sessionKey);
     this.run("DELETE FROM ledger_cards WHERE session_key=?", sessionKey);
+    this.run(`DELETE FROM ledger_bodies WHERE event_id IN (${events})`, sessionKey);
     this.run("DELETE FROM ledger_events WHERE session_key=?", sessionKey);
     // The received messages lose their content; routing facts stay for replies of turns that are still running.
     this.run(`UPDATE ledger_ingress SET state='tombstone', event_id=NULL, reason='purged', expires_at=?,
@@ -673,15 +695,6 @@ export class AgentLedger {
     return { sessions: count("ledger_sessions"), events: count("ledger_events"), conversations: count("ledger_conversations"),
       claims: count("ledger_ingress"), turns: count("ledger_turns"), deliveries: count("ledger_deliveries"), cards: count("ledger_cards") };
   }
-}
-function bounded(body: Record<string, unknown>): string {
-  let text = JSON.stringify(body);
-  if (Buffer.byteLength(text) <= MAX_BODY) return text;
-  // Larger text becomes an attachment once the blob store exists (phase 4); until then it is cut and marked.
-  const cut = typeof body.text === "string" ? Buffer.from(body.text).subarray(0, MAX_BODY - 16_384).toString("utf8") : "";
-  text = JSON.stringify({ ...body, text: cut, truncated: true });
-  if (Buffer.byteLength(text) > MAX_BODY) text = JSON.stringify({ text: cut, truncated: true });
-  return text;
 }
 const nullable = (value: SQLInputValue | undefined) => value === null || value === undefined ? null : String(value);
 function sessionRow(row: Row): LedgerSession {

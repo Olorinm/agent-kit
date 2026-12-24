@@ -103,11 +103,10 @@ describe("work queue", () => {
     await expect(work.send(request(), { ...source, approved: false })).rejects.toThrow("work_source_not_admitted");
     expect(work.claim("worker")).toBeNull();
   });
-  it("preserves the claim after an oversized result is rejected and accepts a smaller retry", async () => {
+  it("retains large answers and returns the task reference", async () => {
     const work = queue(), task = await work.send(request(), source), claim = work.claim("worker")!;
-    expect(() => work.update(claim.claimId!, "reply", "x".repeat(50000))).toThrow("result_too_large");
-    expect(work.inspect(task.id).claimId).toBe(claim.claimId);
-    work.update(claim.claimId!, "reply", "x".repeat(30000));
+    work.update(claim.claimId!, "reply", "\n".repeat(50000));
+    expect(JSON.stringify((await work.get(task.id)).artifacts)).toContain(task.id);
     expect((await work.get(task.id)).status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
   });
   it("isolates senders and room contexts and rejects changed retries", async () => {

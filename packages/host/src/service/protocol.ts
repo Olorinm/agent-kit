@@ -25,7 +25,7 @@ export const toolSchema = z
     }).strict().optional(),
     namespace: z.string().min(1).max(160).optional(),
     deferLoading: z.boolean().optional(),
-    timeoutMs: z.number().int().min(50).max(3_600_000).default(120_000),
+    timeoutMs: z.number().int().min(50).max(3_600_000).nullable().default(120_000),
   })
   .strict();
 export type ToolDefinition = z.output<typeof toolSchema>;
@@ -75,7 +75,8 @@ export const startRunSchema = z
     tools: z.array(toolSchema).max(100).default([]),
     settings: z.record(z.string(), z.json()).optional(),
     mode: z.enum(["turn", "compact"]).default("turn"),
-    timeoutMs: z.number().int().min(100).max(86_400_000).default(3_600_000),
+    timeoutMs: z.number().int().min(100).max(86_400_000).optional(),
+    deadlineAt: z.string().datetime().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -161,7 +162,7 @@ export const callSchema = z
     threadId: z.string(),
     turnId: z.string(),
     createdAt: z.string(),
-    deadlineAt: z.string(),
+    deadlineAt: z.string().nullable(),
     status: z.enum(["pending", "completed", "cancelled", "timed_out"]),
     result: z.json().optional(),
   })
@@ -208,7 +209,7 @@ export interface ModelOption {
 }
 export interface RuntimeDescription {
   /** The base profile whose optional bypass this Host resolved. */
-  permissionVariant?: { baseId: string; mode: import("./permission-profiles.js").NativePermissionMode };
+  permissionModes?: import("./permission-profiles.js").NativePermissionMode[];
   /** Model choices reported by the native harness for this runtime and provider configuration. */
   modelCatalog?: string[];
   /** The same models with the reasoning levels the harness states for each. */

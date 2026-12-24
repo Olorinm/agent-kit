@@ -302,22 +302,11 @@ export class ClaudeAgent {
       registered = true;
       context.signal.throwIfAborted();
       const native = { ...this.options.native, ...request.native };
-      const fingerprint =
-        createHash("sha256")
-          .update(
-            JSON.stringify({
-              cwd: request.cwd,
-              tools: request.tools?.map(({ execute: _, ...spec }) => spec),
-              env: this.options.env,
-              command: this.options.command,
-              settingSources: native.settingSources,
-            }),
-          )
-          .digest("hex");
+      const fingerprint = "storage:" + createHash("sha256").update(JSON.stringify({ cwd: request.cwd, env: this.options.env })).digest("hex");
       const store = request.bindings ?? this.bindings;
       const binding = await store.get(request.sessionId);
       if (binding && binding.fingerprint !== fingerprint)
-        throw new Error("session_configuration_changed");
+        throw new Error("session_storage_changed");
       if (request.mode === "compact" && !binding)
         throw new Error("session_not_found");
       const sessionId = binding?.threadId ?? randomUUID();

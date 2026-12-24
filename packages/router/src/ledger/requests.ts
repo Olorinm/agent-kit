@@ -12,8 +12,6 @@ import { WEB_CONNECTION } from "./surfaces.js";
  */
 export const displaySchema = z.record(z.string(), z.json());
 export type WorkDisplay = z.output<typeof displaySchema>;
-/** A `display` is refused above 64,000 bytes of serialized JSON. */
-export const displayTooLarge = (display: WorkDisplay) => Buffer.byteLength(JSON.stringify(display)) > 64_000;
 
 /**
  * Owner requests (ADR 0005 20.3): a card the embedding product puts in the owner conversation that belongs to no run.
@@ -25,9 +23,9 @@ export const ownerRequestSchema = z.object({
   /** Two-choice approvals retain their original allow/deny order. Other approvals specify every outcome. */
   kind: z.enum(["question", "approval"]).default("question"),
   title: z.string().trim().min(1).max(200).optional(),
-  text: z.string().trim().min(1).max(8000),
+  text: z.string().trim().min(1),
   choices: z.array(z.object({ id: z.string().min(1).max(64), label: z.string().trim().min(1).max(60), style: z.enum(["primary", "danger"]).optional(), outcome: z.enum(["approved", "rejected", "answered"]).optional() }).strict()).min(1).max(6),
-  expiresAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime().nullable().default(null),
   connectionId: z.string().min(1).max(160).optional(),
   /** Kept on the card as `card.display` for the web chat API; an external channel gets `title`, `text` and the choices only. */
   display: displaySchema.optional(),
@@ -51,12 +49,12 @@ export const requestInput = (core: CommunicationCore, card: CardRecord): Channel
 export function createRequest(ledger: AgentLedger, core: CommunicationCore, agentId: string, sessionKey: string, request: OwnerRequest, route: OwnerRoute): void {
   const callId = requestCallId(request.eventId), cardId = requestCardId(request.eventId);
   if (ledger.card(cardId)) return;
-  const text = request.title ? `${request.title}\n\n${request.text}` : request.text, deadlineAt = Date.parse(request.expiresAt);
+  const text = request.title ? `${request.title}\n\n${request.text}` : request.text, deadlineAt = request.expiresAt ? Date.parse(request.expiresAt) : null;
   const event = ledger.append(sessionKey, { kind: "card", role: "assistant", senderType: "agent", senderId: agentId, turnId: null,
     conversationId: route.conversationId ?? null, idempotencyKey: `card:${cardId}`,
     body: { card: { cardId, agentId, turnId: "", claimId: "", callId, kind: request.kind, source: "product", text,
       choices: request.choices.map((choice, index) => ({ choiceId: String(index), label: choice.label, ...(choice.outcome ? { outcome: choice.outcome } : {}), ...(choice.style ? { style: choice.style } : {}) })),
-      freeText: false, deadlineAt: new Date(deadlineAt).toISOString(), ...(request.display ? { display: request.display } : {}) } } }).event;
+      freeText: false, deadlineAt: request.expiresAt, ...(request.display ? { display: request.display } : {}) } } }).event;
   ledger.addCard({ cardId, callId, runId: "", claimId: "", turnId: "", sessionKey, eventId: event.eventId, kind: request.kind, source: "product", deadlineAt, route });
   const buttons = request.choices.map((choice, index) => {
     const token = digest(key(callId, String(index))).slice(0, 32);

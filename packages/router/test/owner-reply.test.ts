@@ -297,7 +297,7 @@ describe("a submitted turn that answers the owner", () => {
     await ownerTurnOnChat(h);
     await h.sessions.submit({ eventId: "failed", sessionId: OWNER_CHAT, input: "The partner finished.", admission: admission("delegation"), reply: {} });
     await h.round(); h.host.finish(2, "", "failed"); await h.round();
-    expect(h.chat.sent.map((item) => item.text)).toEqual(["本轮执行未完成，请查看运行状态。"]);
+    expect(h.chat.sent.map((item) => item.text)).toEqual(["host_run_failed"]);
     expect(h.sessions.get("failed")).toMatchObject({ status: "failed", reply: { state: "accepted" } });
     expect(h.ledger.turn(h.sessions.get("failed").taskId)).toMatchObject({ state: "failed" });
     await h.sessions.submit({ eventId: "canceled", sessionId: OWNER_CHAT, input: "Another.", admission: admission("delegation"), reply: {} });
@@ -306,7 +306,7 @@ describe("a submitted turn that answers the owner", () => {
     await h.round();
     expect(h.sessions.get("canceled")).toMatchObject({ status: "canceled" });
     // As for a channel turn: the notice that the stop was requested, then the final entry.
-    expect(h.chat.sent.map((item) => item.text)).toEqual(["本轮执行未完成，请查看运行状态。", "Cancellation requested; waiting for the worker to stop and acknowledge.", "已取消。"]);
+    expect(h.chat.sent.map((item) => item.text)).toEqual(["host_run_failed", "Cancellation requested; waiting for the worker to stop and acknowledge.", "已取消。"]);
     expect(h.ledger.turn(h.sessions.get("canceled").taskId)).toMatchObject({ state: "canceled" });
   });
   it("leaves work without a reply route as it was: recorded by the Host worker, delivered nowhere", async () => {

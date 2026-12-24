@@ -158,10 +158,10 @@ describe("native groups (ADR 0005 phase 5)", () => {
     expect(all.data.addressed.map((item: any) => item.state)).toEqual(["queued", "queued"]);
     await until(() => t.hosts.get(writer!.id)?.starts.length ?? 0, (n) => n === 1);
     const input = t.hosts.get(writer!.id)!.starts[0]!.input;
-    expect(input).toMatch(/^群聊上下文（自你上次参与以来 3 条）：\n\[\d\d:\d\d\] 主人: @helper 帮我查一下\n\[\d\d:\d\d\] helper: @writer 你来写初稿\n\[\d\d:\d\d\] 主人: 只是记一下\n大家看看/);
+    expect(input).toMatch(/^群聊上下文（自你上次参与以来 3 条）：\n\[\d\d:\d\d\] 主人: @helper 帮我查一下 .*\n\[\d\d:\d\d\] helper: @writer 你来写初稿 .*\n\[\d\d:\d\d\] 主人: 只是记一下 .*\n大家看看/);
     // The helper saw its own input and reply already: only the unaddressed message.
     await until(() => t.hosts.get(helper!.id)!.starts.length, (n) => n === 2);
-    expect(t.hosts.get(helper!.id)!.starts[1]!.input).toMatch(/^群聊上下文（自你上次参与以来 1 条）：\n\[\d\d:\d\d\] 主人: 只是记一下\n大家看看/);
+    expect(t.hosts.get(helper!.id)!.starts[1]!.input).toMatch(/^群聊上下文（自你上次参与以来 1 条）：\n\[\d\d:\d\d\] 主人: 只是记一下 .*\n大家看看/);
     const kinds = (await until(() => t.events(chatId), (events) => events.filter((event) => event.kind === "turn" && event.state === "completed").length === 3))
       .filter((event) => event.kind === "message").map((event) => [event.sender.name, event.text]);
     expect(kinds).toEqual(expect.arrayContaining([["alice", "大家看看"], ["writer", "收到"], ["helper", "第二轮"]]));
@@ -200,7 +200,7 @@ describe("native groups (ADR 0005 phase 5)", () => {
     expect(order).toEqual([`${roomId}:2`, `${roomId}:4`]);
   }, 20_000);
 
-  it("builds group context with caps, the cursor and exclusions", async () => {
+  it("builds complete group context with references, the cursor and exclusions", async () => {
     const t = await setup(), [helper, writer] = t.agents, chatId = await group(t), roomId = chatId.slice(5), rooms = t.rooms();
     await t.service.fanout!.stop();
     const person = personId(owner);
@@ -215,15 +215,14 @@ describe("native groups (ADR 0005 phase 5)", () => {
     const context = rooms.context(roomId, helper!.id, origin.event.seq)!;
     const lines = context.text.split("\n");
     // 35 owner messages + the writer's + the long one = 37 candidates; own, addressed and redacted ones are excluded.
-    expect(lines[0]).toBe("群聊上下文（自你上次参与以来 37 条，省略 7 条）：");
-    expect(lines).toHaveLength(31);
-    expect(lines.at(-1)).toMatch(/^\[\d\d:\d\d\] 主人: 长+…$/);
-    expect(Buffer.byteLength(lines.at(-1)!)).toBeLessThanOrEqual(ROOM_LIMITS.contextMessageBytes + 20);
+    expect(lines[0]).toBe("群聊上下文（自你上次参与以来 37 条）：");
+    expect(lines).toHaveLength(38);
+    expect(lines.at(-1)).toContain("长".repeat(500));
+    expect(rooms.cursor(roomId, helper!.id)).toBeLessThan(origin.event.seq);
     expect(context.text).toContain("写作助理的话");
     expect(context.text).not.toContain("我自己的话");
     expect(context.text).not.toContain("给我的输入");
     expect(context.text).not.toContain("撤回的");
-    expect(Buffer.byteLength(lines.slice(1).join("\n"))).toBeLessThanOrEqual(ROOM_LIMITS.contextBytes);
     void addressed;
     context.commit();
     expect(rooms.cursor(roomId, helper!.id)).toBe(origin.event.seq);

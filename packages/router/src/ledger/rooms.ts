@@ -8,7 +8,6 @@ import { ulid, type AgentLedger, type LedgerSession } from "./ledger.js";
 /** Limits of section 17 (tunable here, as 17.10 asks). */
 export const ROOM_LIMITS = {
   roomsPerOwner: 100, agentsPerRoom: 20, titleChars: 64,
-  contextMessages: 30, contextBytes: 8 * 1024, contextMessageBytes: 1024,
   failAfterMs: 24 * 3600_000, backoffMaxMs: 5 * 60_000,
   pageEvents: 200, pageBytes: 1024 * 1024, deltaGap: 1000, socketReplayEvents: 500, socketReplayBytes: 1024 * 1024,
 };
@@ -422,7 +421,7 @@ export class HubRooms {
     return { externalId: `${roomId}:${event.seq}`, sender: this.hub.ownerId, scope: "group", groupId: roomChatId(roomId),
       threadId: roomChatId(roomId), text: String(event.body.text ?? ""),
       mentions: { self: true, all: Boolean(mentions?.all) }, privateGroup: true,
-      ...(replyTo ? { quoted: { messageId: replyTo.eventId, ...(typeof replyTo.body.text === "string" && replyTo.body.text ? { text: cut(replyTo.body.text, ROOM_LIMITS.contextMessageBytes) } : {}) } } : {}),
+      ...(replyTo ? { quoted: { messageId: replyTo.eventId, ...(typeof replyTo.body.text === "string" && replyTo.body.text ? { text: replyTo.body.text } : {}) } } : {}),
       reply: { target: roomId, messageId: event.eventId, data: { roomId } } };
   }
   /** Due fan-out rows in `(room, agent, seq)` order. */
@@ -479,7 +478,7 @@ export class HubRooms {
   }
   /**
    * Room messages the agent has not seen since its previous turn: `context_seq < seq < originSeq`, without redacted
-   * messages, the agent's own messages and inputs addressed to it. Newest 30 messages and 8 KB, each cut to 1 KB.
+   * messages, the agent's own messages and inputs addressed to it.
    * `commit` moves the cursor to `originSeq` once the turn has started.
    */
   context(roomId: string, agentId: string, originSeq: number): { text: string; commit(): void } | undefined {
@@ -492,18 +491,14 @@ export class HubRooms {
     const commit = () => this.moveCursor(roomId, agentId, originSeq);
     if (!rows.length) return { text: "", commit };
     const time = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-    const lines: string[] = []; let bytes = 0;
-    for (const event of [...rows].reverse()) {
-      if (lines.length >= ROOM_LIMITS.contextMessages) break;
+    const lines: string[] = [];
+    for (const event of rows) {
       const name = event.senderType === "person" ? "主人" : event.senderType === "agent" ? this.directory.agentName(event.senderId) : event.senderId;
       const attachments = Array.isArray(event.body.attachments) ? (event.body.attachments as Array<{ name?: unknown }>).map((item) => `[附件: ${String(item.name ?? "attachment")}]`) : [];
-      const line = [`[${time.format(event.createdAt)}] ${name}: ${cut(String(event.body.text ?? ""), ROOM_LIMITS.contextMessageBytes)}`, ...attachments].join("\n");
-      const n = Buffer.byteLength(line) + 1;
-      if (bytes + n > ROOM_LIMITS.contextBytes) break;
-      lines.unshift(line); bytes += n;
+      const line = [`[${time.format(event.createdAt)}] ${name}: ${String(event.body.text ?? "")} [${event.eventId}]`, ...attachments].join("\n");
+      lines.push(line);
     }
-    const omitted = rows.length - lines.length;
-    return { text: `群聊上下文（自你上次参与以来 ${rows.length} 条${omitted ? `，省略 ${omitted} 条` : ""}）：\n${lines.join("\n")}`, commit };
+    return { text: `群聊上下文（自你上次参与以来 ${rows.length} 条）：\n${lines.join("\n")}`, commit };
   }
 
   // ---- replies and mirror (17.4) ----------------------------------------------------------------------------

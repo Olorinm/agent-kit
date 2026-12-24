@@ -6,30 +6,14 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { configSchema, createConfiguredRuntimes } from "../dist/service/index.js";
 
-const profile = (kernel, options = {}) => ({ id: kernel, cwd: ".", kernel, permissionRuntimeIds: { bypass: kernel + "-full" }, ...options });
-const profiles = (...runtimes) => configSchema.parse({ runtimes }).runtimes;
+import { permissionOptions, supportedPermissionModes } from "../dist/service/permission-profiles.js";
+const profile = (kernel, options = {}) => ({ id: kernel, cwd: ".", kernel, permissionModes: ["ask", "bypass"], ...options });
 
-test("only supported permission variants are offered, with distinct runtime IDs", () => {
-  const parsed = profiles(profile("claude", { native: { permissionMode: "plan", maxTurns: 4 } }),
-    profile("agy"), profile("pi", { toolApproval: true }), profile("hermes"), profile("opencode"),
-    profile("kimi"), profile("dsh"), profile("openclaw", { gatewayUrl: "ws://localhost" }));
-  const variants = parsed.filter(p => p.id.endsWith("-full"));
-  assert.deepEqual(variants.map(p => p.id), ["claude-full", "agy-full", "pi-full", "hermes-full", "kimi-full", "dsh-full"]);
-  assert.deepEqual(variants[0].native, { permissionMode: "bypassPermissions", maxTurns: 4, allowDangerouslySkipPermissions: true });
-  assert.deepEqual(variants[1].args, ["acp", "--process-per-session", "--dangerously-skip-permissions"]);
-  assert.equal(variants[2].toolApproval, false);
-  assert.equal(parsed[0].native.permissionMode, "plan");
-  assert.equal(parsed[2].toolApproval, true);
-  assert.throws(() => profiles(profile("codex", { permissionRuntimeIds: { bypass: "claude" } }), profile("claude")), /Duplicate runtime ID/);
-  assert.throws(() => profiles(profile("codex"), profile("agy", { permissionRuntimeIds: { bypass: "codex-full" } })), /Duplicate runtime ID/);
-});
-
-test("Antigravity keeps explicit arguments and only reuses a shell launcher already invoking the native mode", () => {
+test("native launch flags stay restricted to supported modes", () => {
   const flag = "--dangerously-skip-permissions";
-  assert.deepEqual(profiles(profile("agy", { args: ["acp", flag] }))[1].args, ["acp", flag]);
   const args = ["-c", "exec agy acp --process-per-session " + flag];
-  assert.deepEqual(profiles(profile("agy", { command: "sh", args }))[1].args, args);
-  assert.equal(profiles(profile("agy", { command: "sh", args: ["-c", "echo " + flag + "; exec agy acp"] })).length, 1);
+  assert.deepEqual(supportedPermissionModes(profile("agy", { command: "sh", args })), ["bypass"]);
+  assert.deepEqual(supportedPermissionModes(profile("agy", { command: "sh", args: ["-c", "echo " + flag + "; exec agy acp"] })), []);
 });
 
 test("Codex applies native bypass on start and resume without inheriting per-turn permission overrides", async () => {
@@ -44,19 +28,21 @@ test("Codex applies native bypass on start and resume without inheriting per-tur
   assert.deepEqual(config.runtimes[0].turn, base.turn);
   const runtimes = createConfiguredRuntimes(config, join(cwd, "host.json"));
   try {
-    assert.deepEqual(runtimes[1].permissionVariant, { baseId: base.id, mode: "bypass" });
-    assert.equal(runtimes[0].permissionVariant, undefined);
+    assert.equal(runtimes.length, 1);
+    assert.deepEqual(runtimes[0].permissionModes, ["ask", "bypass"]);
+    assert.throws(() => runtimes[0].validateSettings({ permissionMode: "auto" }), /permission_mode_unavailable/);
     for (const runId of ["first", "second"]) {
       const request = { runId, sessionId: "sample", input: "hello", tools: [], instructions: "", mode: "turn",
         signal: AbortSignal.timeout(15000), onRequest: async () => ({}) };
-      for await (const event of runtimes[1].run(request)) {
+      for await (const event of runtimes[0].run({ ...request, settings: { permissionMode: runId === "first" ? "ask" : "bypass" } })) {
         if (event.type === "turn.finished") assert.equal(event.outcome.status, "completed");
       }
     }
     const calls = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
     const threads = calls.filter(call => ["thread/start", "thread/resume"].includes(call.method));
     assert.deepEqual(threads.map(call => call.method), ["thread/start", "thread/resume"]);
-    for (const { params } of threads) {
+    assert.equal(threads[0].params.approvalPolicy, "on-request");
+    for (const { params } of threads.slice(1)) {
       assert.equal(params.approvalPolicy, "never");
       assert.equal(params.sandbox, "danger-full-access");
       assert.equal(params.permissions, undefined);
@@ -77,7 +63,7 @@ test("Codex applies native bypass on start and resume without inheriting per-tur
 
 
 test("selects each explicit native approval mode and keeps the base profile intact", () => {
-  const options = kernel => profiles(profile(kernel, { permissionRuntimeIds: { ask: "ask", auto: "auto", bypass: "bypass" } })).slice(1);
+  const options = kernel => supportedPermissionModes(profile(kernel)).map(mode => permissionOptions(profile(kernel), mode));
   const codex = options("codex");
   assert.deepEqual(codex.map(p => [p.thread.approvalPolicy, p.thread.sandbox, p.thread.approvalsReviewer]), [
     ["on-request", "workspace-write", "user"], ["on-request", "workspace-write", "auto_review"], ["never", "danger-full-access", undefined],

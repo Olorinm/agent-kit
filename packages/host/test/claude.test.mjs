@@ -215,7 +215,7 @@ test("Claude cannot silently change a bound native configuration", async (t) => 
   const a = agent(t);
   await run(a);
   const events = await run(a, { cwd: base.cwd + "-other" });
-  assert.equal(terminal(events).error, "session_configuration_changed");
+  assert.equal(terminal(events).error, "session_storage_changed");
   assert.equal(
     events.some((event) => event.type === "session.bound"),
     false,

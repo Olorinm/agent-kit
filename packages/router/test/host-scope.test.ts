@@ -15,7 +15,7 @@ import type { HostPort } from "../src/execution/host.js";
  * instructions) must not change by accident. The expected value was computed on the release that still had Matrix
  * (0.8.0-alpha.2), with the agent's Matrix adapter off.
  */
-const PINNED_SCOPE = "a867de3a3fec0967ee7d50ec9b0271d24ed162fb4eb718ddf36368fa67463371";
+const PINNED_SCOPE = "storage:2087ab3de8c842d82cba7658bf8a4a57396e75b70ee219b6d2c276fbef646a96";
 const agent: ManagedAgent = { id: "11111111-1111-4111-8111-111111111111", owner: "@alice:example.test", name: "helper",
   address: "alice/helper@example.test", runtimeId: "@_ar_11111111111141118111111111111111:example.test",
   createdAt: "2026-01-01T00:00:00.000Z", status: "active" };

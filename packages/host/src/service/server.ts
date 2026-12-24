@@ -2,7 +2,6 @@ import { unknownCapabilities } from "../capabilities.js";
 import { fingerprintJson } from "../codex/session.js";
 import { CodexRequestFailure } from "../codex/client.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import {
   createServer,
   type IncomingMessage,
@@ -117,8 +116,8 @@ export async function startAgentHostServer(options: HostServerOptions) {
       throw new Error("invalid_runtime_configuration");
     runtimes.set(runtime.id, runtime);
   }
-  const interactionTimeoutMs = options.interactionTimeoutMs ?? 1_800_000;
-  if (!Number.isInteger(interactionTimeoutMs) || interactionTimeoutMs < 1 || interactionTimeoutMs > 86_400_000)
+  const interactionTimeoutMs = options.interactionTimeoutMs ?? null;
+  if (interactionTimeoutMs !== null && (!Number.isInteger(interactionTimeoutMs) || interactionTimeoutMs < 1 || interactionTimeoutMs > 86_400_000))
     throw new Error("invalid_interaction_timeout");
   if (options.link && !runtimes.has(options.link.runtimeId)) throw new Error("link_runtime_not_found");
   const store = new TaskStore(
@@ -203,7 +202,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
     return {
       id: runtime.id,
       kernel: runtime.kernel,
-      ...(runtime.permissionVariant && { permissionVariant: runtime.permissionVariant }),
+      ...(runtime.permissionModes && { permissionModes: runtime.permissionModes }),
       cwd: runtime.cwd,
       model: runtime.model,
       capabilities,
@@ -246,7 +245,6 @@ export async function startAgentHostServer(options: HostServerOptions) {
     }
     const tool = task.tools.find((candidate) => candidate.name === input.tool && !candidate.namespace);
     if (!tool?.execute) throw new HostError(404, "relay_tool_not_available");
-    if (task.relayed >= 200) throw new HostError(429, "relay_limit");
     const source = !bySession && legacy ? input.callId : task.record.id;
     const callId = `relay:${source}:${++task.relayed}`;
     const threadId = task.nativeSessionId ?? input.threadId;
@@ -267,13 +265,13 @@ export async function startAgentHostServer(options: HostServerOptions) {
       error: "native_terminal_missing",
       outcomeUnknown: true,
     };
-    const timeout = setTimeout(
-      () => controller.abort(new Error("run_deadline_exceeded")),
-      input.timeoutMs,
-    );
-    timeout.unref();
+    const remaining = input.deadlineAt ? Date.parse(input.deadlineAt) - Date.now() : input.timeoutMs;
+    const expire = () => controller.abort(new Error("run_deadline_exceeded"));
+    if (remaining !== undefined && remaining <= 0) expire();
+    const timeout = remaining === undefined ? undefined : setTimeout(expire, remaining).unref();
     let enteredRuntime = false;
     try {
+      controller.signal.throwIfAborted();
       const attachments = input.attachments.map((item) => ({
         ...item,
         path: saveRunAttachment(runtime.cwd, input.sessionId, item),
@@ -349,6 +347,11 @@ export async function startAgentHostServer(options: HostServerOptions) {
       clearTimeout(timeout);
       broker.close();
       try {
+        if (controller.signal.aborted && outcome.status !== "completed") {
+          const error = String(controller.signal.reason?.message ?? controller.signal.reason);
+          outcome = { status: error === "run_cancelled" ? "cancelled" : "failed", error,
+            ...(error === "host_shutdown" && outcome.outcomeUnknown && { outcomeUnknown: true }) };
+        }
         store.finish(record, outcome);
       } finally {
         active.delete(record.id);
@@ -358,7 +361,9 @@ export async function startAgentHostServer(options: HostServerOptions) {
 
   async function start(input: StartRun, linked = false): Promise<RunRecord> {
     const runtime = getRuntime(input.runtimeId);
-    const submissionHash = fingerprintJson(input);
+    const { runtimeId, sessionId, mode, input: text, inputItems, attachments, workspaceAttachments, linkFiles, toolOutput } = input;
+    const submissionHash = fingerprintJson({ runtimeId, sessionId, linked, mode, text, inputItems, attachments,
+      workspaceAttachments, files: linkFiles?.inputs.map(({ grantId, ...file }) => file), toolOutput });
     const priorSubmission = () => {
       const prior = input.requestKey ? store.submission(input.runtimeId, input.requestKey) : undefined;
       if (prior && prior.hash !== submissionHash) throw new HostError(409, "request_key_conflict");
@@ -419,13 +424,9 @@ export async function startAgentHostServer(options: HostServerOptions) {
       // A session the link started is continued only through the link, and a local session never through it.
       ...(linked ? { origin: "link" as const } : {}),
     };
-    if (previous) {
-      const { id: _id, createdAt: _createdAt, ...existing } = previous;
-      if (runtime.mutableInstructions)
-        existing.instructions = definition.instructions;
-      if (!isDeepStrictEqual(existing, definition))
-        throw new HostError(409, "session_configuration_conflict");
-    }
+    if (previous && (previous.runtimeId !== definition.runtimeId || previous.origin !== definition.origin ||
+        previous.configurationKey !== definition.configurationKey))
+      throw new HostError(409, "session_storage_changed");
     const record: RunRecord = {
       id: randomUUID(),
       sessionId: input.sessionId,
@@ -607,7 +608,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
       throw new HostError(404, "route_not_found");
     }
     if (method === "GET" && path.length === 2 && path[1] === "health")
-      return answer(200, { ok: true, protocolVersion: 1,
+      return answer(200, { ok: true, protocolVersion: 1, ...(!linked && { activeRuns: active.size }),
         capabilities: linked ? { runIdempotency: true, ...(visible(linked).linkFileStreams ? {streamFiles:true} : {}), linkAttachments: visible(linked).inputs?.attachments === true } : { runIdempotency: true, streamFiles:true, nativeSessionManagement: true, nativeRpc: true, inputItems: true } });
     if (method === "GET" && path.length === 2 && path[1] === "runtimes")
       return answer(200, {
@@ -692,7 +693,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
       if (session.nativeDeletedAt)
         throw new HostError(409, "native_session_deleted");
       if (session.configurationKey !== runtime.configurationKey)
-        throw new HostError(409, "session_configuration_conflict");
+        throw new HostError(409, "session_storage_changed");
       if (input.action === "background-events") {
         if (!runtime.setSessionNotificationHandler) throw new HostError(409, "native_session_events_unavailable");
         return answer(200, store.nativeEvents(runtime.id, Number(input.cursor ?? 0), input.limit ?? 200, undefined, input.sessionId));
@@ -828,7 +829,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
           .parse(await call.body(44_000_000));
         const broker =
           active.get(run.id)?.broker ??
-          new CallBroker(store, run.id, AbortSignal.abort(), 0);
+          new CallBroker(store, run.id, AbortSignal.abort());
         broker.resolve(idSchema.parse(path[4]), result);
         return answer(200, { ok: true });
       }

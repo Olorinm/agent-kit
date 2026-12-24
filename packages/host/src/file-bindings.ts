@@ -81,6 +81,7 @@ export class FileBindingStore implements BindingStore {
       threadId: value.threadId,
       ...("agyRuntimeId" in value && typeof value.agyRuntimeId === "string" ? { agyRuntimeId: value.agyRuntimeId } : {}),
       fingerprint: value.fingerprint,
+      ...("catalogHash" in value && typeof value.catalogHash === "string" ? { catalogHash: value.catalogHash } : {}),
       ...("instructionsHash" in value && typeof value.instructionsHash === "string" ? { instructionsHash: value.instructionsHash } : {}),
       ...("configurationSessionId" in value
         ? { configurationSessionId: value.configurationSessionId as string }

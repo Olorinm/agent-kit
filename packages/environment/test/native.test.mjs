@@ -101,6 +101,10 @@ test("a provider that starts again takes over the environments that were running
   const next = make();
   made.push([next, running], [next, paused]);
   assert.equal((await next.info(paused)).state, "paused");
+  assert.equal((await next.info(running)).state, "unknown");
+  await next.list();
+  assert.equal((await answer(provider, running)).pid, before.pid);
+  await next.resume(running);
   assert.equal((await next.info(running)).state, "running");
   const after = await answer(next, running);
   assert.notEqual(after.pid, before.pid);

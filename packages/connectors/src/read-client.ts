@@ -4,7 +4,7 @@ import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
 import { signCallerToken } from "./issuer.js";
 
-export const readClientSchema = z.object({ url: z.url(), issuer: z.string().min(1), audience: z.string().min(1), callerKeyFile: z.string().min(1) }).strict();
+export const readClientSchema = z.object({ timeoutMs: z.number().int().positive().optional(), url: z.url(), issuer: z.string().min(1), audience: z.string().min(1), callerKeyFile: z.string().min(1) }).strict();
 const principalSchema = z.object({ agentId: z.string().min(1).max(256), owner: z.string().min(1).max(256),
   connections: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)).min(1).max(64) }).strict();
 export type ReadPrincipal = z.infer<typeof principalSchema>;
@@ -25,7 +25,7 @@ export class ConnectorReadClient {
   private async session<T>(principal: ReadPrincipal, work: (client: Client, signal: AbortSignal) => Promise<T>): Promise<T> {
     const who = principalSchema.parse(principal);
     const token = await signCallerToken({ key: this.key, issuer: this.config.issuer, audience: this.config.audience, ...who, readOnly: true, ttlSeconds: 120 });
-    const signal = AbortSignal.timeout(90_000), endpoint = new URL("/mcp", this.url);
+    const signal = AbortSignal.timeout((this.config.timeoutMs ?? 120_000) + 30_000), endpoint = new URL("/mcp", this.url);
     const transport = new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { Authorization: `Bearer ${token}` } },
       fetch: async (input, init) => {
         const target = new URL(input instanceof Request ? input.url : String(input));
@@ -65,7 +65,7 @@ export class ConnectorReadClient {
       if (name === "operation_status" || !tools.tools.some(tool => tool.name === name && tool.annotations?.readOnlyHint === true))
         return { status: "failed", error: "tool_not_available" };
       // The signed readOnly claim is enforced again in ConnectorService; annotations alone are not the boundary.
-      const result = await client.callTool({ name, arguments: input }, undefined, { signal, timeout: 60_000 });
+      const result = await client.callTool({ name, arguments: input }, undefined, { signal, timeout: this.config.timeoutMs ?? 120_000 });
       if (!result.structuredContent || JSON.stringify(result.structuredContent).length > 1_000_000) throw new Error("connector_read_result_invalid");
       return result.structuredContent;
     });

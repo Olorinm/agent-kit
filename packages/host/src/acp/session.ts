@@ -660,20 +660,7 @@ export class AcpAgent {
           notification: { method: "host/diagnostic", params } });
       }));
       signal.throwIfAborted();
-      const fingerprint =
-        createHash("sha256")
-          .update(
-            JSON.stringify({
-              cwd: resolve(request.cwd),
-              tools: request.tools?.map(({ execute: _, ...spec }) => spec),
-              mcpServers: request.mcpServers,
-              additionalDirectories: request.additionalDirectories,
-              command: this.options.command,
-              args: this.launch?.identity ?? this.options.args,
-              env: this.options.env,
-            }),
-          )
-          .digest("hex");
+      const fingerprint = "storage:" + createHash("sha256").update(JSON.stringify({ cwd: resolve(request.cwd), env: Object.entries(this.options.env ?? {}).filter(([key]) => !["DSH_PERMISSION_MODE", "HERMES_YOLO_MODE"].includes(key)).sort(), runtime: this.options.agyLaunch?.runtimeId })).digest("hex");
       const bindingStore = request.bindings ?? this.bindings;
       const binding = await bindingStore.get(request.sessionId);
       const agy = object(this.getInitialization(client).agentInfo).name === "Antigravity ACP Server";
@@ -686,9 +673,9 @@ export class AcpAgent {
       if ((request.mode === "compact" || agyCommand) && !binding)
         throw new Error("session_not_found");
       if (binding?.agyRuntimeId && binding.agyRuntimeId !== this.options.agyLaunch?.runtimeId)
-        throw new Error("session_configuration_changed");
+        throw new Error("session_storage_changed");
       if (binding && binding.fingerprint !== fingerprint)
-        throw new Error("session_configuration_changed");
+        throw new Error("session_storage_changed");
       const mcpServers = [...(request.mcpServers ?? [])];
       let listed: Promise<void> | undefined;
       let activate: (() => void) | undefined;
@@ -718,6 +705,8 @@ export class AcpAgent {
         else toolBinding.activate(bridge);
         if (http || this.isOpenCodeV2(client)) listed = toolBinding.toolsListed;
       }
+      const catalogHash = createHash("sha256").update(JSON.stringify(mcpServers) +
+        JSON.stringify(request.tools?.map(({ execute, ...spec }) => spec))).digest("hex");
       const opened = this.openedSessions.get(client)!;
       const instructionsHash = createHash("sha256").update(request.instructions ?? "").digest("hex");
       const dutyChanged = binding?.instructionsHash !== instructionsHash;
@@ -732,7 +721,7 @@ export class AcpAgent {
           .additionalDirectories == null
       )
         throw new Error("native_additional_directories_unsupported");
-      if (threadId && (!opened.has(threadId) || (usesSystemPrompt && dutyChanged))) {
+      if (threadId && (!opened.has(threadId) || binding?.catalogHash !== catalogHash || (usesSystemPrompt && dutyChanged))) {
         if (this.options.resumeSessions === false)
           throw new Error("native_resume_disabled");
         const canResume =
@@ -788,7 +777,7 @@ export class AcpAgent {
       const awaitCatalogue = !opened.has(threadId);
       context.threadId = threadId;
       opened.add(threadId);
-      const currentBinding = { ...binding, threadId, fingerprint,
+      const currentBinding = { ...binding, threadId, fingerprint, catalogHash,
         ...(this.options.agyLaunch?.runtimeId && { agyRuntimeId: this.options.agyLaunch.runtimeId }) };
       await bindingStore.set(request.sessionId, currentBinding);
       if (listed && awaitCatalogue) {

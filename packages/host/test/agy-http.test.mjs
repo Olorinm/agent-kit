@@ -110,22 +110,11 @@ test("launch settings only change generated AGY arguments", () => {
   assert.throws(() => configSchema.parse({ runtimes: [{ kernel: "kimi", id: "kimi", cwd: ".", agyProcessMode: "single" }] }));
 });
 
-// Recorded from the unmodified 0.11.0-alpha.39 package. No new hash helper
-// participates in the expected values.
-test("legacy AGY configuration keys and bindings survive launch policy changes", { skip: process.platform === "win32" }, async t => {
+test("AGY storage identity remains stable across launch policy changes", { skip: process.platform === "win32" }, async t => {
   const dir = fs.mkdtempSync(join(tmpdir(), "agy-golden-"));
   const path = process.env.PATH;
   t.after(() => { process.env.PATH = path; fs.rmSync(dir, { recursive: true, force: true }); });
-  const expected = {
-    agy: ["1da3b66261da0d431dd07f4366a1b2b4239f1fe4eb072746464f8096906d3550",
-      "beac925c66d297de36c4027f569c3c632525299d74159407314798388826ce7f"],
-    ask: ["89dd498d88967dad3bcd7b66a2a4b7adcc4b5f00e89b9c7248432545d5ca64c8",
-      "269fb05c20cac7ff55025109dd60e5ebe6494ab9b18c87856e98c7f6eeac2263"],
-    auto: ["f18cf110a01a9e0405e79a20411edbc2012de744e55f238d0061acd9e2b01005",
-      "269fb05c20cac7ff55025109dd60e5ebe6494ab9b18c87856e98c7f6eeac2263"],
-    bypass: ["8eb4b028e8cc67c85f844ee7f81211cc573ee6378741ed468bf9cd2484375c73",
-      "cf3206d6a37cd8b0136dd7b8edefc878ddf7b3e11df6f32f203adc7cbb983731"],
-  };
+  let identity;
   fs.writeFileSync(join(dir, 'agy'),`#!/usr/bin/env node
 const rl=require('node:readline').createInterface({input:process.stdin})
 rl.on('line',line=>{const {id,method}=JSON.parse(line);const result=method==='initialize'?{protocolVersion:1,agentCapabilities:{sessionCapabilities:{resume:{}}},agentInfo:{name:'Antigravity ACP Server'}}:method==='session/prompt'?{stopReason:'end_turn'}:{sessionId:'native-golden'}
@@ -135,11 +124,12 @@ console.log(JSON.stringify({jsonrpc:'2.0',id,result}))})`,{mode:0o700})
   process.env.PATH = dir + ":" + path;
   for (const agyProcessMode of ["per-session", "single"]) {
     const cfg = configSchema.parse({ stateDirectory: dir, runtimes: [{ kernel: "agy", id: "agy",
-      command: "agy", cwd: "/tmp", permissionRuntimeIds: { ask: "ask", auto: "auto", bypass: "bypass" },
+      command: "agy", cwd: "/tmp", permissionModes: ["ask", "auto", "bypass"],
       agyProcessMode, agyToolTransport: "auto" }] });
     for (const rt of createConfiguredRuntimes(cfg, join(dir, "host.json"))) {
       try {
-        assert.equal(rt.configurationKey, expected[rt.id][0]);
+        identity ??= rt.configurationKey;
+        assert.equal(rt.configurationKey, identity);
         let outcome;
         for await (const evt of rt.run({ runId: "run", sessionId: "demo", mode: "turn", input: "hello",
           instructions: "", tools: [], signal: AbortSignal.timeout(10000), onRequest: async () => {} })) {
@@ -149,11 +139,8 @@ console.log(JSON.stringify({jsonrpc:'2.0',id,result}))})`,{mode:0o700})
         const root = join(dir, "runtimes", createHash("sha256").update(rt.id).digest("hex"), "bindings");
         const file = join(root, fs.readdirSync(root)[0]);
         const binding = JSON.parse(fs.readFileSync(file));
-        assert.equal(binding.fingerprint, expected[rt.id][1]);
+        assert.match(binding.fingerprint, /^storage:/);
         assert.equal(binding.agyRuntimeId, rt.id);
-        // Exercise the old on-disk representation on the next pass.
-        delete binding.agyRuntimeId;
-        fs.writeFileSync(file, JSON.stringify(binding));
       } finally { await rt.close(); }
     }
   }

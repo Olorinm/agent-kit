@@ -147,7 +147,7 @@ export default {
       register(`agent-host.${action}`, (params, owner) => {
         const key = string(params.sessionKey),
           binding = current(key);
-        if (!binding) return { ok: true };
+        if (!binding) return action === "renew" ? { ok: false, error: "binding_missing" } : { ok: true };
         if (binding.owner !== owner || binding.runId !== params.runId)
           throw new Error("product_tool_lease_mismatch");
         if (action === "renew") binding.expiresAt = Date.now() + 90_000;

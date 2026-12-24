@@ -612,3 +612,12 @@ test("a disconnected port request releases its slot while the guest is still ret
   await pending;
   assert.equal(cancelled, true);
 });
+
+test("managed sandbox keeps a live Host run past expiry, then pauses on idle", async () => {
+  const f = fixture({ metadata: { "mau-operation": "active" } }, true);
+  await f.sandbox.alarm();
+  assert.equal(f.container.running, true);
+  f.container.exec = async argv => ({ async output() { return { exitCode: argv[0] === "node" ? 1 : 0 }; } });
+  await f.sandbox.alarm();
+  assert.equal(f.records.get("record").status, "paused");
+});

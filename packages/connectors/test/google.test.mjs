@@ -388,7 +388,8 @@ test("gws commands run with the access token only after credential-free classifi
   const repeated = await s.call("gws_write", { args: [...send, "--to=other@example.test"] });
   assert.deepEqual([repeated.status, repeated.error, repeated.detail], ["failed", "gws_flag_repeated", { flag: "--to" }]);
   const long = await s.call("gws_write", { args: [...send, "--cc", "y".repeat(4000)] });
-  assert.deepEqual([long.status, long.error, long.detail.limit], ["failed", "approval_too_long_to_display", 3500]);
+  assert.equal(long.status, "approval_required");
+  assert.ok(long.summary.includes("y".repeat(4000)));
   assert.ok(!gws.runs.some((run) => run.token));
   const done = await s.approve(pending);
   assert.equal(done.status, "completed"); assert.equal(gws.runs.at(-1).token, "private-access");

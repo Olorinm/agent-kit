@@ -31,7 +31,7 @@ export interface RemoteCallContext {
   threadId: string;
   turnId: string;
   signal: AbortSignal;
-  deadlineAt: string;
+  deadlineAt: string | null;
 }
 export type RemoteTool = NonNullable<StartRunInput["tools"]>[number] & {
   execute(
@@ -248,13 +248,13 @@ export class AgentHostClient {
         "id",
         "runId",
         "name",
-        "deadlineAt",
         "sessionId",
         "threadId",
         "turnId",
       ])
         if (typeof call[key] !== "string") throw new Error("invalid_host_call");
       if (
+        (call.deadlineAt !== null && typeof call.deadlineAt !== "string") ||
         !["tool", "interaction"].includes(String(call.kind)) ||
         !["pending", "completed", "cancelled", "timed_out"].includes(
           String(call.status),
@@ -435,10 +435,10 @@ export class RemoteTask {
         callControllers.set(call.id, control);
         const stop = () => control.abort(signal.reason);
         signal.addEventListener("abort", stop, { once: true });
-        const remaining = Date.parse(call.deadlineAt) - Date.now();
-        if (!Number.isFinite(remaining) || remaining <= 0 || signal.aborted)
+        const remaining = call.deadlineAt === null ? null : Date.parse(call.deadlineAt) - Date.now();
+        if ((remaining !== null && (!Number.isFinite(remaining) || remaining <= 0)) || signal.aborted)
           control.abort(new Error("call_expired_or_cancelled"));
-        const timer = setTimeout(
+        const timer = remaining === null ? undefined : setTimeout(
           () => control.abort(new Error("call_deadline_exceeded")),
           Math.max(0, remaining),
         );

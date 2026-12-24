@@ -68,7 +68,7 @@ export function remoteConnector(kind: "github" | "notion", options: RemoteOption
               if (!validate(input).valid) throw new ConnectorError("invalid_arguments");
               // From this point on, any error can be a partial write. Do not translate it to ConnectorError or retry.
               let result;
-              try { result = await client.callTool({ name: tool.name, arguments: input }, undefined, { signal: execution.signal, timeout: 60_000 }); }
+              try { result = await client.callTool({ name: tool.name, arguments: input }, undefined, { signal: execution.signal, timeout: options.timeoutMs ?? 120_000 }); }
               catch { throw new Error("upstream_call_outcome_unknown"); }
               if (result.isError) throw new Error("upstream_call_outcome_unknown");
               return JSON.parse(JSON.stringify(result)) as Json;

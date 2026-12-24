@@ -68,7 +68,7 @@ export class LinkFiles {
     return { ownerId, personId: "link-output:" + key };
   }
   private valid(peer: FilePeer, row: Grant) {
-    if (row.link !== peer.id || row.until <= Date.now() || this.policy(peer).revision !== row.revision) throw denied();
+    if (row.link !== peer.id || (!row.run && row.until <= Date.now()) || this.policy(peer).revision !== row.revision) throw denied();
   }
   async checkSend(peer: FilePeer, files: AttachmentMeta[], phase: "preflight" | "dispatch") {
     const policy = this.policy(peer);
@@ -94,7 +94,7 @@ export class LinkFiles {
     const key = this.key(peer.id, request);
     if (Date.now() - this.lastSweep > 60_000) {
       for (const item of this.store.entries<Grant>(grants))
-        if (item.value.until <= Date.now()) this.store.delete(grants, item.id);
+        if (!item.value.run && item.value.until <= Date.now()) this.store.delete(grants, item.id);
       this.lastSweep = Date.now();
     }
     const row = this.store.get<Grant>(grants, key) ?? {

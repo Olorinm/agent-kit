@@ -27,7 +27,6 @@ export async function start(config: LoadedConfig, connectors: Connector[]): Prom
   const store = new Store(config.stateDirectory);
   const service = new ConnectorService({
     connectors, connections: config.connections, store, sealer,
-    ...(config.operationTtlSeconds ? { operationTtlSeconds: config.operationTtlSeconds } : {}),
   });
   const server = createHttpServer({ service, tokens: new TokenVerifier(config.trust), ...(config.allowedHosts ? { allowedHosts: config.allowedHosts } : {}) });
   await new Promise<void>((resolve, reject) => {

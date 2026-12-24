@@ -264,7 +264,7 @@ export class ConnectionConfiguration {
         } catch (error) {
           if (
             error instanceof Error &&
-            error.message === "host_binding_configuration_changed"
+            error.message === "session_storage_changed"
           )
             throw new WorkError(error.message, 409);
           throw error;

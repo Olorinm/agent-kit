@@ -104,8 +104,8 @@ export const nativeSessionRequest = z.object({ action: z.enum(["read", "history"
   itemsView: z.enum(["notLoaded", "summary", "full"]).optional(), sortDirection: z.enum(["asc", "desc"]).optional(),
 }).strict();
 export const forkSessionRequest = z.object({ targetSessionId: z.string().min(1).max(160), entryId: z.string().max(160).optional(), beforeEntryId: z.string().max(160).optional() }).strict();
-export const steerSessionRequest = z.object({ input: z.string().min(1).max(24_000) }).strict();
-export const workEventRequest = z.object({ eventId: z.string().min(1).max(160), sessionId: z.string().min(1).max(160).optional(), input: z.string().max(24_000),
+export const steerSessionRequest = z.object({ input: z.string().min(1).max(1_000_000) }).strict();
+export const workEventRequest = z.object({ eventId: z.string().min(1).max(160), sessionId: z.string().min(1).max(160).optional(), input: z.string().max(1_000_000),
   context: z.json().optional(), inputItems: z.array(z.record(z.string(), z.json())).max(100).optional(),
   settings: z.record(z.string(), z.json()).optional(), mode: z.enum(["turn", "compact"]).optional(),
 }).strict();

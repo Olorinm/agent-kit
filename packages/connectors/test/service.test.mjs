@@ -39,12 +39,13 @@ test("reads run directly; writes wait for a grant and run exactly once", async (
   assert.equal(status.result.input, undefined);
 });
 
-test("a summary too long to show in full refuses the write before any approval exists; pre-approved writes are unaffected", async (t) => {
+test("a long summary is retained in full; pre-approved writes are unaffected", async (t) => {
   const s = await setup(); t.after(s.cleanup);
   const text = "x".repeat(3600);
   const refused = await s.service.call(alice, "alice_notes__send", { to: "carol", text }, signal());
-  assert.deepEqual([refused.status, refused.error, refused.detail.limit, refused.detail.length], ["failed", "approval_too_long_to_display", 3500, 3600 + 'Send "" to carol'.length]);
-  assert.deepEqual(await s.service.pending(), []);
+  assert.equal(refused.status, "approval_required");
+  assert.ok(refused.summary.includes(text));
+  assert.equal((await s.service.pending()).length, 1);
   const shown = await s.service.call(alice, "alice_notes__send", { to: "carol", text: "y".repeat(3400) }, signal());
   assert.equal(shown.summary.length, 3400 + 'Send "" to carol'.length);
   assert.equal((await s.service.call(alice, "alice_notes__send", { to: "invoice-table", text }, signal())).status, "completed");
@@ -99,14 +100,15 @@ test("invalid auto-approval rules are refused at startup", async (t) => {
   assert.throws(() => make([{ tool: "send", match: JSON.parse('{"to":"a","__proto__":{}}') }]), /auto_approve_rule_invalid/);
 });
 
-test("pending operations expire and can be denied", async (t) => {
+test("pending operations wait for explicit decisions", async (t) => {
   let clock = Date.parse("2026-10-19T00:00:00Z");
   const s = await setup({ now: () => new Date(clock), ttl: 60 }); t.after(s.cleanup);
   const first = await s.service.call(alice, "alice_notes__send", { to: "carol", text: "1" }, signal());
   const view = (await s.service.operation(first.operationId));
   const grant = await s.verifier.grant(await s.grant(view));
   clock += 61_000;
-  await assert.rejects(s.service.approve(grant, signal()), { message: "operation_expired" });
+  assert.equal((await s.service.operation(first.operationId)).expiresAt, null);
+  s.service.deny(first.operationId);
   const second = await s.service.call(alice, "alice_notes__send", { to: "carol", text: "2" }, signal());
   s.service.deny(second.operationId);
   assert.equal((await s.service.operation(second.operationId)).status, "denied");

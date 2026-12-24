@@ -223,19 +223,9 @@ export class OpenClawAgent {
         `agent:main:agent-host-${createHash("sha256")
           .update(binding?.configurationSessionId ?? request.sessionId)
           .digest("hex")}`;
-      const fingerprint =
-        createHash("sha256")
-          .update(
-            JSON.stringify({
-              gateway: this.options.url,
-              sessionKey: configurationKey,
-              tools: request.tools?.map(({ execute: _, ...spec }) => spec),
-              descriptors: request.toolBridge?.descriptors,
-            }),
-          )
-          .digest("hex");
+      const fingerprint = "storage:" + createHash("sha256").update(JSON.stringify({ gateway: this.options.url, sessionKey: configurationKey })).digest("hex");
       if (binding && binding.fingerprint !== fingerprint)
-        throw new Error("session_configuration_changed");
+        throw new Error("session_storage_changed");
       if (binding) {
         const restored = object(
           await this.client.request(
@@ -294,30 +284,26 @@ export class OpenClawAgent {
         const env = Object.fromEntries(
           scoped.mcpServer.env.map((e) => [e.name, e.value]),
         );
-        const bound = object(
-          await this.client.request(
-            "agent-host.bind",
-            {
-              sessionKey,
-              runId,
-              endpoint: env.AGENT_HOST_TOOL_ENDPOINT,
-              token: env.AGENT_HOST_TOOL_TOKEN,
-              tools: toolBridge.descriptors,
-            },
-            { timeoutMs: 15_000, signal: context.signal },
-          ),
-        );
-        if (bound.ok !== true)
-          throw new Error("openclaw_product_tools_binding_failed");
+        const bind = async () => {
+          const bound = object(await this.client.request("agent-host.bind", {
+            sessionKey, runId, endpoint: env.AGENT_HOST_TOOL_ENDPOINT, token: env.AGENT_HOST_TOOL_TOKEN,
+            tools: toolBridge.descriptors,
+          }, { timeoutMs: 15_000, signal: context.signal }));
+          if (bound.ok !== true) throw new Error("openclaw_product_tools_binding_failed");
+        };
+        await bind();
         toolsBound = true;
-        const renewal = setInterval(() => {
-          void this.client
-            .request(
-              "agent-host.renew",
-              { sessionKey, runId },
-              { timeoutMs: 10_000 },
-            )
-            .catch((error) => controller.abort(error));
+        let renewing = false;
+        const renewal = setInterval(async () => {
+          if (renewing || context.signal.aborted) return;
+          renewing = true;
+          try {
+            const result = object(await this.client.request("agent-host.renew", { sessionKey, runId },
+              { timeoutMs: 15_000, signal: context.signal }));
+            if (result.error === "binding_missing" && toolsBound) await bind();
+          } catch {
+            // A missed heartbeat does not establish that the native turn ended.
+          } finally { renewing = false; }
         }, 20_000);
         renewal.unref();
         cleanup.push(() => clearInterval(renewal));
@@ -705,11 +691,11 @@ function handleGatewayInteraction(
     if (native.status !== "pending" || typeof native.runId !== "string" || !accepted.has(native.runId)
         || (native.requesterSessionKey !== undefined && native.requesterSessionKey !== context.threadId)) return;
   } else if (native.runId && !accepted.has(String(native.runId))) return;
-  const expiry = typeof payload.expiresAtMs === "number" ? payload.expiresAtMs - Date.now() : 120_000;
+  const expiry = typeof payload.expiresAtMs === "number" ? payload.expiresAtMs - Date.now() : Infinity;
   if (expiry <= 0 || context.signal.aborted) return;
   const control = new AbortController();
   interactions.set(key, control);
-  const signal = AbortSignal.any([context.signal, control.signal, AbortSignal.timeout(Math.min(expiry, 2_147_483_647))]);
+  const signal = AbortSignal.any([context.signal, control.signal, ...(Number.isFinite(expiry) ? [AbortSignal.timeout(Math.min(expiry, 2_147_483_647))] : [])]);
   const ask = async () => {
     // These require a dedicated secret store or file picker. Never route
     // their values through a product's durable question/answer log.
@@ -725,9 +711,10 @@ function handleGatewayInteraction(
       if (signal.aborted) return;
       const reply = object(answer);
       const decision = reply.decision;
+      if (!question && !["allow-once", "allow-always", "deny"].includes(String(decision))) return;
       const params = question
         ? reply.cancel === true || !reply.answers ? { id, cancel: true } : { id, answers: reply.answers }
-        : { id, decision: ["allow-once", "allow-always", "deny"].includes(String(decision)) ? decision : "deny" };
+        : { id, decision };
       return client.request(kind + ".resolve", params, { timeoutMs: 10_000, signal });
     })
     .catch(error => {

@@ -112,7 +112,7 @@ describe("owner send via Router (web channel)", () => {
     expect(await t.send({ idempotencyKey: key, text: "改了" })).toEqual({ status: 409, data: { error: "idempotency_key_reused" } });
     expect((await t.send({ idempotencyKey: "short", text: "x" })).status).toBe(400);
     expect(await t.send({ idempotencyKey: `${key}2`, text: "  " })).toEqual({ status: 422, data: { error: "message_empty" } });
-    expect(await t.send({ idempotencyKey: `${key}3`, text: "中".repeat(8001) })).toEqual({ status: 413, data: { error: "message_too_large" } });
+    expect(await t.send({ idempotencyKey: `${key}3`, text: "中".repeat(8001) })).toMatchObject({ status: 200 });
     expect(await t.send({ idempotencyKey: `${key}4`, text: "图", attachments: ["at_1"] })).toEqual({ status: 422, data: { error: "attachments_unsupported" } });
     expect(await t.send({ idempotencyKey: `${key}5`, text: "x", mentions: { agentIds: ["someone"] } })).toEqual({ status: 422, data: { error: "mention_not_member" } });
     expect(await t.send({ idempotencyKey: `${key}6`, text: "x", replyTo: "ev_missing" })).toEqual({ status: 422, data: { error: "reply_target_not_found" } });

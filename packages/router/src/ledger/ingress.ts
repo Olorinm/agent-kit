@@ -46,7 +46,7 @@ function referenced(ledger: AgentLedger, connectionId: string, data: Record<stri
  * and pending input. Message state changes (reactions, edits, redactions) are recorded and never become inputs.
  */
 export function recordReceipt(ledger: AgentLedger, ctx: ChannelFacts, record: ChannelInput,
-  facts: { owner: boolean; allowed: boolean; oversized: boolean; noticeId?: string | undefined }, at = Date.now()): void {
+  facts: { owner: boolean; allowed: boolean }, at = Date.now()): void {
   const { source, connectionId } = record;
   const { duplicate } = ledger.claim({ connectionId, externalId: source.externalId, inputId: record.id, hash: record.hash, at,
     source, sessionKey: record.conversationId, forkFrom: record.forkFromContextId });
@@ -63,12 +63,6 @@ export function recordReceipt(ledger: AgentLedger, ctx: ChannelFacts, record: Ch
   const conversationId = ledger.ensureConversation(conversation, session.kind === "owner_main" && channel !== "web" ? "participant" : "primary");
   if (record.state === "ignored") {
     ledger.settleClaim(connectionId, source.externalId, "ignored", { reason: record.reason ?? "input_empty", conversationId });
-    if (facts.oversized && facts.noticeId) {
-      const notice = ledger.append(record.conversationId, { kind: "notice", role: "system", senderType: "system", senderId: "router", conversationId,
-        idempotencyKey: `notice:${facts.noticeId}`, createdAt: at, body: { text: "这条消息超过当前 24 KB 的文字输入上限，请缩短内容后再发送。", level: "warning", channel } }).event;
-      if (channel !== "web") ledger.createDelivery({ deliveryId: facts.noticeId, eventId: notice.eventId, conversationId, connectionId,
-        route: { ...record.replyRoute, channel }, purpose: "notice", text: String(notice.body.text), at });
-    }
     return;
   }
   const type = source.event?.type, data = source.event?.data ?? {};

@@ -10,7 +10,7 @@ const run = z.object({ id: z.string().min(1), sessionId: z.string().min(1), runt
   outputAttachmentIds: z.array(z.string().regex(/^at_[0-9A-Z]{26}$/)).max(16).optional(),
   outcome: z.object({ status: z.string(), error: z.string().optional(), outcomeUnknown: z.boolean().optional() }).optional() }).passthrough();
 export type HostRun = z.infer<typeof run>;
-export interface HostCall { id: string; runId: string; kind: string; name: string; namespace?: string; input: unknown; status: string; deadlineAt: string; result?: unknown; createdAt?: string; nativeCallId?: string; }
+export interface HostCall { id: string; runId: string; kind: string; name: string; namespace?: string; input: unknown; status: string; deadlineAt: string | null; result?: unknown; createdAt?: string; nativeCallId?: string; }
 /** Authored by the embedding product/Router, never inferred from model text or tool names.
  * Product Host decorators must consume this field before sending the public Host request. */
 export interface HostAdmission {
@@ -20,6 +20,7 @@ export interface HostAdmission {
 }
 export type FileInput = AttachmentMeta & { open(): Promise<import("node:stream").Readable> };
 export interface HostStartInput {
+  deadlineAt?: string;
   files?: FileInput[];
   sessionId: string; runtimeId: string; instructions: string; input: string;
   requestKey?: string; context?: unknown; tools?: HostTool[]; attachments?: MediaContent[];
@@ -113,7 +114,7 @@ export class HostRuns implements HostPort {
   async calls(id: string): Promise<HostCall[]> {
     const value = await this.http.request(`/v1/runs/${encodeURIComponent(id)}/calls`);
     return z.array(z.object({ id: z.string(), runId: z.string(), kind: z.string(), name: z.string(), input: z.unknown(),
-      status: z.string(), deadlineAt: z.string(), result: z.unknown().optional(), createdAt: z.string().optional(), nativeCallId: z.string().optional() }).passthrough()).parse(value.calls) as HostCall[];
+      status: z.string(), deadlineAt: z.string().nullable(), result: z.unknown().optional(), createdAt: z.string().optional(), nativeCallId: z.string().optional() }).passthrough()).parse(value.calls) as HostCall[];
   }
   async resolve(id: string, callId: string, result: unknown): Promise<void> {
     if (this.guard) {

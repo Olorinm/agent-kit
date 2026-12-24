@@ -225,16 +225,14 @@ export class PiAgent {
       this.sessions.assertIdle(request.sessionId);
       this.active.set(request.sessionId, controller);
       const cwd = resolve(request.cwd), existing = await this.bindings.get(request.sessionId);
-      const fingerprint = createHash("sha256").update(JSON.stringify({
-        cwd, tools: request.tools?.map(({ execute, ...definition }) => definition) ?? [],
-      })).digest("hex");
-      if (existing && existing.fingerprint !== fingerprint) throw new Error("session_scope_changed");
+      const fingerprint = "storage:" + createHash("sha256").update(JSON.stringify({ cwd, sessionRoot: this.options.sessionRoot })).digest("hex");
+      if (existing && existing.fingerprint !== fingerprint) throw new Error("session_storage_changed");
       const manager = existing ? this.open(existing.threadId, cwd) : PiSessions.create(cwd, this.options.sessionRoot);
       const threadId = manager.getSessionId(), ctx = { runId, sessionId: request.sessionId, threadId, turnId: runId, signal };
       session = await this.makeSession(manager, request, ctx);
       this.live.set(request.sessionId, session);
       await request.beforeTurn?.(session);
-      if (!existing) await this.bindings.set(request.sessionId, { threadId, fingerprint });
+      if (existing?.fingerprint !== fingerprint) await this.bindings.set(request.sessionId, { threadId, fingerprint });
       events.push({ type: "session.bound", runId, threadId, resumed: !!existing });
       let answer = "";
       session.subscribe(event => {

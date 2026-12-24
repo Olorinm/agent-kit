@@ -1,5 +1,4 @@
 // Adapted from OpenGrove PR #126, src/server/client-tool-calls.ts; see NOTICE.
-import { describeInteraction, answerInteraction, InteractionUnanswered } from "../interactions.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { InteractionContext, ProductTool } from "../agent.js";
@@ -13,7 +12,6 @@ import {
 } from "./protocol.js";
 import type { TaskStore } from "./store.js";
 
-class CallDeadline extends Error {}
 
 export class CallBroker {
   private readonly pending = new Map<
@@ -21,11 +19,12 @@ export class CallBroker {
     { settle(result?: JsonValue, error?: Error): void }
   >();
   private closed = false;
+  private pendingTools = 0;
   constructor(
     private readonly store: TaskStore,
     private readonly runId: string,
     private readonly signal: AbortSignal,
-    private readonly interactionTimeoutMs: number,
+    private readonly interactionTimeoutMs: number | null = null,
   ) {}
 
   tools(specs: ToolDefinition[]): ProductTool[] {
@@ -62,20 +61,7 @@ export class CallBroker {
     request: { method: string; params?: JsonValue },
     context: InteractionContext,
   ): Promise<JsonValue> {
-    try {
-      return await this.request("interaction", request.method, request.params ?? null, context, this.interactionTimeoutMs);
-    } catch (error) {
-      if (!(error instanceof CallDeadline) && !(error instanceof InteractionUnanswered)) throw error;
-      const interaction = describeInteraction(request);
-      if (interaction.kind === "native") throw error;
-      if (request.method === "claude/refusal_fallback_prompt") return { behavior: "cancelled" };
-      if (interaction.kind === "approval") {
-        const deny = interaction.choices?.find(c => c.allows === false && c.scope !== "always" && c.id !== "cancel");
-        if (deny) return answerInteraction(interaction, { choice: deny.id });
-        if (!request.method.startsWith("session/")) throw error;
-      }
-      return answerInteraction(interaction, { action: "decline" });
-    }
+    return this.request("interaction", request.method, request.params ?? null, context, this.interactionTimeoutMs);
   }
   resolve(id: string, result: JsonValue) {
     const call = this.store.call(id);
@@ -91,7 +77,7 @@ export class CallBroker {
       call.status !== "pending" ||
       this.closed ||
       this.signal.aborted ||
-      Date.now() >= Date.parse(call.deadlineAt)
+      (call.deadlineAt !== null && Date.now() >= Date.parse(call.deadlineAt))
     )
       throw new HostError(409, "call_not_pending");
     const pending = this.pending.get(id);
@@ -113,13 +99,13 @@ export class CallBroker {
     name: string,
     input: JsonValue,
     context: InteractionContext,
-    timeoutMs: number,
+    timeoutMs: number | null,
     nativeCallId?: string,
     namespace?: string,
   ): Promise<JsonValue> {
     if (this.closed || this.signal.aborted || context.signal.aborted)
       return Promise.reject(new Error("call_cancelled"));
-    if (this.store.calls(this.runId).length >= 1_000)
+    if (kind === "tool" && this.pendingTools >= 1_000)
       return Promise.reject(new Error("call_limit"));
     const now = Date.now();
     const call: PendingCall = {
@@ -134,7 +120,7 @@ export class CallBroker {
       threadId: context.threadId,
       turnId: context.turnId,
       createdAt: new Date(now).toISOString(),
-      deadlineAt: new Date(now + timeoutMs).toISOString(),
+      deadlineAt: timeoutMs === null ? null : new Date(now + timeoutMs).toISOString(),
       status: "pending",
     };
     this.store.saveCall(call);
@@ -145,6 +131,7 @@ export class CallBroker {
         status: "timed_out" | "cancelled" = "cancelled",
       ) => {
         if (!this.pending.delete(call.id)) return;
+        if (kind === "tool") this.pendingTools--;
         clearTimeout(timer);
         this.signal.removeEventListener("abort", abort);
         context.signal.removeEventListener("abort", abort);
@@ -160,19 +147,11 @@ export class CallBroker {
       };
       const abort = () =>
         settle(undefined, new Error("call_outcome_unknown:cancelled"));
-      // A product tool that ran out of time may have had its effect. A question nobody answered had none.
-      const timer = setTimeout(
-        () =>
-          settle(
-            undefined,
-            kind === "interaction"
-              ? new InteractionUnanswered()
-              : new CallDeadline("call_outcome_unknown:deadline"),
-            "timed_out",
-          ),
+      const timer = timeoutMs === null ? undefined : setTimeout(
+        () => settle(undefined, new Error("call_outcome_unknown:deadline"), "timed_out"),
         timeoutMs,
-      );
-      timer.unref();
+      ).unref();
+      if (kind === "tool") this.pendingTools++;
       this.pending.set(call.id, { settle });
       this.signal.addEventListener("abort", abort, { once: true });
       context.signal.addEventListener("abort", abort, { once: true });

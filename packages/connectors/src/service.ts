@@ -13,7 +13,6 @@ export interface ServiceOptions {
   store: Store;
   sealer: ValueSealer;
   /** How long a write waits for the owner's decision. */
-  operationTtlSeconds?: number;
   now?: () => Date;
 }
 
@@ -28,7 +27,7 @@ export type CallOutcome =
   | { status: "completed"; result: Json; operationId?: string }
   | { status: "failed"; error: string; detail?: Json; operationId?: string }
   | { status: "uncertain"; error: string; operationId?: string }
-  | { status: "approval_required"; operationId: string; summary: string; expiresAt: string };
+  | { status: "approval_required"; operationId: string; summary: string; expiresAt: string | null };
 
 export interface OperationView {
   id: string;
@@ -41,7 +40,7 @@ export interface OperationView {
   summary: string;
   input: Json;
   createdAt: string;
-  expiresAt: string;
+  expiresAt: string | null;
   outcome?: CallOutcome;
 }
 
@@ -67,12 +66,6 @@ export class ServiceError extends Error {
 }
 
 const STATUS_TOOL = "operation_status";
-/**
- * The longest approval summary, in characters. A summary is what the owner reads before approving, so it is never
- * shortened: a write whose summary is longer is refused before any approval exists. The value fits one chat message
- * or card on the channels products use (4000-character messages) with room for the choices.
- */
-export const APPROVAL_SUMMARY_LIMIT = 3500;
 const connectionId = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const reservedKeys = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -81,10 +74,8 @@ export class ConnectorService {
   readonly #connections = new Map<string, ConnectionConfig>();
   readonly #connectors = new Map<string, Connector>();
   readonly #now: () => Date;
-  readonly #ttl: number;
   constructor(private readonly options: ServiceOptions) {
     this.#now = options.now ?? (() => new Date());
-    this.#ttl = options.operationTtlSeconds ?? 900;
     const kinds = new Map(options.connectors.map((c) => [c.kind, c]));
     for (const connection of options.connections) {
       if (!connectionId.test(connection.id) || this.#connections.has(connection.id)) throw new Error(`connection_id_invalid:${connection.id}`);
@@ -272,7 +263,6 @@ export class ConnectorService {
   async #discover(connection: ConnectionConfig, signal: AbortSignal) {
     const connector = this.#connectors.get(connection.id)!;
     if (!connector.discover) return;
-    this.#clearDiscovered(connection);
     const discovered = await connector.discover({ connection, credentials: this.#credentials(connection.id), signal });
     const entries = discovered.map((tool): [string, Entry] => {
       const name = toolName(connection, tool);
@@ -281,6 +271,8 @@ export class ConnectorService {
       return [name, { connection, tool, schema: tool.inputSchema ?? z.toJSONSchema(tool.input, { io: "input" }) as Record<string, unknown> }];
     });
     if (new Set(entries.map(([name]) => name)).size !== entries.length) throw new Error("discovered_tool_duplicate");
+    signal.throwIfAborted();
+    this.#clearDiscovered(connection);
     for (const [name, entry] of entries) this.#tools.set(name, entry);
   }
 
@@ -362,15 +354,11 @@ export class ConnectorService {
     const content = contentDigest(caller.owner, entry.connection.id, entry.tool.name, input);
     // Pre-approval never repeats a write whose earlier outcome is unknown; the owner decides.
     const auto = (setting === "allow" || (entry.tool.risk === "write" && this.#preApproved(entry, input))) && !this.options.store.hasStatus(content, "uncertain");
-    // The owner approves what the summary shows; one that cannot be shown whole is not asked about at all.
-    if (!auto && summary.length > APPROVAL_SUMMARY_LIMIT) return { status: "failed", error: "approval_too_long_to_display",
-      detail: { length: summary.length, limit: APPROVAL_SUMMARY_LIMIT, instruction: "The operation needs the owner's approval and is too long to show to them in full, so it was not requested. " +
-        "Split it into smaller operations or shorten its arguments; never ask the owner to approve it another way." } };
     const row: OperationRow = {
       id, owner: caller.owner, agentId: caller.agentId, connectionId: entry.connection.id, tool: entry.tool.name,
       status: auto ? "executing" : "pending", content,
       digest: operationDigest({ id, owner: caller.owner, agentId: caller.agentId, connectionId: entry.connection.id, tool: entry.tool.name, input }),
-      createdAt: now.toISOString(), updatedAt: now.toISOString(), expiresAt: new Date(now.getTime() + this.#ttl * 1000).toISOString(), payload: "",
+      createdAt: now.toISOString(), updatedAt: now.toISOString(), expiresAt: null, payload: "",
     };
     const payload: Payload = { input, summary, ...(entry.tool.version ? { definition: entry.tool.version } : {}), ...(operation ? { operation: operation.id } : {}) };
     row.payload = await this.#seal(row, payload);
@@ -392,7 +380,7 @@ export class ConnectorService {
   /** Executes a pending operation once, only for a grant bound to its owner, ID and digest. */
   async approve(grant: Grant, signal: AbortSignal): Promise<CallOutcome> {
     const now = this.#now();
-    const row = this.#expire(this.options.store.operation(grant.operationId));
+    const row = this.options.store.operation(grant.operationId);
     if (!row) throw new ServiceError("operation_not_found", 404);
     // Opening fails if any bound column or the payload was altered; the digest is then recomputed from them.
     const payload = await this.#open(row);
@@ -412,13 +400,14 @@ export class ConnectorService {
       this.options.store.transition(row.id, "pending", "denied", now);
       throw new ServiceError("connector_operation_denied", 409);
     }
+    if (grant.expiresAt <= now) throw new ServiceError("grant_expired", 403);
     if (!this.options.store.consume(grant.tokenId, grant.expiresAt, now)) throw new ServiceError("grant_already_used", 409);
     if (!this.options.store.transition(row.id, "pending", "executing", now)) throw new ServiceError("operation_not_pending", 409);
     return this.#finish(row, entry, payload, signal);
   }
 
   deny(id: string) {
-    const row = this.#expire(this.options.store.operation(id));
+    const row = this.options.store.operation(id);
     if (!row) throw new ServiceError("operation_not_found", 404);
     if (!this.options.store.transition(id, "pending", "denied", this.#now())) throw new ServiceError(`operation_${row.status}`, 409);
   }
@@ -468,16 +457,8 @@ export class ConnectorService {
     };
   }
 
-  #expire(row: OperationRow | undefined): OperationRow | undefined {
-    if (row?.status === "pending" && Date.parse(row.expiresAt) <= this.#now().getTime()) {
-      this.options.store.transition(row.id, "pending", "expired", this.#now());
-      return this.options.store.operation(row.id);
-    }
-    return row;
-  }
-
   async #view(id: string): Promise<OperationView | undefined> {
-    const row = this.#expire(this.options.store.operation(id));
+    const row = this.options.store.operation(id);
     if (!row) return undefined;
     const payload = await this.#open(row);
     return {

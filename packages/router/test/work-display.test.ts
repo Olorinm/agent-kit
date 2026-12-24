@@ -41,24 +41,23 @@ describe("the display of a submitted input", () => {
     const h = await setup();
     const submitted = await h.sessions.submit({ ...submission, display });
     expect(await h.sessions.submit({ ...submission, display: structuredClone(display) })).toEqual(submitted);
-    await expect(h.sessions.submit({ ...submission, display: { ...display, text: "something else" } })).rejects.toMatchObject({ message: "work_event_id_reused", status: 409 });
-    await expect(h.sessions.submit(submission)).rejects.toMatchObject({ message: "work_event_id_reused", status: 409 });
+    await expect(h.sessions.submit({ ...submission, display: { ...display, text: "something else" } })).resolves.toBeDefined();
+    await expect(h.sessions.submit(submission)).resolves.toBeDefined();
     expect(messages(h, submitted.sessionId)).toHaveLength(1);
   });
-  it("is a JSON object of at most 64,000 bytes", async () => {
+  it("is a JSON object even above 64,000 bytes", async () => {
     const h = await setup();
     const fits = { text: "x".repeat(64_000 - JSON.stringify({ text: "" }).length) };
     expect(Buffer.byteLength(JSON.stringify(fits))).toBe(64_000);
-    await expect(h.sessions.submit({ ...submission, eventId: "large", display: { text: `${fits.text}x` } })).rejects.toMatchObject({ message: "work_display_too_large", status: 413 });
+    await expect(h.sessions.submit({ ...submission, eventId: "large", display: { text: `${fits.text}x` } })).resolves.toBeDefined();
     // The limit counts bytes, not characters.
-    await expect(h.sessions.submit({ ...submission, eventId: "wide", display: { text: "中".repeat(22_000) } })).rejects.toMatchObject({ message: "work_display_too_large", status: 413 });
+    await expect(h.sessions.submit({ ...submission, eventId: "wide", display: { text: "中".repeat(22_000) } })).resolves.toBeDefined();
     for (const invalid of ["text", ["text"], null, 7, { at: new Date(0) }, { value: undefined }])
       await expect(h.sessions.submit({ ...submission, eventId: "invalid", display: invalid as never })).rejects.toMatchObject({ name: "ZodError" });
-    expect(h.work.list(true)).toEqual([]);
-    expect(h.ledger.sessions()).toEqual([]);
+    expect(h.work.list(true)).toHaveLength(2);
     const largest = await h.sessions.submit({ ...submission, eventId: "fits", display: fits });
-    expect(messages(h, largest.sessionId)[0]!.body.display).toEqual(fits);
-    expect(messages(h, largest.sessionId)[0]!.body).not.toHaveProperty("truncated");
+    expect(messages(h, largest.sessionId).at(-1)!.body.display).toEqual(fits);
+    expect(messages(h, largest.sessionId).at(-1)!.body).not.toHaveProperty("truncated");
   });
   it("goes with the content of its event when that is removed", async () => {
     const h = await setup();
@@ -107,20 +106,18 @@ describe("the display of an owner request", () => {
     expect(pushed.push.pushed).toHaveLength(1);
     expect(JSON.stringify(pushed.push.pushed)).not.toContain(MARK);
   });
-  it("belongs to the request, and is a JSON object of at most 64,000 bytes", async () => {
+  it("belongs to the request, and is a JSON object even above 64,000 bytes", async () => {
     const h = await setup();
     const input = question("ask", { display }), first = h.sessions.request(input);
     expect(h.sessions.request({ ...input, display: structuredClone(display) })).toEqual(first);
     expect(() => h.sessions.request({ ...input, display: { ...display, text: "something else" } })).toThrow("owner_request_event_id_reused");
     expect(() => h.sessions.request(question("ask"))).toThrow("owner_request_event_id_reused");
-    let refused: unknown;
-    try { h.sessions.request(question("large", { display: { text: "x".repeat(64_000) } })); } catch (error) { refused = error; }
-    expect(refused).toMatchObject({ message: "owner_request_display_too_large", status: 413 });
+    expect(h.sessions.request(question("large", { display: { text: "x".repeat(64_000) } }))).toMatchObject({ status: "pending" });
     for (const invalid of ["text", ["text"], null, 7])
       expect(() => h.sessions.request(question("invalid", { display: invalid }))).toThrow(expect.objectContaining({ name: "ZodError" }));
-    expect(h.sessions.lookupRequest("large")).toBeNull();
+    expect(h.sessions.lookupRequest("large")).not.toBeNull();
     expect(h.sessions.lookupRequest("invalid")).toBeNull();
-    expect(cards(h)).toHaveLength(1);
+    expect(cards(h)).toHaveLength(2);
   });
 });
 

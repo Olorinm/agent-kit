@@ -37,11 +37,9 @@ export interface ServiceRuntime {
   /** Custom linked runtimes explicitly opt into receiving stream grants. */
   linkFileStreams?: boolean;
   /** The base profile whose optional bypass this Host resolved. */
-  permissionVariant?: { baseId: string; mode: import("./permission-profiles.js").NativePermissionMode };
+  permissionModes?: import("./permission-profiles.js").NativePermissionMode[];
   id: string;
   kernel: string;
-  /** The adapter applies new developer instructions on the next turn of the same native session. */
-  mutableInstructions?: boolean;
   cwd: string;
   model?: string;
   /** Must change when native runtime configuration changes. Contains no credentials. */

@@ -89,7 +89,7 @@ describe("owner history API", () => {
     t.ledger.atomic(() => t.ledger.append(session, { kind: "message", role: "assistant", senderType: "agent", senderId: t.agent.id, body: { text: "回复", final: true, channel: "feishu" } }));
     await tick();
     const me = await t.api(`${root}/web/me`);
-    expect(me.data).toMatchObject({ person: { id: personId(owner), name: "alice" }, ownerId: owner, limits: { textBytes: 24_000 } });
+    expect(me.data).toMatchObject({ person: { id: personId(owner), name: "alice" }, ownerId: owner, limits: { textBytes: 1_000_000 } });
     expect(me.data.identities.map((item: any) => [item.provider, item.subject])).toContainEqual(["account", owner]);
     const chats = await t.api(`${root}/web/chats`);
     expect(chats.data.data).toMatchObject([{ chatId, kind: "dm", title: "helper", agentIds: [t.agent.id], readOnly: false, lastSeq: 4, generation: 1,

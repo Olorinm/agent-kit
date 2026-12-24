@@ -1,3 +1,4 @@
+import { ExecutionUncertainty } from "./uncertainty.js";
 import { EnvironmentError, absolutePath, required } from "./errors.js";
 import type {
   CreateEnvironment, EnvironmentInfo, EnvironmentProvider, EnvironmentRef,
@@ -27,7 +28,7 @@ class CloudflareProvider implements EnvironmentProvider {
   private readonly base: string;
   private readonly key: string;
   private readonly timeout: number;
-  private readonly uncertain = new Set<string>();
+  private readonly uncertain: ExecutionUncertainty;
   constructor(options: CloudflareProviderOptions) {
     this.id = required(options.id, "id");
     this.key = required(options.apiKey, "apiKey");
@@ -36,6 +37,7 @@ class CloudflareProvider implements EnvironmentProvider {
         (url.protocol !== "https:" && !(options.allowHttp && url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))))
       throw new EnvironmentError("invalid_endpoint", "A HTTPS gateway origin is required.");
     this.base = url.origin;
+    this.uncertain = new ExecutionUncertainty(this.base + ":" + this.id);
     this.timeout = options.requestTimeoutMs ?? 180000;
   }
   hasUncertainExecution(id: string) { return this.uncertain.has(id); }

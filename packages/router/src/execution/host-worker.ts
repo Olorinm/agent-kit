@@ -58,10 +58,9 @@ export class HostWorker {
       throw new Error("invalid_host_concurrency");
     if (!Number.isInteger(options.maxDependencyRuns ?? options.maxConcurrentRuns ?? 4) || (options.maxDependencyRuns ?? options.maxConcurrentRuns ?? 4) < 0 || (options.maxDependencyRuns ?? options.maxConcurrentRuns ?? 4) > 32)
       throw new Error("invalid_host_dependency_concurrency");
-    const scope = digest({ agentId, instanceId, runtimeId, instructions, host: host.identity ?? "embedded",
-      ...(tools ? { tools: tools.definitions, toolInstructions: tools.instructions } : {}) });
+    const scope = "storage:" + digest({ agentId, instanceId, runtimeId, host: host.identity ?? "embedded" });
     const prior = store.get<string>("communication_host", "scope");
-    if (prior && prior !== scope) throw new Error("host_binding_configuration_changed");
+    if (prior?.startsWith("storage:") && prior !== scope) throw new Error("session_storage_changed");
     store.set("communication_host", "scope", scope);
     // A deferred claim without a dispatch marker cannot have reached Host. Recover after a crash in preparation.
     for (const claim of work.list()) {
@@ -121,7 +120,7 @@ export class HostWorker {
       if (!this.connected) { await this.host.connect(); this.connected = true; }
       // Planned card answers whose Host call did not complete (ADR 16.1 step 6) are resolved again.
       await this.control?.reresolve().catch(() => undefined);
-      for (const binding of uncertain) if (binding.requestKey && this.host.findRun && this.host.supportsRunLookup !== false && !this.observing.has(binding.claimId)) {
+      for (const binding of uncertain) if (binding.error !== "host_outcome_unknown" && binding.requestKey && this.host.findRun && this.host.supportsRunLookup !== false && !this.observing.has(binding.claimId)) {
         this.launch(binding.claimId, async () => {
           const found = await this.host.findRun!(this.session(binding.contextId).runtimeId, binding.requestKey!);
           if (found) await this.reconcile(binding.claimId, found.id);
@@ -132,8 +131,14 @@ export class HostWorker {
         const claim = this.work.inspect(binding.claimId);
         if (claim.claimId === binding.claimId) this.launch(binding.claimId, () => this.processClaim(claim));
       }
-      for (let slots = this.concurrency - this.occupied().size; slots > 0; slots--) {
-        const claim = this.work.claim(this.instanceId, undefined, true, true, blockedContexts);
+      const slots = this.concurrency - this.occupied().size;
+      for (let slot = 0; slot < slots + 1; slot++) {
+        const claim = this.work.claim(this.instanceId, undefined, true, true, blockedContexts,
+          slot === slots ? (context, task) => {
+            const admission = this.store.get<HostStartInput>("work_session_inputs", task)?.admission ?? this.options.admission?.(context, task);
+            const input = this.communication?.input(task);
+            return !!input && (admission ? admission.kind === "owner" : !!this.communication?.isOwnerInput(input));
+          } : undefined);
         if (!claim?.claimId || this.observing.has(claim.claimId)) break;
         // A deferred claim retains its native session and completion authority while freeing the foreground slot.
         // CliWork still serializes every context, including these deferred claims.
@@ -172,7 +177,7 @@ export class HostWorker {
     return Boolean(this.store.get("work_session_inputs", taskId)) && !this.communication?.input(taskId);
   }
   /** Owner work and schedules have no channel input, so their final transcript entry is written here. */
-  private finishWork(taskId: string, state: TurnState, answer?: string) {
+  private finishWork(taskId: string, state: TurnState, answer?: string, error?: string) {
     if (!this.internal(taskId)) return;
     this.ledger((ledger) => {
       const turn = ledger.turn(taskId); if (!turn) return;
@@ -180,7 +185,7 @@ export class HostWorker {
       const final = answer ? ledger.append(turn.sessionKey, { kind: "message", role: "assistant", senderType: "agent", senderId: this.agentId, turnId: taskId,
         idempotencyKey: `turn:${taskId}:final`, body: { text: answer, final: true, ...(files?.length ? {attachments:files} : {}) } }).event : undefined;
       if (files?.length && final) this.communication!.ownerUploads!.service.writeLedger(ledger,files,final.eventId);
-      ledger.turnState(taskId, state, { agentId: this.agentId, ...(final ? { finalEventId: final.eventId } : {}) });
+      ledger.turnState(taskId, state, { agentId: this.agentId, ...(error ? { error } : {}), ...(final ? { finalEventId: final.eventId } : {}) });
     });
   }
   private static card(call: HostCall) { return `cd_${digest(key(call.runId, call.id)).slice(0, 40)}`; }
@@ -191,7 +196,7 @@ export class HostWorker {
     // A lost response may still have started native work. Keep its reservation until
     // a trusted reconciliation or explicit owner closure confirms the outcome.
     return new Set([...this.observing.keys()]
-      .concat(bindings.filter(value => value.phase === "running" || value.phase === "checking" || value.phase === "submitting" || value.phase === "unknown").map(value => value.claimId)));
+      .concat(bindings.filter(value => value.phase === "running" || value.phase === "checking" || value.phase === "submitting" || (value.phase === "unknown" && value.error !== "host_outcome_unknown")).map(value => value.claimId)));
   }
   private dependencyParent(input: WorkDependencyWait) {
     const binding = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value)
@@ -342,6 +347,7 @@ export class HostWorker {
           if (started.sessionId !== sessionId || started.runtimeId !== runtimeId) throw new Error("host_run_scope_mismatch");
           binding = { ...binding, phase: "running", runId: started.id, submittedAt, runningAt: Date.now() };
           this.store.set("communication_runs", claim.claimId, binding);
+          this.communication?.accepted(claim.id);
           this.turn(claim.id, "running");
         } catch (error) {
           if (!submissionAttempted && stale()) {
@@ -349,11 +355,11 @@ export class HostWorker {
             this.store.delete("communication_runs", claimId);
             return;
           }
-          if (error instanceof ChannelHttpError && error.code === HOST_OFFLINE) {
+          if (error instanceof ChannelHttpError && (error.code === HOST_OFFLINE || error.code === "runtime_busy")) {
             // Nothing reached the Host: the task returns to the queue and is claimed again once the Host is connected.
             if (stale()) { stopBeforeDispatch(); this.store.delete("communication_runs", claimId); }
             else this.release(claim.claimId, claim.id);
-            this.lastError = HOST_OFFLINE; return;
+            this.lastError = error.code; return;
           }
           if (error instanceof OutboundBlockedError) {
             const cancelled = this.work.inspect(claim.claimId).cancelRequested;
@@ -390,7 +396,6 @@ export class HostWorker {
         this.lastError = binding.error ?? "host_submission_unknown"; return;
       }
       if (!binding.runId) return;
-      if (this.work.inspect(claim.claimId).cancelRequested) await this.host.cancel(binding.runId);
       const result = await this.host.get(binding.runId);
       if (result.id !== binding.runId || result.sessionId !== binding.sessionId || result.runtimeId !== this.session(binding.contextId).runtimeId) throw new Error("host_run_scope_mismatch");
       this.store.set("execution_results", binding.taskId, result);
@@ -404,6 +409,7 @@ export class HostWorker {
       } catch { this.lastError = "channel_progress_failed"; }
       finally { if (result.status !== "running") this.toolStarts.delete(binding.runId); }
       if (result.status === "running") {
+        if (this.work.inspect(claim.claimId).cancelRequested) { await this.host.cancel(binding.runId); return; }
         const calls = (await this.host.calls(binding.runId)).filter((call) => call.status === "pending" && call.runId === binding!.runId);
         this.pendingByRun.set(binding.runId, calls); this.refreshPending();
         const current = this.work.inspect(binding.claimId);
@@ -425,12 +431,7 @@ export class HostWorker {
       this.validate();
       const current = this.work.inspect(claim.claimId);
       if (current.newInput) return; // Reclaim the new revision on the next tick.
-      if (result.outcome?.outcomeUnknown) {
-        this.store.set("communication_runs", claim.claimId, { ...binding, phase: "unknown", error: "host_outcome_unknown" });
-        if (!current.cancelRequested) this.work.update(claim.claimId, "progress", "执行中断，结果尚未确认，系统不会自动重复执行。", undefined, this.instanceId);
-        this.turn(claim.id, "unknown", "host_outcome_unknown"); this.ledger(() => this.control?.unknownTurn(binding!)); return;
-      }
-      if (!current.cancelRequested && this.host.claimOutputs && binding.requestKey) {
+      if (this.host.claimOutputs && binding.requestKey) {
         try {
           const files = this.store.get<import("../ledger/blobs-hub.js").AttachmentMeta[]>("work_output_files",claim.id) ??
             this.host.claimOutputs(result,binding.requestKey);
@@ -442,32 +443,29 @@ export class HostWorker {
             }
           }
         } catch {
-          this.store.set("communication_runs",claim.claimId,{...binding,phase:"finished",error:"attachment_delivery_failed"});
-          this.work.update(claim.claimId,"fail","附件交付失败。",undefined,this.instanceId);
-          this.finishWork(claim.id,"failed");
-          return;
+          binding.error = "attachment_delivery_failed";
+          result.answer = [result.answer, "附件交付失败。"].filter(Boolean).join("\n\n");
         }
+      }
+      if (result.outcome?.outcomeUnknown) {
+        this.store.set("communication_runs", claim.claimId, { ...binding, phase: "unknown", error: "host_outcome_unknown" });
+        if (!current.cancelRequested) this.work.update(claim.claimId, "progress", "执行中断，结果尚未确认，系统不会自动重复执行。", undefined, this.instanceId);
+        this.turn(claim.id, "unknown", "host_outcome_unknown"); this.ledger(() => this.control?.unknownTurn(binding!)); return;
       }
       const missing = result.outcome?.error === "agy_empty_response" ||
         (result.status === "completed" && result.answer.length > 0 && !result.answer.trim());
       const noText = "模型没有返回正文。已有操作可能已完成，请先核对结果，或让它只补充回答。";
-      if (current.cancelRequested) this.work.update(claim.claimId, "cancelled", "已取消。", undefined, this.instanceId);
-      else if (missing) this.work.update(claim.claimId, "fail", noText, undefined, this.instanceId);
-      else if (result.status === "completed") {
-        const saved = this.saveResult(claim.id, result.answer) || Boolean(this.store.get("work_session_inputs", claim.id));
-        if (Buffer.byteLength(result.answer) > 28_000 && !saved) this.work.update(claim.claimId, "fail", "回复超过 A2A 的消息长度限制；完整结果仍保存在执行服务。", undefined, this.instanceId);
-        else this.work.update(claim.claimId, "reply", Buffer.byteLength(result.answer) > 28_000 ? "完整回复已保存。" : result.answer || "已完成。", undefined, this.instanceId);
-      } else this.work.update(claim.claimId, "fail", result.outcome?.error === "model_refusal" ? "模型拒绝了这次请求。" : "本轮执行未完成，请查看运行状态。", undefined, this.instanceId);
-      if (current.cancelRequested) {
-        const currentBinding = this.store.get<RunBinding>("communication_runs", claim.claimId);
-        binding = {...(currentBinding ?? binding), summary:{...binding.summary,status:"cancelled"},
-          ...(binding.toolCount && {toolCount:binding.toolCount})};
-      }
+      const cancelled = result.status === "cancelled";
+      const reason = missing ? noText : result.outcome?.error ?? (cancelled ? "run_cancelled" : "host_run_failed");
+      const success = result.status === "completed" && !missing;
+      if (success) this.saveResult(claim.id, result.answer);
+      else binding.error = reason;
+      const requested = cancelled && current.cancelRequested;
+      this.work.update(claim.claimId, success ? "reply" : requested ? "cancelled" : "fail",
+        success ? result.answer || "已完成。" : reason, undefined, this.instanceId, true);
       this.store.set("communication_runs", claim.claimId, { ...binding, phase: "finished" });
-      if (current.cancelRequested) this.finishWork(claim.id, "canceled");
-      else if (missing) this.finishWork(claim.id, "failed", noText);
-      else if (result.status === "completed") this.finishWork(claim.id, "completed", result.answer || "已完成。");
-      else this.finishWork(claim.id, "failed");
+      this.finishWork(claim.id, success ? "completed" : cancelled ? "canceled" : "failed",
+        success ? result.answer || "已完成。" : missing ? noText : undefined, success ? undefined : reason);
       this.lastError = "";
     } catch (error) { await this.recordFailure(error); }
   }
@@ -615,7 +613,7 @@ export class HostWorker {
         const text = question + choices + instructions;
         noticeId = core.notice(input, text, `question:${call.id}`, { text, ...(nativeButtons ? { buttons } : {}) });
       }
-      const kind = cardKind(call, Boolean(view.sensitive)), deadline = Date.parse(call.deadlineAt);
+      const kind = cardKind(call, Boolean(view.sensitive)), deadline = Date.parse(call.deadlineAt ?? "");
       const card = cardBody({ cardId, agentId: this.agentId, turnId: binding.taskId, claimId: binding.claimId, call, text: question,
         choices, kind, ...(origin ? { origin } : {}) });
       const event = ledger.append(sessionKey, { kind: "card", role: "assistant", senderType: "agent", senderId: this.agentId, turnId: binding.taskId,
@@ -709,7 +707,7 @@ export class HostWorker {
     tools: this.store.entries<ToolReceipt>("communication_tools").slice(-100).map(({ id, value }) => ({ id, phase: value.phase })) }; }
   private async executeTool(call: HostCall, allowed: boolean): Promise<void> {
     this.validate();
-    if (!(Date.parse(call.deadlineAt) > Date.now())) return;
+    if (call.deadlineAt !== null && !(Date.parse(call.deadlineAt) > Date.now())) return;
     const id = key(call.runId, call.id), hash = digest({ name: call.name, ...(call.namespace ? { namespace: call.namespace } : {}), input: call.input });
     let receipt = this.store.get<ToolReceipt>("communication_tools", id);
     if (receipt && receipt.hash !== hash) throw new Error("host_tool_call_payload_changed");
@@ -751,6 +749,7 @@ export class HostWorker {
     const result = await this.host.get(runId);
     if (result.sessionId !== binding.sessionId || result.runtimeId !== this.session(binding.contextId).runtimeId || result.outcome?.outcomeUnknown) throw new WorkError("host_run_not_reconcilable");
     this.store.set("communication_runs", claimId, { ...binding, phase: "running", runId });
+    this.communication?.accepted(binding.taskId);
     this.turn(binding.taskId, "running");
     this.ledger(() => this.control?.unknownSettled(binding.taskId));
   }

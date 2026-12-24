@@ -93,6 +93,11 @@ export class AgyHttpBridge {
     const route = this.routes.get(path)!;
     // An unconfirmed tool from a previous turn must never acquire new grants.
     if (route.pending.size || route.draining?.()) throw new Error("agy_http_tools_draining");
+    if (JSON.stringify(route.tools) !== JSON.stringify(input.bridge.descriptors)) {
+      if (route.active) throw new Error("agy_http_not_idle");
+      route.tools = input.bridge.descriptors;
+      route.listed = new Promise(resolve => { route.markListed = resolve; });
+    }
     return {
       mcpServer: { type: "http", name: "agent-host", url: "http://" + this.address + path,
         headers: [{ name: "X-Agent-Host-Route", value: route.tag }] },
@@ -157,7 +162,6 @@ export class AgyHttpBridge {
       const key = JSON.stringify(body.id);
       let call = turn.calls.get(key);
       if (!call) {
-        if (turn.calls.size >= 1000) throw new Error("call_limit");
         call = { controller: new AbortController(), callId: randomUUID() };
         turn.calls.set(key, call);
       }

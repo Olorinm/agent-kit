@@ -492,13 +492,27 @@ export class AgentSandbox extends DurableObject<Env> {
     } finally {await this.container.destroy();}
   }
 
+  /** The managed image runs its authenticated Host locally. Only a boolean leaves the guest. */
+  private async hasActiveRuns() {
+    const probe = `
+      const token = require("node:fs").readFileSync("/home/user/.agent-host-service/token","utf8").trim();
+      fetch("http://127.0.0.1:37420/v1/health", { headers: {authorization: "Bearer " + token},
+        redirect: "error", signal: AbortSignal.timeout(5000) })
+        .then(r => r.json()).then(r => process.exit(r.activeRuns > 0 ? 0 : 1)).catch(() => process.exit(1));
+    `;
+    const result = await (await this.container.exec(["node", "-e", probe], { signal: AbortSignal.timeout(15000) })).output();
+    return result.exitCode === 0;
+  }
+
   async alarm() {
     try {
       const r = await this.record();
       if (r.status !== "running" || !this.container.running) return;
       const usage=await this.runtimeUsage();
-      if(usage.usedMs>=Number(this.env.DAILY_RUNTIME_MINUTES)*60000)r.expires=Date.now();
-      if (Date.now() < r.expires || this.active.size || this.changing) {
+      const overBudget = usage.usedMs >= Number(this.env.DAILY_RUNTIME_MINUTES) * 60000;
+      if (overBudget) r.expires = Date.now();
+      if (Date.now() < r.expires || this.active.size || this.changing ||
+          (!overBudget && !r.maintenance && r.metadata?.["mau-operation"] && await this.hasActiveRuns())) {
         await this.ctx.storage.setAlarm(Date.now() + 60000);
         return;
       }

@@ -225,37 +225,14 @@ export function createNativeRuntime(
     createHash("sha256").update(config.id).digest("hex"),
   );
   const bindings = new FileBindingStore(join(root, "bindings"));
-  const fingerprintConfig: Record<string, unknown> = { ...config, cwd };
-  // Administrative transport policy does not change the native thread's tools or instructions.
-  delete fingerprintConfig.nativeAccess;
-  // Generated launch policy is independent of the logical profile/permission variant.
-  if (config.kernel === "agy") delete fingerprintConfig.agyLaunch;
-  // The owner's list of selectable values is not thread configuration either; a selection is checked on each run.
-  delete fingerprintConfig.allowedSettings;
-  delete fingerprintConfig.limits;
-  if (
-    (config.kernel === "opencode" ||
-      config.kernel === "kimi" ||
-      config.kernel === "agy" ||
-      config.kernel === "dsh" ||
-      (config.kernel === "hermes")) &&
-    config.options
-  )
-    // A caller-owned bridge contains mutable handles, not persisted configuration.
-    // Owners use configurationRevision when its semantic configuration changes.
-    fingerprintConfig.options = {
-      ...config.options,
-      toolBridgeProvider: undefined,
-    };
-  if (config.kernel === "pi" && config.options)
-    fingerprintConfig.options = { ...config.options, modelRuntime: undefined };
-  const configurationKey = createHash("sha256")
-    .update(
-      JSON.stringify(fingerprintConfig, (_key, value: unknown) =>
-        typeof value === "function" ? String(value) : value,
-      ),
-    )
-    .digest("hex");
+  const options = config.options as Record<string, unknown> | undefined;
+  const environment = Object.entries(options?.env ?? {}).filter(([name]) =>
+    /(?:HOME|DIR|PATH|PROFILE|ACCOUNT|ENDPOINT|BASE_URL|CONFIG_ROOT)$/.test(name)).sort();
+  const configurationKey = createHash("sha256").update(JSON.stringify({
+    root, cwd, kernel: config.kernel, environment, endpoint: options?.endpoint,
+    gateway: options?.url, sessionKey: options?.sessionKey, sessionRoot: options?.sessionRoot,
+    provider: config.kernel === "codex" ? config.thread?.modelProvider : undefined,
+  })).digest("hex");
   let command: string | undefined;
   let env: NodeJS.ProcessEnv | undefined;
   let run: ServiceRuntime["run"];
@@ -713,7 +690,6 @@ export function createNativeRuntime(
     kernel: config.kernel,
     ...(["opencode", "kimi", "agy", "dsh", "openclaw"].includes(config.kernel) || config.kernel === "hermes"
       ? { setSessionNotificationHandler: (handler: import("../agent.js").SessionNotificationHandler) => { sessionHandler = handler; } } : {}),
-    mutableInstructions: true,
     cwd,
     model: config.model,
     configurationKey,

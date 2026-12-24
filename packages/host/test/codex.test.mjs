@@ -127,7 +127,7 @@ test("scope changes and failed resume are explicit failures, never recreate", as
   const changed = await Array.fromAsync(
     agent.run({ ...base, cwd: base.cwd + "-other" }),
   );
-  assert.match(terminal(changed).error, /session_scope_changed/);
+  assert.match(terminal(changed).error, /session_storage_changed/);
   const existing = await bindings.get(base.sessionId);
   await bindings.set(base.sessionId, { ...existing, threadId: "missing" });
   const missing = await Array.fromAsync(agent.run(base));

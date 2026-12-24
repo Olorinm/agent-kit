@@ -42,7 +42,7 @@ export const cardOriginLine = (origin: CardOrigin) => origin.kind === "schedule"
 /** The card body stored in the `card` event. Handoff cards keep no private link (decision 15.2.14). */
 export function cardBody(input: { cardId: string; agentId: string; turnId: string; claimId: string; call: HostCall; text: string;
   choices: CardView["choices"]; kind: CardKind; origin?: CardOrigin }) {
-  const handoff = input.call.id.startsWith("mau-handoff:"), deadline = Date.parse(input.call.deadlineAt);
+  const handoff = input.call.id.startsWith("mau-handoff:"), deadline = Date.parse(input.call.deadlineAt ?? "");
   return { cardId: input.cardId, agentId: input.agentId, turnId: input.turnId, claimId: input.claimId, callId: input.call.id, kind: input.kind,
     source: input.call.id.startsWith("mau-approval:") ? "mau-approval" : handoff ? "mau-handoff" : "host",
     text: handoff ? redactLinks(input.text) : input.text, choices: input.choices,

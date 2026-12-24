@@ -178,13 +178,11 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
     if (!input.trim()) throw new Error("task_text_required");
     const sessionId = values.session ?? `cli-${randomUUID()}`,
       controller = new AbortController();
-    const timeout = setTimeout(
+    const timeout = !values.timeout ? undefined : setTimeout(
       () => controller.abort(new Error("run_deadline_exceeded")),
-      values.timeout
-        ? z.coerce.number().int().min(100).max(86_400_000).parse(values.timeout)
-        : 3_600_000,
+      z.coerce.number().int().min(100).max(86_400_000).parse(values.timeout),
     );
-    timeout.unref();
+    timeout?.unref();
     const stop = () => controller.abort(new Error("user_cancelled"));
     process.once("SIGINT", stop);
     console.error(`Session: ${sessionId}`);

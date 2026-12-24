@@ -49,7 +49,7 @@ export interface WebLedgerDependencies {
 /** The request's credentials, kept in memory with a socket ticket so the socket can be re-checked. */
 const credentials = (req: IncomingMessage): OwnerRequest => ({ headers: Object.fromEntries(["authorization", "cf-access-jwt-assertion"]
   .flatMap((name) => req.headers[name] === undefined ? [] : [[name, req.headers[name]]])) });
-const baseLimits = { textBytes: 24_000, eventBytes: 256 * 1024, historyPage: LIMITS.pageEvents, historyBytes: LIMITS.pageBytes,
+const baseLimits = { textBytes: 1_000_000, eventBytes: 256 * 1024, historyPage: LIMITS.pageEvents, historyBytes: LIMITS.pageBytes,
   attachmentBytes: ATTACHMENT_LIMITS.uploadBytes, attachmentMessageBytes: ATTACHMENT_LIMITS.messageBytes, attachmentsPerMessage: ATTACHMENT_LIMITS.perMessage, socketsPerPerson: 10, sendsPerMinute: 60 };
 /** Request bodies of the web routes; `api-reference.ts` publishes them as JSON Schema. */
 export const emptyRequest = z.object({}).strict();
@@ -64,7 +64,7 @@ const key = sendRequest.shape.idempotencyKey;
 export const dmRequest = z.object({ agentId: z.string().min(1).max(128) }).strict();
 export const readRequest = z.object({ seq }).strict();
 export const redactRequest = z.object({ idempotencyKey: key }).strict();
-export const answerRequest = z.object({ idempotencyKey: key, choiceId: z.string().min(1).max(16).optional(), text: z.string().min(1).max(24_000).optional(),
+export const answerRequest = z.object({ idempotencyKey: key, choiceId: z.string().min(1).max(16).optional(), text: z.string().min(1).max(baseLimits.textBytes).optional(),
   result: z.json().optional() }).strict().refine((body) => [body.choiceId !== undefined, body.text !== undefined, "result" in body].filter(Boolean).length <= 1, "one_answer_form");
 export const steerRequest = z.object({ idempotencyKey: key, text: z.string().min(1).max(baseLimits.textBytes) }).strict();
 export const resetRequest = z.object({ idempotencyKey: key, cancelActive: z.boolean().optional() }).strict();

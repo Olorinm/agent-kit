@@ -46,7 +46,6 @@ export interface LoadedConfig {
   encryption: GoogleKmsConfig | CloudflareSecretsConfig | { provider: "development-file"; key: Buffer };
   secretFiles?: { file: string; runtimeDirectory: string };
   oauthRedirectUrl?: string;
-  operationTtlSeconds?: number;
   trust: Trust;
   connections: ConnectionConfig[];
 }
@@ -67,7 +66,6 @@ export function loadConfig(file: string): LoadedConfig {
       { ...raw.encryption, workloadIdentity: { ...raw.encryption.workloadIdentity, tokenFile: at(raw.encryption.workloadIdentity.tokenFile) } },
     ...(raw.secretFiles ? { secretFiles: { file: at(raw.secretFiles.file), runtimeDirectory: at(raw.secretFiles.runtimeDirectory) } } : {}),
     ...(raw.oauthRedirectUrl ? { oauthRedirectUrl: raw.oauthRedirectUrl } : {}),
-    ...(raw.operationTtlSeconds ? { operationTtlSeconds: raw.operationTtlSeconds } : {}),
     trust: {
       issuer: raw.trust.issuer, audience: raw.trust.audience,
       callerKeys: JSON.parse(readFileSync(at(raw.trust.callerKeys), "utf8")),

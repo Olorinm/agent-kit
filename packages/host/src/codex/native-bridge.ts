@@ -15,7 +15,7 @@ export interface NativeRequestRecord {
   id: string; nativeId: string | number; method: string; params?: JsonValue;
   native: JsonValue;
   status: "pending" | "completed" | "expired" | "closed";
-  deadlineAt: string; result?: JsonValue; error?: { code?: number; message: string; data?: JsonValue };
+  deadlineAt: string | null; result?: JsonValue; error?: { code?: number; message: string; data?: JsonValue };
 }
 
 /** Full-duplex native extension. No method, input field, event or response is projected away. */
@@ -84,7 +84,7 @@ export class CodexNativeBridge {
         throw new Error("native_response_conflict");
       return;
     }
-    if (r.status !== "pending" || Date.now() >= Date.parse(r.deadlineAt)) throw new Error("native_request_not_pending");
+    if (r.status !== "pending" || (r.deadlineAt !== null && Date.now() >= Date.parse(r.deadlineAt))) throw new Error("native_request_not_pending");
     r.status = "completed"; r.result = response.result; r.error = response.error;
     this.pending.get(id)?.(response.result, response.error ? new CodexRequestFailure("remote", r.method,
       response.error.message, response.error.code, response.error.data) : undefined);
@@ -93,15 +93,15 @@ export class CodexNativeBridge {
   private callback(request: { id: string | number; method: string; params?: JsonValue }): Promise<JsonValue> {
     if (this.pending.size >= 1000) throw new Error("native_request_limit");
     for (const [id, r] of this.records) if (this.records.size >= 2000 && r.status !== "pending") this.records.delete(id);
-    const timeout = this.policy.callbackTimeoutMs ?? 120_000;
+    const timeout = this.policy.callbackTimeoutMs;
     const r: NativeRequestRecord = { id: randomUUID(), nativeId: request.id, method: request.method,
       native: structuredClone(request) as JsonValue,
-      params: request.params, status: "pending", deadlineAt: new Date(Date.now() + timeout).toISOString() };
+      params: request.params, status: "pending", deadlineAt: timeout == null ? null : new Date(Date.now() + timeout).toISOString() };
     this.records.set(r.id, r);
     this.append({ type: "request", request: r as unknown as JsonValue });
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { r.status = "expired"; settle(undefined, new Error("native_request_expired")); }, timeout);
-      timer.unref();
+      const timer = timeout == null ? undefined : setTimeout(() => { r.status = "expired"; settle(undefined, new Error("native_request_expired")); }, timeout);
+      timer?.unref();
       const settle = (result?: JsonValue, error?: Error) => {
         if (!this.pending.delete(r.id)) return;
         clearTimeout(timer);

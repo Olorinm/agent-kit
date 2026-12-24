@@ -200,9 +200,9 @@ describe("communication receipt and routing", () => {
   });
   it("acknowledges oversized multibyte input without poisoning the work queue", async () => {
     const h = harness();
-    expect(h.core.receive("feishu", message("large", "owner-feishu", { text: "中".repeat(9000) }))).toMatchObject({ state: "ignored", reason: "input_too_large" });
-    h.core.receive("feishu", message("next")); await h.core.dispatch(); expect(h.work.list()).toHaveLength(1);
-    expect(h.core.status().outbox[0]!.taskId).toBeNull();
+    expect(h.core.receive("feishu", message("large", "owner-feishu", { text: "中".repeat(9000) }))).toMatchObject({ state: "received" });
+    await h.core.dispatch();
+    expect(JSON.stringify(h.work.list())).toContain("中".repeat(9000));
   });
   it("serializes one conversation even when another instance polls it", async () => {
     const h = harness(); h.core.receive("feishu", message("one")); h.core.receive("telegram", message("two", "owner-telegram"));

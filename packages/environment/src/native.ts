@@ -1,3 +1,4 @@
+import { ExecutionUncertainty } from "./uncertainty.js";
 import { commandOutput, validateCommand } from "./command-output.js";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -68,11 +69,12 @@ class NativeProvider implements EnvironmentProvider {
   private readonly starting = new Map<string, Promise<Workload>>();
   /** Workloads that ended without being asked to. They are started again by a resume only. */
   private readonly ended = new Set<string>();
-  private readonly uncertain = new Set<string>();
+  private readonly uncertain: ExecutionUncertainty;
   constructor(options: NativeProviderOptions) {
     this.id = required(options.id, "id");
     if (!isAbsolute(required(options.root, "root"))) throw new EnvironmentError("invalid_argument", "root must be an absolute path.");
     this.root = options.root;
+    this.uncertain = new ExecutionUncertainty(this.id, join(this.root, ".uncertain"));
     this.command = options.command;
     this.ports = [...new Set(options.ports ?? [37420])];
     this.stopTimeout = options.stopTimeoutMs ?? 15000;
@@ -193,7 +195,7 @@ class NativeProvider implements EnvironmentProvider {
     if (!stored) return { provider: this.id, id, state: "missing", metadata: {} };
     const found = { provider: this.id, id, template: stored.template, metadata: stored.metadata, directory: this.directory(id) };
     if (stored.paused) return { ...found, state: "paused" };
-    try { await this.running(id, stored); } catch { return { ...found, state: "unknown" }; }
+    if (!this.workloads.has(id)) return { ...found, state: "unknown" };
     return { ...found, state: "running" };
   }
   async list(metadata: Record<string, string> = {}): Promise<EnvironmentInfo[]> {

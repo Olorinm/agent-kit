@@ -279,7 +279,6 @@ export class CommunicationCore {
     const allowed = source.scope === "direct" ? owner || Boolean(definition.peerAddresses?.includes(source.sender)) :
       addressed ||
         Boolean(definition.groupIds?.includes(source.groupId ?? source.threadId)) && (owner || Boolean(definition.peerAddresses?.includes(source.sender)));
-    const oversized = Buffer.byteLength(source.text) > 24_000;
     const conversationId = `c-${digest(key(this.agentId, source.scope === "direct" && owner ? "owner-main" :
       key(connectionId, source.scope, source.threadId, source.scope === "direct" ? source.sender : "group"))).slice(0, 40)}`;
     // A provider topic may inherit only its own group's main session, never an owner DM or another group.
@@ -288,10 +287,8 @@ export class CommunicationCore {
     const forkFromContextId = parentId ? this.ledger.contextFor(parentId) : undefined;
     const record: ChannelInput = { id, connectionId, source, conversationId, hash, receivedAt: new Date().toISOString(),
       ...(forkFromContextId ? { forkFromContextId } : {}),
-      replyRoute: { connectionId, ...source.reply }, state: allowed && (source.text.trim() || source.attachments?.length || source.action || source.event) && !oversized ? "received" : "ignored",
-      ...(oversized ? { reason: "input_too_large" } : {}) };
-    const noticeId = allowed && oversized ? digest(key(id, "input-too-large")) : undefined;
-    return this.commitReceipt(adapter, record, () => recordReceipt(this.ledger, this.facts, record, { owner, allowed, oversized, noticeId }));
+      replyRoute: { connectionId, ...source.reply }, state: allowed && (source.text.trim() || source.attachments?.length || source.action || source.event) ? "received" : "ignored" };
+    return this.commitReceipt(adapter, record, () => recordReceipt(this.ledger, this.facts, record, { owner, allowed }));
   }
   /**
    * A receipt is one unit. When it cannot be recorded, a `strictReceipt` adapter gets the error (its caller retries);
@@ -380,10 +377,9 @@ export class CommunicationCore {
           catch { this.connection(value.connectionId).lastError = "quoted_message_unavailable"; }
         }
         const prepared = this.connection(value.connectionId).adapter.turnContext?.(value.source);
-        let text = [prepared?.text ?? "", quote ? `引用消息：${quote}` : value.source.quoted?.messageId ? `引用消息 ID：${value.source.quoted.messageId}` : "", value.source.text,
+        const text = [prepared?.text ?? "", quote ? `引用消息：${quote}` : value.source.quoted?.messageId ? `引用消息 ID：${value.source.quoted.messageId}` : "", value.source.text,
           value.source.event ? JSON.stringify(value.source.event) : "",
           ...(this.includeAttachmentNames ? value.source.attachments ?? [] : []).map((item) => `附件：${item.name} (${item.mediaType})`)].filter(Boolean).join("\n");
-        if (Buffer.byteLength(text) > 24_000) text = Buffer.from(text).subarray(0, 23_500).toString("utf8") + "\n[消息上下文已截短；原始消息可通过 channel message 工具读取。]";
         // Routing facts reach the model only where it needs them: a group, where who spoke and which room matter,
         // and a quoted message, whose ID the channel tool reads history with. A direct chat's IDs repeat its session.
         const needsRouting = value.source.scope === "group" || Boolean(value.source.quoted?.messageId);
@@ -415,7 +411,6 @@ export class CommunicationCore {
         }
         const taskId = task.id;
         ledger.atomic(() => recordStart(ledger, this.facts, value, taskId, this.isOwnerInput(value)));
-        prepared?.commit();
         this.onDispatched?.();
       }
       this.publishResults();
@@ -542,6 +537,10 @@ export class CommunicationCore {
         receivedAt: new Date(value.receivedAt).toISOString() })) };
   }
   /** The newest received message of a turn (a resumed turn has several). */
+  accepted(taskId: string) {
+    const input = this.input(taskId);
+    if (input) this.connections.get(input.connectionId)?.adapter.turnContext?.(input.source)?.commit();
+  }
   input(taskId: string): ChannelInput | undefined {
     const inputId = this.ledger.inputForTurn(taskId);
     return inputId ? this.inputById(inputId) : undefined;

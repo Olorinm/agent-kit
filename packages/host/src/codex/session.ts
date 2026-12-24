@@ -166,13 +166,7 @@ export class CodexAgent {
   }
   private sessionManager?: SessionManager;
   private fingerprint(request: Pick<CodexRunRequest, "cwd" | "instructions" | "tools" | "thread">) {
-    return fingerprintJson({
-      cwd: resolve(request.cwd),
-      tools: (request.tools ?? []).map(({ execute: _execute, ...spec }) => spec),
-      provider: request.thread?.modelProvider, config: request.thread?.config,
-      command: this.options.command, args: this.options.args, env: this.options.env, endpoint: this.options.endpoint,
-      initialization: this.options.initialization,
-    });
+    return "storage:" + fingerprintJson({ cwd: resolve(request.cwd), provider: request.thread?.modelProvider, env: this.options.env, endpoint: this.options.endpoint });
   }
   async adoptSession(nativeId: string, request: Pick<CodexRunRequest, "sessionId" | "cwd" | "instructions" | "tools" | "thread">) {
     const native = object(await (await this.connect()).request("thread/read", { threadId: nativeId, includeTurns: false }));
@@ -359,7 +353,7 @@ export class CodexAgent {
       if (request.mode === "compact" && !existing)
         throw new Error("session_not_found");
       if (existing && existing.fingerprint !== fingerprint)
-        throw new Error("session_scope_changed: choose a new sessionId");
+        throw new Error("session_storage_changed");
       const params: JsonObject = {
         ...(!existing && request.initialModel ? { model: request.initialModel } : {}),
         ...request.thread,

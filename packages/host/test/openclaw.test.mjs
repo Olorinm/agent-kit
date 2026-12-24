@@ -153,7 +153,7 @@ test("OpenClaw native forks survive restart and retain configuration checks acro
   ]) {
     assert.equal(
       (await run({ sessionId: "child", ...changed })).outcome.error,
-      "session_configuration_changed",
+      "session_storage_changed",
     );
   }
 });

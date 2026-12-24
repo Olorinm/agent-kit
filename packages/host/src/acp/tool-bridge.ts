@@ -104,20 +104,17 @@ export class AcpHostToolBridgeServer implements AcpHostToolBridgeProvider {
       const created: StoredBinding = { listed, markListed,
         token: `acphost_${randomBytes(32).toString("base64url")}`,
         fingerprint,
-        tools: input.bridge.descriptors.map((descriptor) => ({
-          name: descriptor.name,
-          description: descriptor.description,
-          inputSchema: descriptor.inputSchema,
-          outputSchema: descriptor.outputSchema,
-          annotations: descriptor.annotations,
-          liveness: descriptor.liveness,
-        })),
+        tools: [...input.bridge.descriptors],
       };
       this.bindingsByFingerprint.set(fingerprint, created);
       this.bindingsByToken.set(created.token, created);
       stored = created;
     }
     const binding: StoredBinding = stored;
+    if (JSON.stringify(binding.tools) !== JSON.stringify(input.bridge.descriptors)) {
+      binding.tools = [...input.bridge.descriptors];
+      binding.listed = new Promise(resolve => { binding.markListed = resolve; });
+    }
     const connectionEnv = this.options.connectionDirectory
       ? [
           {

@@ -80,7 +80,7 @@ export class CliWork implements ExecutionBackend {
     return this.view(this.load(receipt?.workId ?? id));
   }
   has(id: string): boolean { return Boolean(this.store.get("cli_work", id)); }
-  private select(worker: string, id: string | undefined, pinContext: boolean, hostCompatibleOnly: boolean, blockedContexts?: ReadonlySet<string>) {
+  private select(worker: string, id: string | undefined, pinContext: boolean, hostCompatibleOnly: boolean, blockedContexts?: ReadonlySet<string>, eligible?: (context: string, task: string) => boolean) {
     const rows = this.store.entries<Work>("cli_work").map((r) => r.value)
       .filter((work) => !blockedContexts?.has(work.task.contextId));
     // Retrying a lost claim response with the same worker returns the existing assignment.
@@ -89,7 +89,7 @@ export class CliWork implements ExecutionBackend {
     // The public Host runtime contract cannot apply per-task execution overrides.
     // Leave these tasks for a worker that implements the server-authored policy.
     if (owned && hostCompatibleOnly && owned.source.execution) return undefined;
-    return owned ?? rows.find((w) => (!id || w.task.id === id) && !w.claim &&
+    return owned ?? rows.find((w) => (!id || w.task.id === id) && (!eligible || eligible(w.task.contextId, w.task.id)) && !w.claim &&
       (!hostCompatibleOnly || !w.source.execution) &&
       w.task.status?.state === TaskState.TASK_STATE_SUBMITTED && w.source.approved &&
       (!pinContext || !this.store.get<string>("context_workers", w.task.contextId) || this.store.get<string>("context_workers", w.task.contextId) === worker) &&
@@ -99,9 +99,9 @@ export class CliWork implements ExecutionBackend {
   claimable(worker: string, pinContext = false, hostCompatibleOnly = false, blockedContexts?: ReadonlySet<string>): boolean {
     return this.select(worker, undefined, pinContext, hostCompatibleOnly, blockedContexts) !== undefined;
   }
-  claim(worker: string, id?: string, pinContext = false, hostCompatibleOnly = false, blockedContexts?: ReadonlySet<string>) {
+  claim(worker: string, id?: string, pinContext = false, hostCompatibleOnly = false, blockedContexts?: ReadonlySet<string>, eligible?: (context: string, task: string) => boolean) {
     return this.store.transaction(() => {
-      const work = this.select(worker, id, pinContext, hostCompatibleOnly, blockedContexts);
+      const work = this.select(worker, id, pinContext, hostCompatibleOnly, blockedContexts, eligible);
       if (!work) return null;
       if (work.claim?.revision !== work.revision) {
         if (pinContext) this.store.set("context_workers", work.task.contextId, worker);
@@ -112,7 +112,7 @@ export class CliWork implements ExecutionBackend {
       return this.view(work);
     });
   }
-  update(claimId: string, action: WorkAction, text: string, data?: Record<string, unknown>, worker?: string) {
+  update(claimId: string, action: WorkAction, text: string, data?: Record<string, unknown>, worker?: string, hostTerminal = false) {
     return this.store.transaction(() => {
       const receipt = this.store.get<Receipt>("cli_claims", claimId);
       if (!receipt) throw new WorkError("claim_not_found", 404);
@@ -122,7 +122,7 @@ export class CliWork implements ExecutionBackend {
       const work = this.load(receipt.workId);
       if (work.claim?.id !== claimId || terminal(work.task)) throw new WorkError("claim_closed");
       if (work.revision !== receipt.revision && action !== "cancelled") throw new WorkError("new_input_available_claim_again");
-      if (work.cancelRequested && action !== "cancelled") {
+      if (work.cancelRequested && !hostTerminal && action !== "cancelled") {
         throw new WorkError("cancellation_requested_stop_and_acknowledge");
       }
       if (action === "cancelled" && !work.cancelRequested) throw new WorkError("cancellation_not_requested");
@@ -194,10 +194,16 @@ export class CliWork implements ExecutionBackend {
     if (terminal(work.task)) this.settled?.(work.task);
   }
   private fit(task: Task): void {
+    const overBudget = () => Buffer.byteLength(JSON.stringify(encodeResult(task))) > 44_000;
     task.history = task.history.slice(-20);
     // Keep result contents intact; recent history is a bounded projection, not an archive.
-    while (task.history.length && Buffer.byteLength(JSON.stringify(encodeResult(task))) > 42000) task.history.shift();
-    if (Buffer.byteLength(JSON.stringify(encodeResult(task))) > 44000) throw new WorkError("result_too_large_use_file_reference", 413);
+    while (task.history.length && overBudget()) task.history.shift();
+    if (task.artifacts.length && overBudget()) {
+      this.store.set("work_artifacts", task.id, task.artifacts);
+      task.artifacts = [Artifact.fromJSON({ artifactId: task.artifacts[0]!.artifactId, name: "result",
+        parts: [{ text: "完整回复已保存。" }, { data: { taskId: task.id } }] })];
+    }
+    if (overBudget()) throw new WorkError("result_too_large_use_file_reference", 413);
   }
   private view(work: Work) {
     return { id: work.task.id, from: work.source.sender, conversation: work.source.room, contextId: work.task.contextId,

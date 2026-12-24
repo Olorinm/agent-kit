@@ -11,7 +11,7 @@ import { permissionModes, permissionOptions, type NativePermissionMode } from ".
 const profileSchema = z
   .object({
     id: idSchema,
-    permissionRuntimeIds: z.object({ ask: idSchema.optional(), auto: idSchema.optional(), bypass: idSchema.optional() }).strict().optional(),
+    permissionModes: z.array(z.enum(permissionModes)).optional(),
     kernel: z.enum([
       "codex",
       "claude",
@@ -100,7 +100,7 @@ const profileSchema = z
       if (
         ![
           "id",
-          "permissionRuntimeIds",
+          "permissionModes",
           "kernel",
           "cwd",
           "model",
@@ -152,40 +152,17 @@ export const configSchema = z
     workspaceFiles: z.boolean().default(false),
     sessionRelayTools: z.array(idSchema).max(64).optional(),
     /** How long a native approval or question waits for a person to answer before it is closed as timed out. */
-    interactionTimeoutMs: z.number().int().min(1_000).max(86_400_000).default(1_800_000),
+    interactionTimeoutMs: z.number().int().min(1_000).max(86_400_000).optional(),
     runtimes: z.array(profileSchema).min(1),
   })
-  .strict()
-  .transform((config, ctx) => {
-    const ids = new Set(config.runtimes.map(profile => profile.id));
-    const variants: (RuntimeProfile & { permissionVariant: { baseId: string; mode: NativePermissionMode } })[] = [];
-    const runtimes: (RuntimeProfile & { permissionVariant?: { baseId: string; mode: NativePermissionMode } })[] = config.runtimes.map(({ permissionRuntimeIds, ...base }, index) => {
-      for (const mode of permissionModes) {
-        const id = permissionRuntimeIds?.[mode];
-        if (id === undefined) continue;
-        if (ids.has(id)) {
-          ctx.addIssue({ code: "custom", path: ["runtimes", index, "permissionRuntimeIds", mode], message: "Duplicate runtime ID" });
-          continue;
-        }
-        ids.add(id);
-        const options = permissionOptions(base, mode);
-        if (!options) continue;
-        // A caller-selectable config object cannot override the variant's locked ACP mode.
-        const allowedSettings = { ...base.allowedSettings };
-        if (options.config) delete allowedSettings.config;
-        variants.push({ ...base, ...options, id, ...(base.allowedSettings && { allowedSettings }), permissionVariant: { baseId: base.id, mode } });
-      }
-      return base;
-    });
-    return { ...config, runtimes: [...runtimes, ...variants] };
-  });
+  .strict();
 
 export function createConfiguredRuntimes(
   config: z.output<typeof configSchema>,
   filename: string,
 ) {
   const stateDirectory = resolve(dirname(filename), config.stateDirectory);
-  return config.runtimes.map((profile) => {
+  function build(profile: RuntimeProfile, managedArgs: boolean) {
     const base = {
       id: profile.id,
       kernel: profile.kernel,
@@ -234,8 +211,7 @@ export function createConfiguredRuntimes(
               processMode: profile.agyProcessMode,
               toolTransport: profile.agyToolTransport,
               runtimeId: profile.id,
-              managedArgs: !(profile.permissionVariant
-                ? config.runtimes.find(base => base.id === profile.permissionVariant!.baseId)?.args : profile.args),
+              managedArgs,
             },
           }),
           options,
@@ -273,8 +249,51 @@ export function createConfiguredRuntimes(
         };
         break;
     }
-    const runtime = createNativeRuntime(native, stateDirectory);
-    if (profile.permissionVariant) runtime.permissionVariant = profile.permissionVariant;
-    return runtime;
+    return createNativeRuntime(native, stateDirectory);
+  }
+  return config.runtimes.map(profile => {
+    const base = build(profile, !profile.args);
+    const modes = profile.permissionModes?.filter(mode => permissionOptions(profile, mode)) ?? [];
+    if (!modes.length) return base;
+    // A mode can change native launch flags. Keep one storage root, one session manager
+    // and one public runtime. Only create a launcher when that policy is actually used.
+    const launchers = new Map<NativePermissionMode, typeof base>();
+    const active = new Map<string, typeof base>();
+    let notify: import("../agent.js").SessionNotificationHandler | undefined;
+    function select(settings: import("../settings.js").SettingsSelection = {}) {
+      const { permissionMode, ...rest } = settings;
+      if (permissionMode === undefined) return { runtime: base, settings: rest };
+      const mode = modes.find(item => item === permissionMode);
+      if (!mode) throw new Error("permission_mode_unavailable");
+      const options = permissionOptions(profile, mode)!;
+      if (options.config && rest.config) throw new Error("permission_config_locked");
+      let runtime = launchers.get(mode);
+      if (!runtime) {
+        runtime = build({ ...profile, ...options } as RuntimeProfile, !profile.args);
+        if (notify) runtime.setSessionNotificationHandler?.(notify);
+        launchers.set(mode, runtime);
+      }
+      return { runtime, settings: rest };
+    }
+    const configured: typeof base = {
+      ...base, permissionModes: modes,
+      validateSettings(input) {
+        const { runtime, settings } = select(input);
+        return runtime.validateSettings?.(settings);
+      },
+      async *run(input) {
+        const { runtime, settings } = select(input.settings);
+        active.set(input.sessionId, runtime);
+        try { yield* runtime.run({ ...input, settings }); }
+        finally { active.delete(input.sessionId); }
+      },
+      async close() { await Promise.all([base, ...launchers.values()].map(runtime => runtime.close())); },
+    };
+    if (base.steer) configured.steer = (session, text) => (active.get(session) ?? base).steer!(session, text);
+    if (base.setSessionNotificationHandler) configured.setSessionNotificationHandler = handler => {
+      notify = handler;
+      for (const runtime of [base, ...launchers.values()]) runtime.setSessionNotificationHandler?.(handler);
+    };
+    return configured;
   });
 }

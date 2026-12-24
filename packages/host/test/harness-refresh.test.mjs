@@ -89,7 +89,8 @@ for (const kernel of ["opencode", "kimi", "agy", "hermes"])
         },
       },
     ])
-      assert.notEqual(await keyFor(changed), initialKey);
+      assert.equal(await keyFor(changed), initialKey);
+    assert.notEqual(await keyFor({ ...config, cwd: resolve(cwd, "other") }), initialKey);
   });
 
 test("ACP discovery reports actual history/delete support and preserves the native identity", async (t) => {

@@ -1,3 +1,4 @@
+import { ExecutionUncertainty } from "./uncertainty.js";
 import { commandOutput, validateCommand } from "./command-output.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -86,7 +87,7 @@ class DockerProvider implements EnvironmentProvider {
   private readonly max: number;
   private readonly ports: number[];
   private readonly timeout: number;
-  private readonly uncertain = new Set<string>();
+  private readonly uncertain: ExecutionUncertainty;
   private readonly busy = new Map<string, number>();
   private readonly changing = new Set<string>();
   private readonly images = new Map<string, Promise<void>>();
@@ -96,6 +97,7 @@ class DockerProvider implements EnvironmentProvider {
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/.test(this.id))
       throw new EnvironmentError("invalid_argument", "A Docker provider id uses letters, digits, '_', '.' and '-'.");
     this.docker = required(options.dockerPath ?? "docker", "dockerPath");
+    this.uncertain = new ExecutionUncertainty("docker:" + this.id);
     this.max = options.maxEnvironments ?? 3;
     this.ports = [...new Set(options.ports ?? [37420])];
     this.timeout = options.requestTimeoutMs ?? 180000;

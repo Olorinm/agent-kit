@@ -74,7 +74,8 @@ class LinkedHost extends HostRuns {
       return [];
     }
     if (!this.channel) throw new WorkError("file_grant_invalid",403);
-    return this.channel.files.finish(this.channel.peer,run.id,requestKey,run.sessionId,run.outputAttachmentIds);
+    try { return this.channel.files.finish(this.channel.peer,run.id,requestKey,run.sessionId,run.outputAttachmentIds); }
+    finally { this.channel.files.close(this.channel.peer.id, run.id); }
   }
   override async cancel(id: string) {
     this.channel?.files.close(this.channel.peer.id,id);

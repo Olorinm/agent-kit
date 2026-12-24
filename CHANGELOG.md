@@ -7,6 +7,12 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [Unreleased]
 
+## [0.11.0-alpha.42] - 2026-12-24
+
+- Host runs and human decisions wait without a default deadline. Per-turn tools, instructions and permission settings retain native storage identity.
+- Router reconciles terminal runs before cancellation, commits room context on acknowledgement and references large results.
+- Connectors retain pending operations and refresh discovered tools atomically. Environment reads no longer start native workloads.
+
 ## [0.11.0-alpha.41] - 2026-12-24
 
 - Router can mark specific delegated replies as read when the owner reads a completed report. The read markers commit together and each connected tab receives the remaining unread count.

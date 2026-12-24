@@ -15,7 +15,7 @@ export interface OperationRow {
   content: string;
   status: OperationStatus;
   createdAt: string;
-  expiresAt: string;
+  expiresAt: string | null;
   updatedAt: string;
   /** Sealed {input, summary, result?, error?}; never stored in plaintext. */
   payload: string;
@@ -69,7 +69,7 @@ export class Store {
   insertOperation(row: OperationRow) {
     this.db.prepare(
       "INSERT INTO operations (id, owner, agent_id, connection_id, tool, digest, content, status, created_at, expires_at, updated_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(row.id, row.owner, row.agentId, row.connectionId, row.tool, row.digest, row.content, row.status, row.createdAt, row.expiresAt, row.updatedAt, row.payload);
+    ).run(row.id, row.owner, row.agentId, row.connectionId, row.tool, row.digest, row.content, row.status, row.createdAt, row.expiresAt ?? "", row.updatedAt, row.payload);
   }
   operation(id: string): OperationRow | undefined {
     const row = this.db.prepare("SELECT * FROM operations WHERE id = ?").get(id) as Record<string, string> | undefined;
@@ -102,6 +102,6 @@ export class Store {
 function fromRow(row: Record<string, string>): OperationRow {
   return {
     id: row.id!, owner: row.owner!, agentId: row.agent_id!, connectionId: row.connection_id!, tool: row.tool!, digest: row.digest!, content: row.content!,
-    status: row.status as OperationStatus, createdAt: row.created_at!, expiresAt: row.expires_at!, updatedAt: row.updated_at!, payload: row.payload!,
+    status: row.status as OperationStatus, createdAt: row.created_at!, expiresAt: row.status === "pending" ? null : row.expires_at || null, updatedAt: row.updated_at!, payload: row.payload!,
   };
 }

@@ -202,7 +202,7 @@ test("HTTP product tools remain scoped, duplicate results are idempotent, result
   assert.equal(changed.sessionId, input.sessionId);
   const finished = await until(() => api(`/runs/${changed.id}`), value => value.status !== "running");
   assert.equal(finished.status, "completed");
-  await api("/runs", { ...input, tools: [] }, 409);
+  await api("/runs", { ...input, input: "hello", tools: [] }, 202);
 });
 test("HTTP cancellation closes pending calls and does not accept late tool results", async (t) => {
   const { api } = await fixture(t);
@@ -1042,7 +1042,7 @@ test("a local session can relay only its enabled tool to its own active runtime"
 });
 
 
-test("expired approvals refuse the current operation without granting persistent permission", async t => {
+test("explicit interaction deadlines never fabricate an answer", async t => {
   const { TaskStore } = await import("../dist/service/store.js");
   const { CallBroker } = await import("../dist/service/calls.js");
   const dir = await mkdtemp(join(tmpdir(), "host-deadline-"));
@@ -1052,13 +1052,8 @@ test("expired approvals refuse the current operation without granting persistent
   const keepAlive = setInterval(() => {}, 500);
   t.after(async () => { clearInterval(keepAlive); broker.close(); store.close(); await rm(dir, { recursive: true }); });
   const context = { sessionId: "one", threadId: "thread", turnId: "turn", signal };
-  assert.deepEqual(await broker.interaction({ method: "session/request_permission", params: { options: [
-    { optionId: "unknown", kind: "future_option" }, { optionId: "forever", kind: "reject_always" },
-    { optionId: "yes", kind: "allow_once" }, { optionId: "once", kind: "reject_once" },
-  ] } }, context), { outcome: { outcome: "selected", optionId: "once" } });
-  assert.deepEqual(await broker.interaction({ method: "item/permissions/requestApproval", params: { permissions: { network: true } } }, context),
-    { permissions: {}, scope: "turn" });
-  assert.deepEqual(await broker.interaction({ method: "item/tool/requestUserInput", params: { questions: [] } }, context), { answers: {} });
+  for (const method of ["session/request_permission", "item/permissions/requestApproval", "item/tool/requestUserInput"])
+    await assert.rejects(broker.interaction({ method, params: {} }, context), /deadline/);
   assert.ok(store.calls("run").every(call => call.status === "timed_out"));
   const [tool] = broker.tools([{ name: "lookup", description: "Find", inputSchema: { type: "object" }, timeoutMs: 1000 }]);
   const running = tool.execute({}, context);

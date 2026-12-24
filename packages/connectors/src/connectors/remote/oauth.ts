@@ -18,6 +18,7 @@ interface State {
   pending?: { state: string; expiresAt: number; verifier?: string; consumed?: boolean };
 }
 export interface RemoteOptions {
+  timeoutMs?: number;
   baseDirectory?: string;
   redirectUrl?: string;
   /** Dependency injection for deterministic protocol tests, never a connection setting. */
