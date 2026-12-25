@@ -87,12 +87,16 @@ test("kernel profiles preserve fork constraints and native settings", async () =
 
 test("Codex resumes across wording and permission changes but rejects a structural tool change before dispatch", async t => {
   const cwd = await mkdtemp(join(tmpdir(), "host-tool-change-"));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => {
+    // On Windows a child process can keep its working directory locked until exit.
+    await runtime?.close();
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5 });
+  });
   const log = join(cwd, "native.jsonl");
   const base = profile("codex", { cwd, command: process.execPath,
     args: [fileURLToPath(new URL("./fixtures/codex-server.mjs", import.meta.url))], env: { CODEX_TEST_LOG: log } });
-  const [runtime] = createConfiguredRuntimes(configSchema.parse({ runtimes: [base] }), join(cwd, "host.json"));
-  t.after(() => runtime.close());
+  [runtime] = createConfiguredRuntimes(configSchema.parse({ runtimes: [base] }), join(cwd, "host.json"));
   const tool = { name: "recent", description: "test", inputSchema: { type: "object", properties: {} } };
   const changed = { ...tool, inputSchema: { type: "object", properties: { query: { type: "string" } } } };
   const turns = [[tool], [{ ...tool, description: "new wording" }], [tool], [changed], [], [changed]];
@@ -115,12 +119,16 @@ test("Codex resumes across wording and permission changes but rejects a structur
 
 for (const close of [true, false]) test(`AGY shares launch modes and unloads before switching (session/close: ${close})`, async t => {
   const cwd = await mkdtemp(join(tmpdir(), "host-agy-modes-"));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => {
+    // On Windows a child process can keep its working directory locked until exit.
+    await runtime?.close();
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5 });
+  });
   const log = join(cwd, "native.jsonl");
   const base = profile("agy", { cwd, command: process.execPath,
     args: [fileURLToPath(new URL("./fixtures/agy-acp-server.mjs", import.meta.url))], env: { ACP_TEST_LOG: log, ...(close ? {} : { AGY_NO_CLOSE: "1" }) } });
-  const [runtime] = createConfiguredRuntimes(configSchema.parse({ runtimes: [base] }), join(cwd, "host.json"));
-  t.after(() => runtime.close());
+  [runtime] = createConfiguredRuntimes(configSchema.parse({ runtimes: [base] }), join(cwd, "host.json"));
   let n = 0;
   const turn = async (sessionId, permissionMode) => {
     const events = await Array.fromAsync(runtime.run({ runId: "run" + n++, sessionId, input: "hello", tools: [], settings: { permissionMode },
