@@ -1,7 +1,8 @@
 import { ExecutionUncertainty } from "./uncertainty.js";
 import { commandOutput, validateCommand } from "./command-output.js";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { nativeHealth } from "./native-health.js";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -25,13 +26,16 @@ export interface NativeProviderOptions {
   ports?: number[];
   /** How long a workload that was asked to stop may take before it is killed. Default 15000. */
   stopTimeoutMs?: number;
+  /** Opt in to Agent Host handoff. The native Host reads host.json and token in its working directory. */
+  hostVersion?: string;
 }
 export function createNativeProvider(options: NativeProviderOptions): EnvironmentProvider {
   return new NativeProvider(options);
 }
 
 interface Stored { template: string; metadata: Record<string, string>; env: Record<string, string>; paused: boolean }
-interface Workload { child: ChildProcess; port: number; exited: Promise<void> }
+interface Receipt { pid: number; command: string; port: number; started?: string; version?: string; configHash?: string }
+interface Workload { pid: number; port: number; owned?: { child: ChildProcess; exited: Promise<void> }; update?: boolean }
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const FILE_LIMIT = 16 * 1024 * 1024;
 const run = promisify(execFile);
@@ -65,6 +69,8 @@ class NativeProvider implements EnvironmentProvider {
   private readonly command: string[];
   private readonly ports: number[];
   private readonly stopTimeout: number;
+  private readonly hostVersion?: string;
+  private closing = false;
   private metadataGeneration = 0;
   private readonly destroying = new Set<string>();
   private readonly workloads = new Map<string, Workload>();
@@ -78,6 +84,7 @@ class NativeProvider implements EnvironmentProvider {
     this.root = options.root;
     this.uncertain = new ExecutionUncertainty(this.id, join(this.root, ".uncertain"));
     this.command = options.command;
+    if (process.platform === "darwin" || process.platform === "linux") this.hostVersion = options.hostVersion;
     this.ports = [...new Set(options.ports ?? [37420])];
     this.stopTimeout = options.stopTimeoutMs ?? 15000;
     if (!Array.isArray(this.command) || !this.command.length || this.command.some(part => typeof part !== "string" || !part || part.includes("\0")))
@@ -107,17 +114,34 @@ class NativeProvider implements EnvironmentProvider {
     renameSync(temporary, file);
     this.metadataGeneration++;
   }
+  private receipt(id: string): Receipt {
+    return JSON.parse(readFileSync(join(this.home(id), "workload.json"), "utf8"));
+  }
+  private saveReceipt(id: string, value: Receipt) {
+    const file = join(this.home(id), "workload.json"), temp = file + "." + randomUUID();
+    writeFileSync(temp, JSON.stringify(value), { flag: "wx", mode: 0o600 });
+    renameSync(temp, file);
+  }
+  private configHash(id: string) {
+    const file = join(this.directory(id), "host.json");
+    return existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : undefined;
+  }
+  private async started(pid: number) {
+    return (await run("/bin/ps", ["-p", String(pid), "-o", "lstart="], { env: { LC_ALL: "C" } })).stdout.trim();
+  }
   /** A read-only probe. Never signal a reused PID or treat a failed process inspection as proof of exit. */
   private async leftover(id: string) {
     const file = join(this.home(id), "workload.json");
     if (!existsSync(file)) return;
-    const { pid, command } = JSON.parse(readFileSync(file, "utf8")) as { pid: number; command: string };
+    const { pid, command, started } = this.receipt(id);
     if (!Number.isInteger(pid) || pid <= 1 || !command) throw new EnvironmentError("workload_unavailable", "Invalid workload record.");
     if (!alive(pid)) return;
     try {
       if (process.platform !== "win32") {
         const actual = await run(existsSync("/bin/ps") ? "/bin/ps" : "ps", ["-ww", "-p", String(pid), "-o", "command="]);
-        return actual.stdout.trim() === command ? pid : undefined;
+        if (started && started !== await this.started(pid)) return;
+        if (actual.stdout.trim() === command) return pid;
+        if (!started) return;
       }
     } catch { if (!alive(pid)) return; }
     throw new EnvironmentError("workload_unavailable", "Cannot verify the previous workload.");
@@ -141,12 +165,27 @@ class NativeProvider implements EnvironmentProvider {
     catch { return "no output"; }
   }
   private async start(id: string, stored: Stored): Promise<Workload> {
+    if (this.hostVersion) {
+      const pid = await this.leftover(id);
+      if (pid) {
+        const old = this.receipt(id);
+        const port = old.port ?? Number(/ --port (\d+) /.exec(old.command)?.[1]);
+        if (old.pid !== pid || !Number.isInteger(port) || port < 1 || port > 65535 ||
+            !await nativeHealth(pid, port, join(this.directory(id), "token")) || await this.leftover(id) !== pid)
+          throw new EnvironmentError("workload_unavailable", "Could not verify the existing native Host.");
+        const update = old.version !== this.hostVersion || old.configHash !== this.configHash(id) ||
+          old.command !== this.command.map(part => part.replaceAll("{port}", String(port))).join(" ");
+        const adopted = { pid, port, update };
+        this.workloads.set(id, adopted);
+        return adopted;
+      }
+    }
     await this.stopLeftover(id);
     const port = await freePort(), [command, ...args] = this.command.map(part => part.replaceAll("{port}", String(port)));
     const log = openSync(join(this.home(id), "workload.log"), "w", 0o600);
     let child: ChildProcess;
     try {
-      child = spawn(command!, args, { cwd: this.directory(id), env: { ...process.env, ...stored.env }, stdio: ["ignore", log, log], windowsHide: true });
+      child = spawn(command!, args, { detached: !!this.hostVersion, cwd: this.directory(id), env: { ...process.env, ...stored.env }, stdio: ["ignore", log, log], windowsHide: true });
     } finally { closeSync(log); }
     const exited = new Promise<void>(done => child.once("close", () => { children.delete(child); done(); }));
     try {
@@ -154,8 +193,11 @@ class NativeProvider implements EnvironmentProvider {
     } catch {
       throw new EnvironmentError("workload_unavailable", "The workload command could not be started.");
     }
-    const workload = { child, port, exited };
-    writeFileSync(join(this.home(id), "workload.json"), JSON.stringify({ pid: child.pid, command: [command, ...args].join(" ") }), { mode: 0o600 });
+    const workload = { pid: child.pid!, port, owned: { child, exited } };
+    try {
+      this.saveReceipt(id, { pid: workload.pid, port, command: [command, ...args].join(" "),
+        ...(this.hostVersion && { version: this.hostVersion, started: await this.started(workload.pid), configHash: this.configHash(id) }) });
+    } catch (error) { child.kill("SIGKILL"); await exited; throw error; }
     this.workloads.set(id, workload);
     children.add(child);
     child.unref();
@@ -168,9 +210,13 @@ class NativeProvider implements EnvironmentProvider {
   }
   /** The workload of an environment that is not paused: the one that runs, or a new one after the provider restarted. */
   private async running(id: string, stored: Stored) {
-    if (stored.paused) throw new EnvironmentError("environment_not_running", "Environment is not running.");
+    if (this.closing || stored.paused) throw new EnvironmentError("environment_not_running", "Environment is not running.");
     const workload = this.workloads.get(id);
-    if (workload) return workload;
+    if (workload) {
+      if (workload.owned || alive(workload.pid)) return workload;
+      this.workloads.delete(id);
+      this.ended.add(id);
+    }
     if (this.ended.has(id)) throw new EnvironmentError("workload_ended", "The workload ended by itself: " + this.lastOutput(id));
     let pending = this.starting.get(id);
     if (!pending) {
@@ -184,11 +230,29 @@ class NativeProvider implements EnvironmentProvider {
     const workload = this.workloads.get(id);
     if (!workload) return;
     this.workloads.delete(id);
-    workload.child.kill("SIGTERM");
-    const kill = setTimeout(() => workload.child.kill("SIGKILL"), this.stopTimeout);
-    await workload.exited;
+    if (!workload.owned) return this.stopLeftover(id);
+    const { child, exited } = workload.owned;
+    child.kill("SIGTERM");
+    const kill = setTimeout(() => child.kill("SIGKILL"), this.stopTimeout);
+    await exited;
     clearTimeout(kill);
     rmSync(join(this.home(id), "workload.json"), { force: true });
+  }
+  async closeWorkloads(mode: "restart" | "stop") {
+    this.closing = true;
+    await Promise.allSettled(this.starting.values());
+    if (mode === "restart" && this.hostVersion) {
+      for (const { owned } of this.workloads.values()) if (owned) children.delete(owned.child);
+      this.workloads.clear();
+      return;
+    }
+    const ids = existsSync(this.root) ? readdirSync(this.root).filter(id => UUID.test(id)) : [];
+    const results = await Promise.allSettled(ids.map(async id => {
+      await this.stop(id);
+      await this.stopLeftover(id);
+    }));
+    const failed = results.find(r => r.status === "rejected");
+    if (failed) throw failed.reason;
   }
   async create(spec: CreateEnvironment): Promise<EnvironmentRef> {
     if (typeof spec.template !== "string" || !spec.template || spec.onTimeout !== undefined && !["kill", "pause"].includes(spec.onTimeout))
@@ -202,8 +266,7 @@ class NativeProvider implements EnvironmentProvider {
     return { provider: this.id, id };
   }
   /**
-   * A surviving workload has no attached endpoint after restart. Leave it alone on info/list.
-   * Resume verifies and stops it before starting another Host.
+   * Leave survivors alone on info/list. Resume or endpoint acquisition verifies them.
    */
   async info(id: string): Promise<EnvironmentInfo> {
     const stored = this.read(id);
@@ -214,7 +277,9 @@ class NativeProvider implements EnvironmentProvider {
       if (!this.starting.has(id) && !this.ended.has(id) && await this.leftover(id)) return { ...found, state: "unknown" };
       return { ...found, state: this.workloads.has(id) ? "running" : "unknown" };
     }
-    return { ...found, state: "running" };
+    const workload = this.workloads.get(id)!;
+    if (!workload.owned && !alive(workload.pid)) return { ...found, state: "unknown" };
+    return { ...found, state: "running", ...(workload.update && { hostUpdatePending: true }) };
   }
   async list(metadata: Record<string, string> = {}): Promise<EnvironmentInfo[]> {
     const ids = existsSync(this.root) ? readdirSync(this.root).filter(id => UUID.test(id)) : [];
@@ -233,6 +298,7 @@ class NativeProvider implements EnvironmentProvider {
     this.save(id, { ...this.existing(id), paused: true });
     this.ended.delete(id);
     await this.stop(id);
+    if (this.hostVersion) await this.stopLeftover(id);
   }
   async destroy(id: string) {
     if (!this.read(id)) return;
@@ -271,7 +337,7 @@ class NativeProvider implements EnvironmentProvider {
     const seconds = validateCommand(argv, options);
     if (options.cwd !== undefined && !isAbsolute(options.cwd)) throw new EnvironmentError("invalid_path", "An absolute path is required.");
     const stored = this.existing(id);
-    if (stored.paused) throw new EnvironmentError("environment_not_running", "Environment is not running.");
+    if (this.closing || stored.paused) throw new EnvironmentError("environment_not_running", "Environment is not running.");
     const child = spawn(argv[0] === "node" ? process.execPath : argv[0]!, argv.slice(1), { cwd: options.cwd ?? this.directory(id),
       env: { ...process.env, ...stored.env, ...strings(options.env, "invalid_argument") }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     yield* commandOutput(child, options, seconds, () => child.kill("SIGKILL"), () => this.uncertain.add(id));
@@ -318,6 +384,11 @@ class NativeProvider implements EnvironmentProvider {
       await mkdir(dirname(target), { recursive: true, mode: 0o700 });
       await writeFile(temporary, bytes, { flag: "wx", mode: 0o600 });
       await rename(temporary, target);
+      if (this.hostVersion && target === join(this.directory(id), "ready.json")) {
+        const receipt = this.receipt(id);
+        if (!receipt.configHash && this.workloads.get(id)?.owned)
+          this.saveReceipt(id, { ...receipt, configHash: this.configHash(id) });
+      }
     } catch {
       throw new EnvironmentError("file_operation_failed", "File operation failed in the environment.", true);
     } finally { await rm(temporary, { force: true }); }

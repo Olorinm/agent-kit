@@ -139,7 +139,7 @@ Every environment's workload is that `command`, with `{port}` replaced by a free
   files; `destroy()` removes the directory.
 - `running` means the workload process is alive. A workload that exited by itself is `unknown` until the environment
   is resumed; asking for its endpoint then fails with `workload_ended` and the last line the workload wrote. A
-  provider that starts again takes over the environments that were not paused: it starts each workload again, first
+  provider using the default policy takes over the environments that were not paused: it starts each workload again, first
   stopping the one the previous process left behind (only if its process ID still carries the same command line).
 - `exec()` runs on this machine as the user who runs the provider, in the environment's directory unless `cwd` names
   another; `node` is the provider's own executable. A command without a confirmed exit is uncertain, as with Docker.
@@ -148,6 +148,19 @@ Every environment's workload is that `command`, with `{port}` replaced by a free
   what a link points to. An environment that is not running accepts no files.
 - No lifetime: `timeoutSeconds`, `onTimeout` and `setTimeout()` are checked and not enforced. No isolation, no
   egress restrictions, no backups, no snapshot recovery.
+
+### Handing a native Agent Host to another coordinator
+
+A native profile with a nonempty `hostVersion` opts into handoff on macOS and Linux. The command must
+serve Agent Host on loopback with `host.json` and `token` in the environment directory. On a managed
+restart, call `closeWorkloads("restart")` before exiting. A new provider uses `httpEndpoint()` to verify
+the saved PID, command, process start time if present, connected socket owner and authenticated health.
+It verifies the accepted socket before sending any bearer. An unverified survivor stays unavailable.
+An older receipt can be adopted if its command records the port and all applicable checks pass.
+
+A changed version, command or configuration sets `hostUpdatePending` on `info()`. The caller should
+drain all users of that Host before pause and resume. Explicit shutdown uses `closeWorkloads("stop")`
+and retains the environment directory. Ordinary native workloads keep their existing lifecycle.
 
 ## Semantics that matter
 

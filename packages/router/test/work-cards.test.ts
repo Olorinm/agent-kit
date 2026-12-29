@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { enc, ik, owner, root, setup, until } from "./ledger-fixture.js";
+import { enc, ik, owner, root, setup, until } from "./ledger/fixture.js";
 import { personId } from "../src/ledger/registry.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];

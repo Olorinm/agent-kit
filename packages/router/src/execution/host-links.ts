@@ -264,26 +264,30 @@ export class HostLinks {
     if (!this.files && !this.policy(agentId, binding)) return http;
     return { baseUrl: binding, request: async (path, options) => {
       if (options?.body !== undefined) throw new WorkError("guard_requires_host_port", 403);
-      return http.request(path);
+      return http.request(path, options);
     } };
   }
   private transport(agentId: string, binding: string): HostTransport {
-    return { baseUrl: binding, request: (path, options) => this.request(this.linked(agentId, binding)?.id, path, options?.body) };
+    return { baseUrl: binding, request: (path, options) => this.request(this.linked(agentId, binding)?.id, path, options?.body, options?.signal) };
   }
-  private request(linkId: string | undefined, path: string, body?: unknown): Promise<any> {
+  private request(linkId: string | undefined, path: string, body?: unknown, signal?: AbortSignal): Promise<any> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const connection = linkId === undefined ? undefined : this.live.get(linkId);
     if (!connection || connection.ws.readyState !== connection.ws.OPEN) return Promise.reject(new ChannelHttpError(503, HOST_OFFLINE));
     const id = String(++this.sequence);
     const frame = JSON.stringify({ type: "request", id, method: body === undefined ? "GET" : "POST", path, ...(body === undefined ? {} : { body }) });
     const limit = path === "/v1/runs" && (body as HostStartInput | undefined)?.attachments?.length ? LINK_RUN_LIMIT : HOST_LINK_FRAME_LIMIT;
     if (Buffer.byteLength(frame) > limit) return Promise.reject(new ChannelHttpError(413, "host_link_request_too_large"));
+    let abort: () => void;
     return new Promise((resolve, reject) => {
       const settle = (error: Error) => { if (connection.pending.delete(id)) { clearTimeout(timer); reject(error); } };
       const timer = setTimeout(() => settle(new ChannelHttpError(504, "host_link_timeout")), this.requestTimeoutMs);
+      abort = () => settle(signal!.reason);
+      signal?.addEventListener("abort", abort, { once: true });
       connection.pending.set(id, { resolve, reject, timer });
       // A frame handed to the socket may have arrived: only a later lookup can tell.
       connection.ws.send(frame, (error) => { if (error) settle(new ChannelHttpError(502, "host_link_interrupted")); });
-    });
+    }).finally(() => signal?.removeEventListener("abort", abort));
   }
   async transfer(req: import("express").Request,res: import("express").Response) {
     const credential = /^Bearer (ahl_[A-Za-z0-9_-]{16,200})$/.exec(req.headers.authorization ?? "")?.[1];

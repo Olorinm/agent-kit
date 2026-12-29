@@ -1,3 +1,4 @@
+import { gatewayStorageIdentity } from "../storage.js";
 import { SessionManager, sessionPage } from "../sessions.js";
 import { projectProgress } from "../progress.js";
 import {
@@ -223,7 +224,7 @@ export class OpenClawAgent {
         `agent:main:agent-host-${createHash("sha256")
           .update(binding?.configurationSessionId ?? request.sessionId)
           .digest("hex")}`;
-      const fingerprint = "storage:" + createHash("sha256").update(JSON.stringify({ gateway: this.options.url, sessionKey: configurationKey })).digest("hex");
+      const fingerprint = gatewayStorageIdentity(this.options.url, configurationKey);
       if (binding && binding.fingerprint !== fingerprint)
         throw new Error("session_storage_changed");
       if (binding) {

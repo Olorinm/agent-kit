@@ -6,7 +6,7 @@ import { legacySession } from "../src/ledger/ledger.js";
 import { expireRequests } from "../src/ledger/requests.js";
 import { personId } from "../src/ledger/registry.js";
 import { AGENT, harness, OWNER_ON_CHAT, OWNER_PERSON, WorkHost, type Harness, type HarnessOptions } from "./fixtures/work-harness.js";
-import { ik, owner, setup as service, until } from "./ledger-fixture.js";
+import { ik, owner, setup as service, until } from "./ledger/fixture.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });

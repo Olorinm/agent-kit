@@ -1,3 +1,4 @@
+import { HostChanges } from "../execution/changes.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -47,6 +48,7 @@ export class ConnectionConfiguration {
   readonly directory: string;
   readonly options: ConnectionOptions;
   private service!: ManagedService;
+  private readonly changes = new HostChanges();
   private pending = new Map<string, AgentChannelConfig>();
   private queue: Promise<unknown> = Promise.resolve();
   constructor(
@@ -125,7 +127,7 @@ export class ConnectionConfiguration {
         };
       },
       binding ? hosts!.host(agent.id, binding, guard) : undefined,
-      { guard, persons: this.service.persons,
+      { guard, changes: this.changes, onRuntimeChange: this.service.dependencies.onRuntimeChange, channelIntervals: this.service.dependencies.channelIntervals, persons: this.service.persons,
         identity: this.service.identity, attachments: this.service.attachments, ...this.service.roomOptions(agent),
         watching: (sessionKey) => this.service.hubs.hub(agent.owner).watching(agent.id, sessionKey) },
     );

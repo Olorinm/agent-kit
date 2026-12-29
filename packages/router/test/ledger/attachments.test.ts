@@ -1,21 +1,21 @@
+import { owner, other, root, authenticate, listen } from "./fixture.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request, type IncomingMessage, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ManagedService, createManagedApp, type ServiceConfig } from "../src/service/managed.js";
-import { CommunicationCore } from "../src/communication/core.js";
-import type { AttachmentReference, ChannelAdapter, ChannelContext, ChannelMessage, ReplyRoute } from "../src/communication/types.js";
-import { AgentLedger } from "../src/ledger/ledger.js";
-import { personId } from "../src/ledger/registry.js";
-import { LocalBlobStore, R2BlobStore, objectKey } from "../src/ledger/blobs.js";
-import { digest } from "../src/execution/protocol.js";
-import { fileName, parseRange } from "../src/ledger/blobs-web.js";
+import { ManagedService, type ServiceConfig } from "../../src/service/managed.js";
+import { CommunicationCore } from "../../src/communication/core.js";
+import type { AttachmentReference, ChannelAdapter, ChannelContext, ChannelMessage, ReplyRoute } from "../../src/communication/types.js";
+import { AgentLedger } from "../../src/ledger/ledger.js";
+import { personId } from "../../src/ledger/registry.js";
+import { LocalBlobStore, R2BlobStore, objectKey } from "../../src/ledger/blobs.js";
+import { digest } from "../../src/execution/protocol.js";
+import { fileName, parseRange } from "../../src/ledger/blobs-web.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
-const owner = "@alice:example.test", other = "@bob:example.test", root = "/_agent-router/v1";
 const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const temp = (prefix: string) => { const dir = mkdtempSync(join(tmpdir(), prefix)); cleanup.push(() => rmSync(dir, { recursive: true, force: true })); return dir; };
 
@@ -82,7 +82,7 @@ async function setup(store: "local" | "r2", overrides: Partial<ServiceConfig> = 
   const files: Record<string, Buffer> = {}, adapters = new Map<string, Adapter>(), cores = new Map<string, CommunicationCore>();
   const service = new ManagedService({ serverName: "example.test", publicUrl: "https://example.test/_agent-router/v1",
     stateDir, ...(blobStore ? { blobStore } : {}), ...overrides }, {
-    authenticate: async (token) => { if (token === "alice") return owner; if (token === "bob") return other; throw new Error("bad_credentials"); },
+    authenticate,
     configure: async (agent, runtime) => {
       const core = new CommunicationCore(agent.id, runtime.store, runtime.work), adapter = new Adapter(files);
       core.ownerPersonId = personId(agent.owner);
@@ -91,11 +91,7 @@ async function setup(store: "local" | "r2", overrides: Partial<ServiceConfig> = 
       return { start: () => core.start(), stop: () => core.stop(), status: () => ({}), resolve: async () => {}, reconcile: async () => {}, closeUnknown: async () => {},
         readAttachment: (inputId, reference) => core.readStoredAttachment(inputId, reference) };
     } });
-  cleanup.push(() => service.close());
-  const server = createManagedApp(service).listen(0, "127.0.0.1");
-  await new Promise<void>((r) => server.once("listening", r));
-  cleanup.push(() => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }));
-  const port = (server.address() as { port: number }).port;
+  const { port } = await listen(cleanup, service);
   /** Raw HTTP so tests control Content-Length and Transfer-Encoding exactly. */
   function http(path: string, options: { token?: string; method?: string; headers?: Record<string, string>; body?: Buffer | Buffer[]; noBody?: boolean } = {}) {
     return new Promise<{ status: number; headers: IncomingMessage["headers"]; body: Buffer; json: any }>((resolve, reject) => {

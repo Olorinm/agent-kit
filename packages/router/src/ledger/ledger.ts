@@ -106,6 +106,7 @@ export class AgentLedger {
   }
   /** The last error of a guarded write (`guarded`). */
   lastError = "";
+  onChange?: (reason: "dispatch" | "redact" | "settlement" | "card" | "terminal") => void;
   private readonly listeners = new Set<(sessionKey: string) => void>();
   private readonly streams = new Set<(sessionKey: string, turnId: string, text: string, segments?: import("../execution/host.js").AnswerSegment[]) => void>();
   private dirty = new Set<string>();
@@ -304,6 +305,7 @@ export class AgentLedger {
       ...(event.body.steer === true ? { steer: true } : {}),
       ...(typeof event.body.origin === "string" ? { origin: event.body.origin } : {}),
       ...(typeof event.body.clientKey === "string" ? { clientKey: event.body.clientKey } : {}) }), eventId);
+    this.onChange?.("redact");
   }
 
 
@@ -375,8 +377,8 @@ export class AgentLedger {
 
   /** `route`: the owner route of an input that is not a received message (a work turn that answers the owner). */
   queueInput(inputId: string, sessionKey: string, eventId: string, at = Date.now(), fields: { retryOf?: string; route?: unknown } = {}): void {
-    this.run(`INSERT OR IGNORE INTO ledger_pending_inputs(input_id,session_key,event_id,state,retry_of,created_at,updated_at,route) VALUES(?,?,?,'queued',?,?,?,?)`,
-      inputId, sessionKey, eventId, fields.retryOf ?? null, at, at, fields.route === undefined ? null : JSON.stringify(fields.route));
+    if (this.run(`INSERT OR IGNORE INTO ledger_pending_inputs(input_id,session_key,event_id,state,retry_of,created_at,updated_at,route) VALUES(?,?,?,'queued',?,?,?,?)`,
+      inputId, sessionKey, eventId, fields.retryOf ?? null, at, at, fields.route === undefined ? null : JSON.stringify(fields.route)).changes) this.onChange?.("dispatch");
   }
   updateInput(inputId: string, state: InputState, fields: { turnId?: string; reason?: string } = {}, at = Date.now()): void {
     this.run("UPDATE ledger_pending_inputs SET state=?, turn_id=COALESCE(?,turn_id), reason=COALESCE(?,reason), updated_at=? WHERE input_id=?",
@@ -468,6 +470,7 @@ export class AgentLedger {
     if (state === "unknown") this.run("UPDATE ledger_pending_inputs SET state='unknown', updated_at=? WHERE turn_id=? AND state='started'", at, turnId);
     else if (turn.state === "unknown") this.run("UPDATE ledger_pending_inputs SET state='started', updated_at=? WHERE turn_id=? AND state='unknown'", at, turnId);
     if (turn.state === state && state !== "queued") return undefined;
+    if (terminalTurn.has(state)) this.onChange?.("terminal");
     return this.append(turn.sessionKey, { kind: "turn", role: "system", senderType: "system", senderId: "router", turnId,
       idempotencyKey: `turn:${turnId}:${state}`, createdAt: at,
       body: { agentId: fields.agentId ?? "", state, inputEventIds: this.turnInputs(turnId), ...(fields.error ? { error: fields.error } : {}) } }).event;
@@ -492,11 +495,13 @@ export class AgentLedger {
     purpose: DeliveryPurpose; status?: DeliveryStatus; text?: string; content?: unknown; turnId?: string | null | undefined; originTurnId?: string | null | undefined;
     activity?: { key: string; active: boolean } | undefined; at?: number; platformMessageId?: string }): boolean {
     const at = input.at ?? Date.now();
-    return this.run(`INSERT OR IGNORE INTO ledger_deliveries(delivery_id,event_id,conversation_id,connection_id,route,purpose,status,content,
+    const inserted = this.run(`INSERT OR IGNORE INTO ledger_deliveries(delivery_id,event_id,conversation_id,connection_id,route,purpose,status,content,
       platform_message_id,created_at,updated_at,text,turn_id,origin_turn_id,activity) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, input.deliveryId, input.eventId, input.conversationId,
       input.connectionId, JSON.stringify(input.route), input.purpose, input.status ?? "queued",
       input.content === undefined ? null : JSON.stringify(input.content), input.platformMessageId ?? null, at, at,
       input.text ?? "", input.turnId ?? null, input.originTurnId ?? null, input.activity ? JSON.stringify(input.activity) : null).changes === 1;
+    if (inserted && (!input.status || input.status === "queued")) this.onChange?.("dispatch");
+    return inserted;
   }
   /** Flush order (ADR 6.4): queued deliveries that are due. */
   dueDeliveries(now = Date.now(), limit = 500): string[] {
@@ -544,10 +549,10 @@ export class AgentLedger {
 
   addCard(input: { cardId: string; callId: string; runId: string; claimId: string; turnId: string; sessionKey: string; eventId: string;
     kind: CardKind; source?: CardSource; deadlineAt?: number | null; at?: number; route?: unknown }): void {
-    this.run(`INSERT OR IGNORE INTO ledger_cards(card_id,call_id,run_id,claim_id,turn_id,session_key,event_id,kind,status,deadline_at,updated_at,source,route)
+    if (this.run(`INSERT OR IGNORE INTO ledger_cards(card_id,call_id,run_id,claim_id,turn_id,session_key,event_id,kind,status,deadline_at,updated_at,source,route)
       VALUES(?,?,?,?,?,?,?,?,'pending',?,?,?,?)`, input.cardId, input.callId, input.runId, input.claimId, input.turnId, input.sessionKey,
       input.eventId, input.kind, input.deadlineAt ?? null, input.at ?? Date.now(), input.source ?? cardSource(input.callId),
-      input.route === undefined ? null : JSON.stringify(input.route));
+      input.route === undefined ? null : JSON.stringify(input.route)).changes) this.onChange?.("card");
   }
   addCardToken(token: string, cardId: string, choiceId: string, result: unknown): void {
     this.run("INSERT OR IGNORE INTO ledger_card_tokens(token,card_id,choice_id,result) VALUES(?,?,?,?)", token, cardId, choiceId, JSON.stringify(result ?? null));
@@ -567,6 +572,11 @@ export class AgentLedger {
   openCards(filter: { runId?: string; turnId?: string; sessionKey?: string }): CardRecord[] {
     const [column, value] = filter.runId !== undefined ? ["run_id", filter.runId] : filter.turnId !== undefined ? ["turn_id", filter.turnId] : ["session_key", filter.sessionKey ?? ""];
     return this.rows(`SELECT * FROM ledger_cards WHERE ${column}=? AND status='pending' ORDER BY updated_at`, value).map(cardRow);
+  }
+  nextDeadline() {
+    const card = this.row("SELECT min(deadline_at) AS due FROM ledger_cards WHERE status='pending' AND source='product' AND answer_key IS NULL");
+    const delivery = this.row("SELECT min(next_at) AS due FROM ledger_deliveries WHERE status='queued' AND next_at>?", Date.now());
+    return Math.min(Number(card?.due ?? Infinity), Number(delivery?.due ?? Infinity));
   }
   /** Unanswered product cards whose deadline has passed (ADR 20.3); cards of a run close with their call. */
   overdueCards(now = Date.now(), limit = 100): CardRecord[] {
@@ -604,8 +614,8 @@ export class AgentLedger {
   }
   /** Record that a work event or an owner request reached its end. The first record stands. */
   settle(kind: SettlementRecord["kind"], eventId: string, at = Date.now()): void {
-    this.run("INSERT INTO ledger_settlements(kind,event_id,settled_at) SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM ledger_settlements WHERE kind=? AND event_id=?)",
-      kind, eventId, at, kind, eventId);
+    if (this.run("INSERT INTO ledger_settlements(kind,event_id,settled_at) SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM ledger_settlements WHERE kind=? AND event_id=?)",
+      kind, eventId, at, kind, eventId).changes) this.onChange?.("settlement");
   }
   settledAt(kind: SettlementRecord["kind"], eventId: string): number | undefined {
     const row = this.row("SELECT settled_at FROM ledger_settlements WHERE kind=? AND event_id=?", kind, eventId);
@@ -625,6 +635,7 @@ export class AgentLedger {
     this.append(card.session_key as string, { kind: "card.update", role: "system", senderType: "system", senderId: "router",
       refEventId: card.event_id as string, turnId: (card.turn_id as string) || null, idempotencyKey: `card:${cardId}:${status}`, createdAt: at,
       body: { cardId, status, ...(answeredBy && ["answered", "approved", "rejected"].includes(status) ? { answeredBy } : {}), ...(summary ? { summary } : {}) } });
+    this.onChange?.("card");
     if (card.source === "product") this.settle("request", String(card.call_id).slice(REQUEST_CALL_PREFIX.length), at);
     return true;
   }

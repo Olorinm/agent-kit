@@ -89,7 +89,7 @@ export interface HostLinkOptions {
   /** Reconnect delay bounds; the delay doubles from `minMs` (default 1 s) up to `maxMs` (default 30 s). */
   retry?: { minMs: number; maxMs: number };
 }
-export interface HostLinkRequest { method: string; path: string; body?: unknown }
+export interface HostLinkRequest { signal: AbortSignal; method: string; path: string; body?: unknown }
 
 const inbound = z.discriminatedUnion("type", [
   z.object({ type: z.literal("hello"), heartbeatMs: z.number().int().min(10).max(600_000) }),
@@ -125,6 +125,7 @@ export function connectHostLink(
     if (closed) return;
     const ws = (socket = new WebSocket(target, { headers: { authorization: `Bearer ${options.credential}` },
       maxPayload: LINK_REQUEST_LIMIT, handshakeTimeout: 15_000 }));
+    const disconnected = new AbortController();
     let refused = false, silence = 30_000, watchdog: NodeJS.Timeout | undefined;
     const heard = () => {
       clearTimeout(watchdog);
@@ -149,7 +150,7 @@ export function connectHostLink(
         return;
       }
       const { id, method, path, body } = frame;
-      void handle({ method, path, body }).then(({ status, body }) => {
+      void handle({ method, path, body, signal: disconnected.signal }).then(({ status, body }) => {
         if (ws.readyState !== WebSocket.OPEN) return;
         let text = JSON.stringify({ type: "response", id, status, body });
         if (Buffer.byteLength(text) > LINK_FRAME_LIMIT)
@@ -158,6 +159,7 @@ export function connectHostLink(
       });
     });
     ws.on("close", (code) => {
+      disconnected.abort();
       clearTimeout(watchdog);
       if (socket === ws) socket = undefined;
       if (closed) return;

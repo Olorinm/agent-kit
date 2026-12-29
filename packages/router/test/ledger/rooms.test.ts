@@ -1,19 +1,19 @@
+import { owner, other, root, enc, until, authenticate, listen } from "./fixture.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ManagedService, createManagedApp, type ServiceConfig, type ServiceExtension } from "../src/service/managed.js";
-import { channelConfigSchema, createChannelRuntime } from "../src/service/channels.js";
-import { withChat } from "./fixtures/chat-channel.js";
-import type { HostPort, HostRun } from "../src/execution/host.js";
-import { AgentLedger } from "../src/ledger/ledger.js";
-import { personId } from "../src/ledger/registry.js";
-import { RoomChannel } from "../src/channels/room/channel.js";
-import { ROOM_LIMITS } from "../src/ledger/rooms.js";
+import { ManagedService, type ServiceConfig, type ServiceExtension } from "../../src/service/managed.js";
+import { channelConfigSchema, createChannelRuntime } from "../../src/service/channels.js";
+import { withChat } from "../fixtures/chat-channel.js";
+import type { HostPort, HostRun } from "../../src/execution/host.js";
+import { AgentLedger } from "../../src/ledger/ledger.js";
+import { personId } from "../../src/ledger/registry.js";
+import { RoomChannel } from "../../src/channels/room/channel.js";
+import { ROOM_LIMITS } from "../../src/ledger/rooms.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
-const owner = "@alice:example.test", other = "@bob:example.test", root = "/_agent-router/v1", enc = encodeURIComponent;
 const key = (n: number | string) => `01JC9Z7Q4M00000000000000${String(n).padStart(2, "0")}`;
 class Host implements HostPort {
   identity = "fixture-host";
@@ -31,10 +31,6 @@ class Host implements HostPort {
   async calls() { return []; }
   async resolve() {}
 }
-async function until<T>(read: () => T | Promise<T>, predicate: (value: T) => boolean, ms = 10_000): Promise<T> {
-  const deadline = Date.now() + ms;
-  for (;;) { const value = await read(); if (predicate(value)) return value; if (Date.now() > deadline) throw new Error(`timed out: ${JSON.stringify(value)}`); await new Promise((r) => setTimeout(r, 25)); }
-}
 async function setup(overrides: Partial<ServiceConfig> = {}, existingState?: string) {
   const stateDir = existingState ?? mkdtempSync(join(tmpdir(), "ledger-rooms-"));
   if (!existingState) cleanup.push(() => rmSync(stateDir, { recursive: true, force: true }));
@@ -42,7 +38,7 @@ async function setup(overrides: Partial<ServiceConfig> = {}, existingState?: str
   const host = (agentId: string) => { let item = hosts.get(agentId); if (!item) { item = new Host(); hosts.set(agentId, item); } return item; };
   const service: ManagedService = new ManagedService({ serverName: "example.test", publicUrl: "https://example.test/_agent-router/v1",
     stateDir, ...overrides }, {
-    authenticate: async (token) => { if (token === "alice") return owner; if (token === "bob") return other; throw new Error("bad_credentials"); },
+    authenticate,
     configure: async (agent, runtime) => {
       const config = channelConfigSchema.parse({ agents: [{ agentId: agent.id, connections: [],
         host: { binding: "fixture", runtimeId: "fixture" } }] }).agents[0]!;
@@ -53,17 +49,7 @@ async function setup(overrides: Partial<ServiceConfig> = {}, existingState?: str
       extensions.set(agent.id, extension);
       return extension;
     } });
-  cleanup.push(() => service.close());
-  const server = createManagedApp(service).listen(0, "127.0.0.1");
-  server.on("upgrade", (req, socket, head) => { if (!service.web?.upgrade(req, socket, head)) socket.destroy(); });
-  await new Promise<void>((r) => server.once("listening", r));
-  cleanup.push(() => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }));
-  const port = (server.address() as { port: number }).port, base = `http://127.0.0.1:${port}`;
-  async function api(path: string, token = "alice", method = "GET", body?: unknown) {
-    const response = await fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    return { status: response.status, data: response.status === 204 ? null : await response.json() as any };
-  }
+  const { api, port } = await listen(cleanup, service);
   const agents = existingState ? service.agents(owner) : [await service.create(owner, "helper"), await service.create(owner, "writer")];
   for (const agent of agents) await service.runtime(agent.id);
   const create = (body: Record<string, unknown>, token = "alice") => api(`${root}/web/groups`, token, "POST", body);

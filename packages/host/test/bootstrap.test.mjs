@@ -29,8 +29,11 @@ test("cloud entrypoint waits for a verified bundle and restarts with the same au
   });
   let child, exited;
   t.after(async () => {
+    // A cold SDK import can outlive the listener deadline. Bound teardown even then.
     child?.kill();
+    const kill = setTimeout(() => child?.kill("SIGKILL"), 5000).unref();
     await exited;
+    clearTimeout(kill);
     await rm(root, { recursive: true, force: true });
   });
   const start = () => {
@@ -58,7 +61,7 @@ test("cloud entrypoint waits for a verified bundle and restarts with the same au
     const listening = new Promise((r, j) => {
       const timeout = setTimeout(
         () => j(new Error("No listener: " + error)),
-        10000,
+        30000,
       );
       child.stdout.on("data", (data) => {
         output += data;

@@ -1,5 +1,6 @@
+import { piStorageIdentity } from "../storage.js";
 import { AssistantMessages } from "../assistant-messages.js";
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import {
   createAgentSession, createCodemodeExtension, createMcpExtension, createToolSearchExtension,
@@ -226,7 +227,7 @@ export class PiAgent {
       this.sessions.assertIdle(request.sessionId);
       this.active.set(request.sessionId, controller);
       const cwd = resolve(request.cwd), existing = await this.bindings.get(request.sessionId);
-      const fingerprint = "storage:" + createHash("sha256").update(JSON.stringify({ cwd, sessionRoot: this.options.sessionRoot })).digest("hex");
+      const fingerprint = piStorageIdentity(cwd, this.options.sessionRoot);
       if (existing && existing.fingerprint !== fingerprint) throw new Error("session_storage_changed");
       const manager = existing ? this.open(existing.threadId, cwd) : PiSessions.create(cwd, this.options.sessionRoot);
       const threadId = manager.getSessionId(), ctx = { runId, sessionId: request.sessionId, threadId, turnId: runId, signal };

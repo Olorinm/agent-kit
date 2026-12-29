@@ -11,7 +11,7 @@ import { DurableStore } from "../src/communication/store.js";
 import { PAIRING } from "../src/ledger/pairing-codes.js";
 import { AgentLedger } from "../src/ledger/ledger.js";
 import { ChannelHttpError } from "../src/http.js";
-import { until } from "./ledger-fixture.js";
+import { until } from "./ledger/fixture.js";
 import { admission, harness, WorkHost } from "./fixtures/work-harness.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];

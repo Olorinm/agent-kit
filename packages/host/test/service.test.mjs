@@ -1102,9 +1102,13 @@ test("session notifications survive restart and stay with an unambiguous bound s
   };
   const page = sessionId => h.api("/native-sessions", { runtimeId: "acp", sessionId, action: "background-events" });
   await run("first"); await run("second");
+  const baseline = await h.api("/changes");
   publish("unbound", "session/update", { text: "unrelated" });
   publish("first", "session/update", { text: "late" });
   publish("second", "session/update", { text: "other" });
+  const cursor = await h.api(`/changes?epoch=${baseline.epoch}&after=${baseline.version}&waitMs=1000`);
+  assert.equal(cursor.nativeVersion, baseline.nativeVersion + 2);
+  assert.ok(cursor.version > baseline.version);
   assert.deepEqual((await page("first")).events.map(row => row.event.params.text), ["late"]);
   await h.restart();
   assert.equal((await page("second")).events[0].event.params.text, "other");
@@ -1165,4 +1169,84 @@ test("workspace image tool output, steer receipts, conflicts and native reconcil
     await api(path, body);
     assert.equal(calls.length, 3);
   } finally { gate.resolve(); }
+});
+
+test("Host changes are versioned, wake on terminal, cancel on close and reset on restart", async t => {
+  const done = Promise.withResolvers();
+  const { api, host, restart } = await fixture(t, { configure: cwd => [{
+    id: "probe", kernel: "codex", cwd, configurationKey: "test", close() {},
+    async *run({ runId }) { await done.promise; yield { type: "turn.finished", runId, outcome: { status: "completed" } }; },
+  }] });
+  assert.equal((await api("/health")).capabilities.changeWait, 1);
+  const cursor = await api("/changes");
+  const wait = c => api(`/changes?epoch=${c.epoch}&after=${c.version}&waitMs=20000`);
+  await api("/runs", { sessionId: "s", runtimeId: "probe", input: "private text" }, 202);
+  const changed = wait(cursor);
+  done.resolve();
+  const next = await changed;
+  assert.deepEqual(next, { ...cursor, version: cursor.version + 1 });
+  assert.equal((await wait(cursor)).version, next.version);
+  const pending = wait(next);
+  await api("/health");
+  await host.close();
+  assert.deepEqual(await pending, next);
+  await restart();
+  assert.notEqual((await wait(next)).epoch, cursor.epoch);
+});
+test("only matching runtimes recover a ticket, keep the session busy and never resubmit", async t => {
+  let started = 0;
+  const finish = Promise.withResolvers();
+  const { api, restart } = await fixture(t, { configure: cwd => [{
+    id: "remote", kernel: "remote", cwd, configurationKey: "v1", close() {},
+    async *run({ signal }) {
+      started++;
+      await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    },
+    async *recover({ runId, sessionId }) {
+      if (sessionId === "missing") throw Error("no_ticket");
+      await finish.promise;
+      yield { type: "model.response", runId, text: "reattached" };
+      yield { type: "turn.finished", runId, outcome: { status: "completed" } };
+    },
+  }] });
+  const submit = sessionId => api("/runs", { sessionId, runtimeId: "remote", input: "once" }, 202);
+  const run = await submit("existing"), missing = await submit("missing");
+  await restart();
+  const read = id => until(() => api("/runs/" + id), r => r.status !== "running");
+  assert.equal((await read(missing.id)).outcome.outcomeUnknown, true);
+  assert.equal((await api("/health")).activeRuns, 1);
+  await api("/runs", { sessionId: "existing", runtimeId: "remote", input: "again" }, 409);
+  finish.resolve();
+  assert.equal((await read(run.id)).answer, "reattached");
+  assert.equal(started, 2);
+});
+
+test("recovery refuses a changed configuration and a timed-out lookup never repeats a run", async t => {
+  let configurationKey = "one", submissions = 0;
+  const recoveries = [];
+  const { api, restart } = await fixture(t, { configure: cwd =>
+    ["changed", "slow"].map(id => ({
+      id, kernel: "remote", cwd, configurationKey: id === "changed" ? configurationKey : "stable", close() {},
+      async *run({ signal }) {
+        submissions++;
+        await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+      },
+      async *recover(request) {
+        recoveries.push(Object.keys(request).sort());
+        assert.equal(id, "slow");
+        const lookup = AbortSignal.any([request.signal, AbortSignal.timeout(10)]);
+        await new Promise((_, reject) => lookup.addEventListener("abort", () => reject(lookup.reason), { once: true }));
+      },
+    })) });
+  const submit = name => api("/runs", { sessionId: name, runtimeId: name, input: "do not repeat" }, 202);
+  const changed = await submit("changed"), slow = await submit("slow");
+  configurationKey = "two";
+  await restart();
+  for (const { id } of [changed, slow]) {
+    const result = await until(() => api("/runs/" + id), r => r.status !== "running");
+    assert.equal(result.outcome.error, "host_restarted");
+    assert.equal(result.outcome.outcomeUnknown, true);
+  }
+  assert.equal(submissions, 2);
+  assert.deepEqual(recoveries, [["runId", "sequence", "sessionId", "signal"]]);
 });

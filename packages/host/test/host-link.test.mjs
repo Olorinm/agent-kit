@@ -82,7 +82,11 @@ const finished = (router, id) => until(async () => (await router.request("GET", 
 
 test("a link reaches health, its one runtime and its runs; every other operation is refused", async (t) => {
   const router = await fakeRouter(t), { local } = await linkedHost(t, router);
-  assert.deepEqual((await router.request("GET", "/v1/health")).body, { ok: true, protocolVersion: 1, capabilities: { runIdempotency: true, steerReceipts: true, linkAttachments: true } });
+  assert.deepEqual((await router.request("GET", "/v1/health")).body, { ok: true, protocolVersion: 1, capabilities: { changeWait: 1, runIdempotency: true, steerReceipts: true, linkAttachments: true } });
+  const cursor = await router.request("GET", "/v1/changes");
+  assert.equal(cursor.status, 200);
+  assert.deepEqual(Object.keys(cursor.body).sort(), ["epoch", "version"]);
+  assert.equal((await router.request("GET", "/v1/changes?runtimeId=private")).status, 403);
   const { body: listed } = await router.request("GET", "/v1/runtimes");
   assert.deepEqual(listed.runtimes.map((runtime) => runtime.id), ["linked"]);
   const { body: inspected } = await router.request("POST", "/v1/runtimes/inspect", { runtimeId: "linked" });
@@ -92,6 +96,8 @@ test("a link reaches health, its one runtime and its runs; every other operation
   assert.equal(typeof (await local("/runtimes/inspect", { runtimeId: "linked" })).cwd, "string");
   assert.deepEqual(await router.request("POST", "/v1/runtimes/inspect", { runtimeId: "private" }), { status: 403, body: { error: "link_runtime_not_allowed" } });
   const session = await local("/runs", { sessionId: "local-session", runtimeId: "private", input: "hello" }, 202);
+  await until(() => local("/runs/" + session.id), run => run.status !== "running");
+  assert.deepEqual((await router.request("GET", "/v1/changes")).body, cursor.body);
   for (const [method, path, body] of [
     ["GET", "/v1/sessions"], ["GET", "/v1/runs"], ["GET", "/v1/runs?sessionId=local-session"],
     ["GET", "/v1/sessions/local-session/files?path=a.txt"], ["GET", "/v1/sessions/local-session/files?list=true&path=."],

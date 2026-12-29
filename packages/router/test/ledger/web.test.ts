@@ -1,16 +1,16 @@
+import { owner, root, authenticate, listen } from "./fixture.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ManagedService, createManagedApp, type ServiceConfig } from "../src/service/managed.js";
-import { CommunicationCore } from "../src/communication/core.js";
-import type { ChannelAdapter, ChannelContext, ChannelMessage, ReplyRoute } from "../src/communication/types.js";
-import { AgentLedger, legacySession } from "../src/ledger/ledger.js";
-import { personId } from "../src/ledger/registry.js";
+import { ManagedService, type ServiceConfig } from "../../src/service/managed.js";
+import { CommunicationCore } from "../../src/communication/core.js";
+import type { ChannelAdapter, ChannelContext, ChannelMessage, ReplyRoute } from "../../src/communication/types.js";
+import { AgentLedger, legacySession } from "../../src/ledger/ledger.js";
+import { personId } from "../../src/ledger/registry.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
-const owner = "@alice:example.test", other = "@bob:example.test", root = "/_agent-router/v1";
 class Adapter implements ChannelAdapter {
   readonly kind = "feishu"; readonly retrySafe = true; context!: ChannelContext;
   async start(context: ChannelContext) { this.context = context; }
@@ -24,7 +24,7 @@ async function setup(overrides: Partial<ServiceConfig> = {}) {
   const cores = new Map<string, CommunicationCore>();
   const service = new ManagedService({ serverName: "example.test", publicUrl: "https://example.test/_agent-router/v1",
     stateDir, ...overrides }, {
-    authenticate: async (token) => { if (token === "alice") return owner; if (token === "bob") return other; throw new Error("bad_credentials"); },
+    authenticate,
     configure: async (agent, runtime) => {
       const core = new CommunicationCore(agent.id, runtime.store, runtime.work);
       core.ownerPersonId = personId(agent.owner);
@@ -32,17 +32,7 @@ async function setup(overrides: Partial<ServiceConfig> = {}) {
       cores.set(agent.id, core);
       return { start: () => core.start(), stop: () => core.stop(), status: () => ({}), resolve: async () => {}, reconcile: async () => {}, closeUnknown: async () => {} };
     } });
-  cleanup.push(() => service.close());
-  const server = createManagedApp(service).listen(0, "127.0.0.1");
-  server.on("upgrade", (req, socket, head) => { if (!service.web?.upgrade(req, socket, head)) socket.destroy(); });
-  await new Promise<void>((r) => server.once("listening", r));
-  cleanup.push(() => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }));
-  const port = (server.address() as { port: number }).port, base = `http://127.0.0.1:${port}`;
-  async function api(path: string, token = "alice", method = "GET", body?: unknown) {
-    const response = await fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    return { status: response.status, data: response.status === 204 ? null : await response.json() as any };
-  }
+  const { api, port } = await listen(cleanup, service);
   const agent = await service.create(owner, "helper");
   const core = cores.get(agent.id)!, ledger = AgentLedger.open((await service.runtime(agent.id)).store);
   const message = (id: string, text = `text-${id}`): ChannelMessage => ({ externalId: id, sender: "ou_owner", scope: "direct", threadId: "oc_chat", text,

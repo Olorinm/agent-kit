@@ -47,6 +47,8 @@ export interface ServiceRuntime {
   configurationKey: string;
   /** Omission means unknown support, even if kernel matches a built-in name. */
   capabilities?: AgentCapabilities;
+  /** Reattach by persisted ID only. Never submit again. Throw or end without a terminal for an unknown result. */
+  recover?(request: Pick<RuntimeTurn, "runId" | "sessionId" | "signal"> & { sequence: number }): AsyncIterable<ServiceEvent | AgentEvent>;
   run(request: RuntimeTurn): AsyncIterable<ServiceEvent | AgentEvent>;
   setSessionNotificationHandler?(handler: import("../agent.js").SessionNotificationHandler): void;
   /** Unload just the live native session, retaining its durable binding for resume. */

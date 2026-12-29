@@ -15,7 +15,7 @@ async function setup(t) {
   const runtime = createNativeRuntime({ id: "codex", kernel: "codex", cwd, options: { ...options, env: { CODEX_TEST_LOG: log } }, nativeAccess: { methods: ["thread/read", "skills/list"] } }, cwd);
   const server = await startAgentHostServer({ stateDirectory: cwd, token: "native-test-secret-token", runtimes: [runtime] });
   t.after(() => server.close());
-  return { cwd, log, client: new AgentHostClient({ baseUrl: server.url, token: "native-test-secret-token" }) };
+  return { cwd, log, url: server.url, client: new AgentHostClient({ baseUrl: server.url, token: "native-test-secret-token" }) };
 }
 test("submissions are idempotent across concurrent clients and conflict before another execution", async t => {
   const { client } = await setup(t);
@@ -286,4 +286,20 @@ test("Codex negotiates JSON and errors per call while older calls use content it
   assert.equal(count, 3);
   const wire = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
   assert.deepEqual(wire.find(m => m.method === "thread/start").params.dynamicTools[0].outputSchema, outputSchema);
+});
+
+test("Codex native log appends wake the owner without a foreground run or client polling", async t => {
+  const { client, url } = await setup(t);
+  const changes = async (query = "") => {
+    const result = await fetch(url + "/v1/changes" + query, { headers: { authorization: "Bearer native-test-secret-token" } });
+    assert.equal(result.status, 200);
+    return result.json();
+  };
+  const before = await changes();
+  const wait = changes(`?epoch=${before.epoch}&after=${before.version}&waitMs=2000`);
+  await client.nativeRequest("codex", "thread/read", { threadId: "existing-native" });
+  const after = await wait;
+  assert.ok(after.nativeVersion > before.nativeVersion);
+  assert.ok(after.version > before.version);
+  assert.deepEqual(await client.runs(), []);
 });

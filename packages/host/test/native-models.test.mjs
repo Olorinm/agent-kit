@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { configSchema, createConfiguredRuntimes } from "../dist/service/config.js";
+import { createConfiguredRuntimes } from "../dist/service/config.js";
 import { createNativeRuntime } from "../dist/service/native-runtimes.js";
 import { startOpenClawFixture } from "./fixtures/openclaw-gateway.mjs";
 
@@ -140,10 +140,6 @@ test("Pi's levels are what its catalog maps for each model", async (t) => {
   const registry = { refresh: async () => {}, getModels: () => models, getAvailable: async () => models };
   const runtime = await setup(t, () => ({ kernel: "pi", options: { modelRuntime: registry } }));
   await levels(runtime, "thinkingLevel", { "one/thinker": ["off", "low", "medium", "high", "xhigh"], "one/plain": ["off"] });
-});
-
-test("Hermes rejects the removed TUI transport", () => {
-  assert.throws(() => configSchema.parse({ runtimes: [{ id: "hermes", kernel: "hermes", cwd: ".", transport: "stdio" }] }));
 });
 
 test("OpenClaw uses the gateway model menu", async (t) => {

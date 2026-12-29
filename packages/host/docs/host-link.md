@@ -40,6 +40,7 @@ again or delete `link.json`.
 | Allowed | Operation |
 | --- | --- |
 | Check the service | `GET /v1/health` |
+| Wait for a change in the linked runtime | `GET /v1/changes` with the previous epoch and version. The response omits native activity. See [change notifications](http-service.md#change-notifications). |
 | See the linked runtime | `GET /v1/runtimes`, `POST /v1/runtimes/inspect` (that runtime only, without its working directory) |
 | Send a message | `POST /v1/runs` with `sessionId`, `runtimeId`, `input`, and optionally `linkFiles` or legacy `attachments`, `requestKey`, `context`, `settings`, `mode`, `timeoutMs` |
 | Follow a run | `GET /v1/runs/:id`, `GET /v1/runs/by-request`, `GET /v1/runs/:id/events` |

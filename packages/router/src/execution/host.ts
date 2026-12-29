@@ -41,7 +41,7 @@ export interface NativeSessionInput {
 /** How Router reaches a Host's v1 operations: plain HTTP (`ServiceHttp`) or a connection the Host opened. */
 export interface HostTransport {
   readonly baseUrl: string;
-  request(path: string, options?: { body?: unknown; upload?: { body: import("node:stream").Readable; size: number }; download?: boolean }): Promise<any>;
+  request(path: string, options?: { signal?: AbortSignal; body?: unknown; upload?: { body: import("node:stream").Readable; size: number }; download?: boolean }): Promise<any>;
 }
 /** Code of the `ChannelHttpError` (503) a Host raises only for a request that provably never left Router. */
 export const HOST_OFFLINE = "host_offline";
@@ -84,6 +84,8 @@ export interface HostPort {
 /** The run operations of Agent Host's public v1 contract, over any transport. */
 export class HostRuns implements HostPort {
   readonly identity: string;
+  changeWait = false;
+  onResolved?: (runId: string) => void;
   supportsRunLookup = false;
   protected steerReceipts = false;
   streamFiles = false;
@@ -92,6 +94,7 @@ export class HostRuns implements HostPort {
   async connect(): Promise<void> {
     const health = await this.http.request("/v1/health");
     if (health.protocolVersion !== 1) throw new Error("unsupported_host_protocol");
+    this.changeWait = health.capabilities?.changeWait === 1;
     this.steerReceipts = health.capabilities?.steerReceipts === true;
     this.streamFiles = health.capabilities?.streamFiles === true;
     this.supportsRunLookup = health.capabilities?.runIdempotency === true;
@@ -129,6 +132,7 @@ export class HostRuns implements HostPort {
         payload: { runId: id, callId, result } });
     }
     await this.http.request(`/v1/runs/${encodeURIComponent(id)}/calls/${encodeURIComponent(callId)}/result`, { body: { result } });
+    this.onResolved?.(id);
   }
   async events(id: string, after: number, limit = 200) {
     const page = z.object({ events: z.array(z.object({ sequence: z.number().int().nonnegative(),

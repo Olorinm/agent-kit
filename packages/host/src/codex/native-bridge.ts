@@ -28,9 +28,11 @@ export class CodexNativeBridge {
   private readonly records = new Map<string, NativeRequestRecord>();
   private readonly pending = new Map<string, (result?: JsonValue, error?: Error) => void>();
   constructor(private readonly connect: () => Promise<CodexAppServerClient>, readonly policy: CodexNativeAccess) {}
+  onAppend?: () => void;
   private append(event: JsonValue) {
     this.log.push({ sequence: ++this.sequence, event: structuredClone(event) });
     while (this.log.length > (this.policy.eventLimit ?? 2000)) this.log.shift();
+    this.onAppend?.();
   }
   get attached() { return Boolean(this.client && !this.client.isClosed()); }
   attach(client: CodexAppServerClient) {

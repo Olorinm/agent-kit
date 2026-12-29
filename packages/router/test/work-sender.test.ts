@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { admission, harness, WorkHost, type Harness } from "./fixtures/work-harness.js";
-import { owner, setup as service, until } from "./ledger-fixture.js";
+import { owner, setup as service, until } from "./ledger/fixture.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });

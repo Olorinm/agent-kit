@@ -35,6 +35,7 @@ export function isTransientEvent(event: ServiceEvent): boolean {
 /** One process owns the state directory. SQLite releases its exclusive lock on crash. */
 export class TaskStore {
   private readonly db: DatabaseSync;
+  readonly recovering: RunRecord[] = [];
   /**
    * `eventLimit` bounds the live window of transient events per run. Durable events
    * (completed items, tool calls, outcomes) are kept until `durableEventLimit`, a
@@ -44,6 +45,8 @@ export class TaskStore {
     path: string,
     private readonly eventLimit = 2_000,
     private readonly durableEventLimit = 50_000,
+    private readonly changes?: import("./changes.js").HostChanges,
+    canRecover?: (session: SessionRecord) => boolean,
   ) {
     if (!Number.isInteger(eventLimit) || eventLimit < 1 || !Number.isInteger(durableEventLimit) || durableEventLimit < 1)
       throw new Error("invalid_event_limit");
@@ -75,6 +78,11 @@ export class TaskStore {
           for (const call of this.calls(run.id))
             if (call.status === "pending")
               this.saveCall({ ...call, status: "cancelled" });
+          const session = this.session(run.sessionId);
+          if (session && session.runtimeId === run.runtimeId && !session.nativeDeletedAt && canRecover?.(session)) {
+            this.recovering.push(run);
+            continue;
+          }
           const outcome = {
             status: "failed" as const,
             error: "host_restarted",
@@ -170,6 +178,8 @@ export class TaskStore {
         "INSERT INTO calls VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
       )
       .run(call.id, call.runId, JSON.stringify(callSchema.parse(call)));
+    const run = this.changes && this.run(call.runId);
+    if (run) this.changes?.notify(run.runtimeId);
   }
   append(run: RunRecord, event: ServiceEvent) {
     if (run.status !== "running" && event.type !== "turn.finished") throw new Error("run_finished");
@@ -194,6 +204,7 @@ export class TaskStore {
       }
       this.saveRun(run);
       this.db.exec("COMMIT");
+      this.changes?.notify(run.runtimeId, event.type !== "turn.finished" && event.type !== "tool.started" && event.type !== "tool.finished");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
@@ -242,6 +253,7 @@ export class TaskStore {
       .run(runtimeId, data, runtimeId);
     this.db.prepare("DELETE FROM native_events WHERE runtime_id=? AND sequence <= (SELECT MAX(sequence)-? FROM native_events WHERE runtime_id=?)")
       .run(runtimeId, this.eventLimit, runtimeId);
+    this.changes?.notify(runtimeId, true, true);
   }
   nativeEvents(runtimeId: string, after: number, limit: number, expectedEpoch?: string, sessionId?: string) {
     let epoch = this.db.prepare("SELECT epoch FROM native_event_logs WHERE runtime_id=?").get(runtimeId)?.epoch;

@@ -1,3 +1,4 @@
+import { HostChanges } from "./changes.js";
 import { unknownCapabilities } from "../capabilities.js";
 import { fingerprintJson } from "../codex/session.js";
 import { CodexRequestFailure } from "../codex/client.js";
@@ -49,14 +50,14 @@ export interface HostServerOptions {
   /** Keep an outbound connection to a Router that may exchange messages with one runtime (see docs/host-link.md). */
   link?: HostLinkOptions;
 }
-interface Call { method: string; url: string; body(limit?: number): Promise<unknown> }
+interface Call { signal?: AbortSignal; method: string; url: string; body(limit?: number): Promise<unknown> }
 interface Answer { status: number; value: unknown }
 const answer = (status: number, value: unknown): Answer => ({ status, value });
 /** What a host link may ask for: health, its runtime's description, and runs with their events and calls. */
 function linkAllows(method: string | undefined, path: string[]): boolean {
   const [, area, second, third, , last] = path;
   if (method === "GET")
-    return (path.length === 2 && (area === "health" || area === "runtimes")) ||
+    return (path.length === 2 && (area === "health" || area === "changes" || area === "runtimes")) ||
       (area === "runs" && (path.length === 3 || (path.length === 4 && (third === "events" || third === "calls" || third === "steer-receipt"))));
   if (method !== "POST") return false;
   if (area === "runtimes") return path.length === 3 && second === "inspect";
@@ -117,10 +118,16 @@ export async function startAgentHostServer(options: HostServerOptions) {
     runtimes.set(runtime.id, runtime);
   }
   if (options.link && !runtimes.has(options.link.runtimeId)) throw new Error("link_runtime_not_found");
+  const changes = new HostChanges();
   const store = new TaskStore(
     join(resolve(options.stateDirectory), "tasks.sqlite"),
     options.eventLimit,
     options.durableEventLimit,
+    changes,
+    session => {
+      const runtime = runtimes.get(session.runtimeId);
+      return !!runtime?.recover && runtime.configurationKey === session.configurationKey;
+    },
   );
   const active = new Map<string, ActiveRun>();
   const managing = new Set<string>();
@@ -255,69 +262,77 @@ export async function startAgentHostServer(options: HostServerOptions) {
     return { result };
   }
 
-  async function execute(task: ActiveRun, input: StartRun) {
+  async function prepare(task: ActiveRun, input: StartRun) {
+    const { record, runtime, controller, broker } = task;
+    const attachments = input.attachments.map((item) => ({
+      ...item,
+      path: saveRunAttachment(runtime.cwd, input.sessionId, item),
+    }));
+    const { workspace: workspaceAttachments, images, notes } =
+      await prepareMedia(runtime, input.sessionId, input.workspaceAttachments, controller.signal);
+    if (!input.toolOutput) attachments.push(...images);
+    // Preserve the native role and its JSON envelope on delegated turns.
+    let toolOutput = input.toolOutput;
+    if (workspaceAttachments.length && toolOutput) {
+      let payload = toolOutput.output;
+      if (typeof payload === "string") {
+        try { payload = JSON.parse(payload); } catch { /* plain tool output */ }
+      }
+      const envelope = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { result: payload };
+      const text = JSON.stringify({ ...envelope, workspaceAttachments });
+      toolOutput = { ...toolOutput, output: runtime.kernel === "codex" && images.length
+        ? [{ type: "input_text", text }, ...images.map(item => ({
+            type: "input_image", image_url: `data:${item.mediaType};base64,${item.data}`,
+          }))]
+        : text };
+    }
+    return runtime.run({
+      sessionId: input.sessionId,
+      runId: record.id,
+      input: toolOutput ? input.input : input.input + notes,
+      ...(workspaceAttachments.length ? { workspaceAttachments } : {}),
+      ...(input.linkFiles ? { linkFiles: input.linkFiles, publishOutputs(ids: string[]) {
+        if (!input.linkFiles?.upload || record.outputAttachmentIds || controller.signal.aborted)
+          throw new HostError(403,"file_grant_invalid");
+        record.outputAttachmentIds = outputIdsSchema.parse(ids);
+      }} : {}),
+      inputItems: input.inputItems,
+      toolOutput,
+      attachments,
+      settings: input.settings,
+      mode: input.mode,
+      instructions: input.instructions,
+      context:
+        typeof input.context === "string"
+          ? input.context
+          : input.context
+            ? JSON.stringify(input.context)
+            : undefined,
+      tools: task.tools,
+      signal: controller.signal,
+      onRequest: (request, context) => broker.interaction(request, context),
+    });
+  }
+
+  async function execute(task: ActiveRun, input?: StartRun) {
     const { record, runtime, controller, broker } = task;
     let outcome: TurnOutcome = {
       status: "failed",
-      error: "native_terminal_missing",
+      error: input ? "native_terminal_missing" : "host_restarted",
       outcomeUnknown: true,
     };
-    const remaining = input.deadlineAt ? Date.parse(input.deadlineAt) - Date.now() : input.timeoutMs;
+    const remaining = input?.deadlineAt ? Date.parse(input.deadlineAt) - Date.now() : input?.timeoutMs;
     const expire = () => controller.abort(new Error("run_deadline_exceeded"));
     if (remaining !== undefined && remaining <= 0) expire();
     const timeout = remaining === undefined ? undefined : setTimeout(expire, remaining).unref();
     let enteredRuntime = false;
     try {
       controller.signal.throwIfAborted();
-      const attachments = input.attachments.map((item) => ({
-        ...item,
-        path: saveRunAttachment(runtime.cwd, input.sessionId, item),
-      }));
-      const { workspace: workspaceAttachments, images, notes } =
-        await prepareMedia(runtime, input.sessionId, input.workspaceAttachments, controller.signal);
-      if (!input.toolOutput) attachments.push(...images);
-      // Preserve the native role and its JSON envelope on delegated turns.
-      let toolOutput = input.toolOutput;
-      if (workspaceAttachments.length && toolOutput) {
-        let payload = toolOutput.output;
-        if (typeof payload === "string") {
-          try { payload = JSON.parse(payload); } catch { /* plain tool output */ }
-        }
-        const envelope = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { result: payload };
-        const text = JSON.stringify({ ...envelope, workspaceAttachments });
-        toolOutput = { ...toolOutput, output: runtime.kernel === "codex" && images.length
-          ? [{ type: "input_text", text }, ...images.map(item => ({
-              type: "input_image", image_url: `data:${item.mediaType};base64,${item.data}`,
-            }))]
-          : text };
-      }
+      const events = input ? await prepare(task, input) : runtime.recover!({
+        sessionId: record.sessionId, runId: record.id, sequence: record.sequence, signal: controller.signal,
+      });
       enteredRuntime = true;
-      for await (const event of runtime.run({
-        sessionId: input.sessionId,
-        runId: record.id,
-        input: toolOutput ? input.input : input.input + notes,
-        ...(workspaceAttachments.length ? { workspaceAttachments } : {}),
-        ...(input.linkFiles ? { linkFiles: input.linkFiles, publishOutputs(ids: string[]) {
-          if (!input.linkFiles?.upload || record.outputAttachmentIds || controller.signal.aborted)
-            throw new HostError(403,"file_grant_invalid");
-          record.outputAttachmentIds = outputIdsSchema.parse(ids);
-        }} : {}),
-        inputItems: input.inputItems,
-        toolOutput,
-        attachments,
-        settings: input.settings,
-        mode: input.mode,
-        instructions: input.instructions,
-        context:
-          typeof input.context === "string"
-            ? input.context
-            : input.context
-              ? JSON.stringify(input.context)
-              : undefined,
-        tools: task.tools,
-        signal: controller.signal,
-        onRequest: (request, context) => broker.interaction(request, context),
-      })) {
+      for await (const event of events) {
         if (event.runId !== record.id)
           throw new Error("runtime_event_run_mismatch");
         if (event.type === "session.bound" && typeof event.threadId === "string") {
@@ -348,8 +363,8 @@ export async function startAgentHostServer(options: HostServerOptions) {
       const message = error instanceof Error ? error.message : String(error);
       outcome = {
         status: "failed",
-        error: message,
-        outcomeUnknown: enteredRuntime && message !== "session_storage_changed",
+        error: input ? message : "host_restarted",
+        outcomeUnknown: !input || enteredRuntime && message !== "session_storage_changed",
       };
     } finally {
       clearTimeout(timeout);
@@ -360,6 +375,8 @@ export async function startAgentHostServer(options: HostServerOptions) {
           outcome = { status: error === "run_cancelled" ? "cancelled" : "failed", error,
             ...(error === "host_shutdown" && outcome.outcomeUnknown && { outcomeUnknown: true }) };
         }
+        // A bridge closing its transport may reconnect on the next launch. Never replay the input or old calls.
+        if (runtime.recover && controller.signal.reason?.message === "host_shutdown" && outcome.status !== "completed") return;
         store.finish(record, outcome);
       } finally {
         active.delete(record.id);
@@ -447,6 +464,11 @@ export async function startAgentHostServer(options: HostServerOptions) {
     };
     store.createRun(record, { ...definition, id: input.sessionId, createdAt: previous?.createdAt ?? record.createdAt },
       input.requestKey ? { key: input.requestKey, hash: submissionHash } : undefined);
+    activate(runtime, record, input);
+    return { ...record };
+  }
+
+  function activate(runtime: ServiceRuntime, record: RunRecord, input?: StartRun) {
     const controller = new AbortController();
     const broker = new CallBroker(
       store,
@@ -459,8 +481,8 @@ export async function startAgentHostServer(options: HostServerOptions) {
       controller,
       broker,
       done: Promise.resolve(),
-      sessionId: input.sessionId,
-      tools: broker.tools(input.tools),
+      sessionId: record.sessionId,
+      tools: broker.tools(input?.tools ?? []),
       commands: new Map(),
       relayed: 0,
     };
@@ -473,7 +495,6 @@ export async function startAgentHostServer(options: HostServerOptions) {
       controller.abort(error);
       for (const running of active.values()) running.controller.abort(error);
     });
-    return { ...record };
   }
 
   const failure = (error: unknown): Answer => ({
@@ -552,11 +573,15 @@ export async function startAgentHostServer(options: HostServerOptions) {
       await pipeline(file.body,response).catch(() => response.destroy());
       return;
     }
+    const disconnect = url.pathname === "/v1/changes" ? new AbortController() : undefined;
+    if (disconnect) response.once("close", () => disconnect.abort());
     const { status, value } = await route({
+      signal: disconnect?.signal,
       method: request.method ?? "GET",
       url: request.url ?? "/",
       body: (limit) => body(request, limit),
     });
+    if (closing && !response.destroyed) response.setHeader("connection", "close");
     reply(response, status, value);
   }
   /**
@@ -614,9 +639,16 @@ export async function startAgentHostServer(options: HostServerOptions) {
       }
       throw new HostError(404, "route_not_found");
     }
+    if (method === "GET" && path.length === 2 && path[1] === "changes") {
+      const runtime = url.searchParams.get("runtimeId") ?? linked;
+      if (runtime !== undefined) visible(runtime);
+      const after = z.coerce.number().int().nonnegative().parse(url.searchParams.get("after") ?? 0);
+      const ms = z.coerce.number().int().min(0).max(25_000).parse(url.searchParams.get("waitMs") ?? 20_000);
+      return answer(200, await changes.wait(runtime, url.searchParams.get("epoch"), after, ms, call.signal));
+    }
     if (method === "GET" && path.length === 2 && path[1] === "health")
       return answer(200, { ok: true, protocolVersion: 1, ...(!linked && { activeRuns: active.size }),
-        capabilities: linked ? { runIdempotency: true, steerReceipts: true, ...(visible(linked).linkFileStreams ? {streamFiles:true} : {}), linkAttachments: visible(linked).inputs?.attachments === true } : { runIdempotency: true, steerReceipts: true, streamFiles:true, nativeSessionManagement: true, nativeRpc: true, inputItems: true } });
+        capabilities: linked ? { changeWait: 1, runIdempotency: true, steerReceipts: true, ...(visible(linked).linkFileStreams ? {streamFiles:true} : {}), linkAttachments: visible(linked).inputs?.attachments === true } : { changeWait: 1, runIdempotency: true, steerReceipts: true, streamFiles:true, nativeSessionManagement: true, nativeRpc: true, inputItems: true } });
     if (method === "GET" && path.length === 2 && path[1] === "runtimes")
       return answer(200, {
         runtimes: await Promise.all([...runtimes.values()].filter((runtime) => !linked || runtime.id === linked).map(outline)),
@@ -952,12 +984,16 @@ export async function startAgentHostServer(options: HostServerOptions) {
     );
     throw error;
   }
+  for (const runtime of runtimes.values()) {
+    if (runtime.native) runtime.native.onAppend = () => changes.notify(runtime.id, true, true);
+  }
+  for (const record of store.recovering.splice(0)) activate(getRuntime(record.runtimeId), record);
   const address = server.address();
   if (!address || typeof address === "string")
     throw new Error("host_address_unavailable");
-  const link = options.link && connectHostLink(options.link, async ({ method, path, body }) => {
+  const link = options.link && connectHostLink(options.link, async ({ method, path, body, signal }) => {
     try {
-      const { status, value } = await route({ method, url: path,
+      const { status, value } = await route({ method, url: path, signal,
         body: async () => { if (body === undefined) throw new HostError(415, "json_required"); return body; } }, options.link!.runtimeId);
       return { status, body: value };
     } catch (error) {
@@ -973,6 +1009,8 @@ export async function startAgentHostServer(options: HostServerOptions) {
     close(): Promise<void> {
       if (closed) return closed;
       closing = true;
+      changes.close();
+      for (const runtime of runtimes.values()) if (runtime.native) delete runtime.native.onAppend;
       link?.close();
       closed = (async () => {
         const stopped = new Promise<void>((resolve, reject) =>

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { legacySession } from "../src/ledger/ledger.js";
 import { admission, AGENT, harness, OWNER_ON_CHAT, type Harness, type HarnessOptions } from "./fixtures/work-harness.js";
-import { owner, root, setup as service, until } from "./ledger-fixture.js";
+import { owner, root, setup as service, until } from "./ledger/fixture.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });

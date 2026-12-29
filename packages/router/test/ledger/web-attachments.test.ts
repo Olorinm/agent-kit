@@ -1,73 +1,26 @@
+import { owner, root, enc, until, Host, setupWithHost } from "./fixture.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { ManagedService, createManagedApp, type ServiceConfig, type ServiceExtension } from "../src/service/managed.js";
-import { channelConfigSchema, createChannelRuntime } from "../src/service/channels.js";
-import { withChat } from "./fixtures/chat-channel.js";
-import type { HostPort, HostRun } from "../src/execution/host.js";
-import { ChannelTools } from "../src/communication/tools.js";
-import { AgentLedger } from "../src/ledger/ledger.js";
+import { type ServiceConfig } from "../../src/service/managed.js";
+import { ChannelTools } from "../../src/communication/tools.js";
 
 /** ADR 0005 16.5 end to end: upload → send with attachments → the Host reads them → agent media back → redaction. */
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
-const owner = "@alice:example.test", other = "@bob:example.test", root = "/_agent-router/v1", enc = encodeURIComponent;
 const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
-class Host implements HostPort {
+class AttachmentHost extends Host {
   restricted = false;
-  identity = "fixture-host";
-  starts: Parameters<HostPort["start"]>[0][] = [];
-  runs = new Map<string, HostRun>();
   files = new Map<string, Buffer>();
-  async connect() {}
-  async start(input: Parameters<HostPort["start"]>[0]): Promise<HostRun> {
-    this.starts.push(input);
-    const run: HostRun = { id: `run-${this.starts.length}`, sessionId: input.sessionId, runtimeId: input.runtimeId, status: "completed", answer: `回答-${this.starts.length}` };
-    this.runs.set(run.id, run); return run;
-  }
-  async get(id: string) { return this.runs.get(id)!; }
-  async cancel() {}
-  async calls() { return []; }
-  async resolve() {}
   async readFile(_sessionId: string, path: string) {
     const bytes = this.files.get(path); if (!bytes) throw new Error("file_not_found");
     return { content: bytes.toString("base64"), encoding: "base64" as const };
   }
 }
-async function until<T>(read: () => T | Promise<T>, predicate: (value: T) => boolean, ms = 10_000): Promise<T> {
-  const deadline = Date.now() + ms;
-  for (;;) { const value = await read(); if (predicate(value)) return value; if (Date.now() > deadline) throw new Error(`timed out: ${JSON.stringify(value)}`); await new Promise((r) => setTimeout(r, 25)); }
-}
 async function setup(overrides: Partial<ServiceConfig> = {}, restricted = false) {
-  const stateDir = mkdtempSync(join(tmpdir(), "ledger-web-att-"));
-  cleanup.push(() => rmSync(stateDir, { recursive: true, force: true }));
-  const host = new Host(), extensions = new Map<string, ServiceExtension>();
+  const host = new AttachmentHost();
   host.restricted = restricted;
-  const service: ManagedService = new ManagedService({ serverName: "example.test", publicUrl: "https://example.test/_agent-router/v1",
-    stateDir, ...overrides }, {
-    authenticate: async (token) => { if (token === "alice") return owner; if (token === "bob") return other; throw new Error("bad_credentials"); },
-    configure: async (agent, runtime) => {
-      const config = channelConfigSchema.parse({ agents: [{ agentId: agent.id, connections: [],
-        host: { binding: "fixture", runtimeId: "fixture" } }] }).agents[0]!;
-      const extension = withChat(await createChannelRuntime(agent, runtime, config, stateDir, (name) => {
-        const issued = service.issue(agent.id, name);
-        return { id: issued.instance.id, validate: () => { service.instance(issued.token, agent.id); } };
-      }, host, { persons: service.persons, attachments: service.attachments }), [owner]);
-      extensions.set(agent.id, extension);
-      return extension;
-    } });
-  cleanup.push(() => service.close());
-  const server = createManagedApp(service).listen(0, "127.0.0.1");
-  await new Promise<void>((r) => server.once("listening", r));
-  cleanup.push(() => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }));
-  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  async function api(path: string, token = "alice", method = "GET", body?: unknown) {
-    const response = await fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    return { status: response.status, data: await response.json() as any };
-  }
+  const fixture = await setupWithHost(host, cleanup, overrides);
+  const { base, api, agent } = fixture;
   async function upload(bytes: Buffer, type: string, name: string, token = "alice") {
     const response = await fetch(`${base}${root}/web/attachments`, { method: "POST", body: new Blob([new Uint8Array(bytes)]),
       headers: { Authorization: `Bearer ${token}`, "Content-Type": type, "X-File-Name": `UTF-8''${enc(name)}` } });
@@ -77,13 +30,8 @@ async function setup(overrides: Partial<ServiceConfig> = {}, restricted = false)
     const response = await fetch(base + url, { headers: { Authorization: `Bearer ${token}` } });
     return { status: response.status, body: Buffer.from(await response.arrayBuffer()), type: response.headers.get("content-type") };
   }
-  const agent = await service.create(owner, "helper");
-  const ledger = AgentLedger.open((await service.runtime(agent.id)).store);
-  const chatId = `dm:${agent.id}`;
   await api(`${root}/web/chats/dm`, "alice", "POST", { agentId: agent.id });
-  const send = (body: Record<string, unknown>, token = "alice") => api(`${root}/web/chats/${enc(chatId)}/messages`, token, "POST", body);
-  const events = async () => (await api(`${root}/web/chats/${enc(chatId)}/events?limit=200`)).data.events as any[];
-  return { service, api, upload, download, agent, ledger, host, chatId, send, events, extension: () => extensions.get(agent.id)! };
+  return { ...fixture, upload, download };
 }
 const key = "01JC9Z7Q4M0000000000000001";
 const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from("pixels")]);

@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import type { ManagedAgent, ServiceExtension } from "./managed.js";
+import type { ManagedAgent, ServiceDependencies, ServiceExtension } from "./managed.js";
 import type { AgentRuntime } from "../agents/runtime.js";
 import { CommunicationCore } from "../communication/core.js";
 import { ServiceHttp } from "../http.js";
-import { HttpAgentHost, type HostPort } from "../execution/host.js";
+import { HostChanges } from "../execution/changes.js";
+import { HostRuns, HttpAgentHost, type HostPort } from "../execution/host.js";
 import { RunObservation } from "../execution/observation.js";
 import { HostWorker } from "../execution/host-worker.js";
 import { WorkSessions } from "../execution/sessions.js";
@@ -105,11 +106,16 @@ export function identityHooks(identity: Identities, ownerId: string, namespaces:
 export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRuntime, config: AgentChannelConfig,
   directory: string, issue: (name: string) => { id: string; validate: () => void; wake?: () => void }, suppliedHost?: HostPort,
   options: { guard?: import("../execution/outbound.js").OutboundGuard | undefined; persons?: PersonRegistry | undefined; identity?: Identities | undefined;
+    changes?: HostChanges;
+    onRuntimeChange?: ServiceDependencies["onRuntimeChange"];
+    channelIntervals?: ServiceDependencies["channelIntervals"];
     attachments?: OwnerAttachments | undefined;
     /** The owner's hub rooms (ADR 0005 phase 5); registers the `room` connection. */
     rooms?: (() => HubRooms | undefined) | undefined;
     /** A browser has the session's chat open (owner notifications are skipped). */
     watching?: ((sessionKey: string) => boolean) | undefined } = {}): Promise<ServiceExtension> {
+  const { dispatchMs = 250, workerMs = 1000 } = options.channelIntervals ?? {};
+  for (const ms of [dispatchMs, workerMs]) if (!Number.isInteger(ms) || ms <= 0 || ms > 2 ** 31 - 1) throw new Error("invalid_channel_interval");
   const core = new CommunicationCore(agent.id, runtime.store, runtime.work, () => runtime.assertLease());
   // Ledger identity (ADR 0005 section 9): who is speaking, scoped by provider and namespace. Routing is unchanged.
   const owner = personId(agent.owner), namespaces = new Map<string, { provider: IdentityProvider; namespace: string }>();
@@ -169,6 +175,7 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
         else pending = true;
       },
       wait: async (ms: number) => {
+        if (controller.signal.aborted) return;
         if (pending) { pending = false; return; }
         await new Promise<void>((resolve) => {
           const onAbort = () => { clearTimeout(timer); wake = undefined; resolve(); };
@@ -181,8 +188,46 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
     };
   };
   const dispatchWake = createWake(), workerWake = createWake();
-  core.onDispatched = workerWake.kick;
-  const wakeAll = () => { dispatchWake.kick(); workerWake.kick(); };
+  const notify = (reason: Parameters<NonNullable<ServiceDependencies["onRuntimeChange"]>>[0]["reason"]) => {
+    if (!options.onRuntimeChange) return;
+    queueMicrotask(() => {
+      if (controller.signal.aborted) return;
+      try { options.onRuntimeChange!({ owner: agent.owner, agentId: agent.id, reason }); }
+      catch { /* Hints never determine a durable outcome. */ }
+    });
+  };
+  const wakeAll = () => { dispatchWake.kick(); worker?.changed(); };
+  core.onDisconnect = dispatchWake.kick;
+  core.ledger.onChange = reason => {
+    if (reason === "redact") return wakeAll();
+    if (reason === "dispatch" || reason === "card") dispatchWake.kick();
+    if (reason !== "dispatch") notify(reason);
+  };
+  runtime.work.onChange = kind => {
+    if (kind === "input") worker?.changed();
+    else {
+      dispatchWake.kick();
+      if (kind === "terminal") worker?.changed();
+    }
+  };
+  let unsubscribe: (() => void) | undefined;
+  if (worker) {
+    const host = worker.host;
+    worker.onWake = workerWake.kick;
+    worker.onBinding = () => notify("binding");
+    if (host instanceof HostRuns) {
+      host.onResolved = id => { if (!controller.signal.aborted) worker!.changed(id); };
+      worker.onConnected = ready => {
+        if (!ready) { unsubscribe?.(); unsubscribe = undefined; return; }
+        if (controller.signal.aborted || !host.changeWait || unsubscribe) return;
+        const group = config.host!.binding ?? key(host.identity, config.host!.tokenFile!);
+        unsubscribe = (options.changes ?? new HostChanges()).subscribe(group, { http: host.http, wake(native) {
+          worker!.changed();
+          if (native) notify("native");
+        } });
+      };
+    }
+  }
   const sessions = worker ? new WorkSessions(agent.id, agent.owner, config.host!.runtimeId, worker.instanceId,
     runtime.store, runtime.work, worker.host, core, () => runtime.assertLease(), input => worker!.dependencyWait(input), options.guard,
     { steer: (...args) => control.steer(...args) }) : undefined;
@@ -202,21 +247,14 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
   if (worker) worker.control = control;
   core.control = async (input) => Boolean(await control.command(input)) || Boolean(await worker?.handleInput(input));
   if (worker && sessions) worker.prepareSession = (contextId, taskId) => sessions.prepareChannelSession(contextId, taskId);
-  // Wake dispatch/worker immediately on web or work submission so idle turns skip polling delay.
-  const origWebSubmit = web.submit.bind(web);
-  web.submit = (input) => { const res = origWebSubmit(input); wakeAll(); return res; };
-  const origWebRedact = web.redact.bind(web);
-  web.redact = (person, sessionKey, eventId, idempotencyKey) => { const res = origWebRedact(person, sessionKey, eventId, idempotencyKey); wakeAll(); return res; };
-  if (sessions) {
-    const origSessionSubmit = sessions.submit.bind(sessions);
-    sessions.submit = async (input) => { const res = await origSessionSubmit(input); workerWake.kick(); return res; };
-  }
   let loops: Promise<void>[] = [];
-  const loop = async (operation: () => Promise<void>, interval: number, wake: ReturnType<typeof createWake>) => {
+  const loop = async (operation: () => Promise<void>, interval: number, wake: ReturnType<typeof createWake>, deadline?: () => number) => {
     while (!controller.signal.aborted) {
       try { await operation(); } catch { /* Durable records remain pending; status exposes channel/Host failures. */ }
       if (controller.signal.aborted) break;
-      await wake.wait(interval);
+      let ms = interval;
+      try { if (deadline) ms = Math.min(ms, Math.max(1, deadline() - Date.now())); } catch { /* Retry on the normal timer. */ }
+      await wake.wait(ms);
     }
   };
   return {
@@ -228,11 +266,24 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
           await core.dispatch();
           expireRequests(core.ledger, core);
           await core.flush();
-        }, 250, dispatchWake),
-        ...(worker ? [loop(() => worker!.tick(), 1000, workerWake)] : []),
+        }, dispatchMs, dispatchWake, () => core.nextDeadline()),
+        ...(worker ? [loop(() => worker!.tick(), workerMs, workerWake)] : []),
       ];
     },
-    stop: async () => { controller.abort(); await core.stop(); await Promise.allSettled(loops); },
+    stop: async () => {
+      controller.abort();
+      unsubscribe?.();
+      if (worker) {
+        delete worker.onWake;
+        delete worker.onConnected;
+        delete worker.onBinding;
+        if (worker.host instanceof HostRuns) delete worker.host.onResolved;
+      }
+      delete core.ledger.onChange;
+      delete runtime.work.onChange;
+      await core.stop();
+      await Promise.allSettled(loops);
+    },
     status: () => {
       return { ...core.status(), host: worker?.status() ?? null };
     },

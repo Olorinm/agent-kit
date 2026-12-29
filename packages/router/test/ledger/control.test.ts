@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { legacySession } from "../src/ledger/ledger.js";
-import { personId } from "../src/ledger/registry.js";
-import { enc, ik, owner, root, setup, until } from "./ledger-fixture.js";
+import { legacySession } from "../../src/ledger/ledger.js";
+import { personId } from "../../src/ledger/registry.js";
+import { enc, ik, owner, root, setup, until } from "./fixture.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });

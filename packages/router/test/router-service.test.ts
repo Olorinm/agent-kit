@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { createRouter, loadServiceConfig, type ServiceConfig } from "../src/server.js";
-import { Host, until } from "./ledger-fixture.js";
+import { Host, until } from "./ledger/fixture.js";
 import { digest } from "../src/execution/protocol.js";
 
 /**

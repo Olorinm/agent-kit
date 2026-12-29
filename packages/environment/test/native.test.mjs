@@ -206,3 +206,38 @@ test("an asynchronous endpoint lookup cannot restart the workload across a pause
   assert.equal(await lookup, "environment_not_running");
   assert.equal((await provider.info(id)).state, "paused");
 });
+
+test("handoff proves the connected peer before sending a bearer and adopts a legacy health-only Host", {
+  skip: !["linux", "darwin"].includes(process.platform),
+}, async t => {
+  const { createServer } = await import("node:http");
+  const { once } = await import("node:events");
+  const f = await fixture(t, { hostVersion: "old" });
+  await writeFile(join(f.base, "workload.cjs"), `
+    require("node:http").createServer((req, res) => {
+      res.end(JSON.stringify({ ok: req.headers.authorization === "Bearer test-handoff", protocolVersion: 1, pid: process.pid }));
+    }).listen(Number(process.argv[2]), "127.0.0.1");
+  `);
+  const id = await f.create();
+  const { directory } = await f.provider.info(id);
+  await f.provider.writeFile(id, join(directory, "token"), "test-handoff");
+  const { pid } = await answer(f.provider, id);
+  const path = join(f.root, id, "workload.json");
+  const receipt = JSON.parse(await readFile(path, "utf8"));
+  await f.provider.closeWorkloads("restart");
+  let requests = 0;
+  const stranger = createServer((_req, res) => { requests++; res.end("{}"); });
+  stranger.listen(0, "127.0.0.1");
+  await once(stranger, "listening");
+  t.after(() => stranger.close());
+  const next = f.make();
+  await writeFile(path, JSON.stringify({ ...receipt, port: stranger.address().port }));
+  await assert.rejects(next.httpEndpoint(id, 37420), { code: "workload_unavailable" });
+  assert.equal(requests, 0);
+  assert.equal(alive(pid), true);
+  await writeFile(path, JSON.stringify({ ...receipt, version: "older" }));
+  assert.equal((await answer(next, id)).pid, pid);
+  assert.equal((await next.info(id)).hostUpdatePending, true);
+  await next.closeWorkloads("stop");
+  assert.equal(await gone(pid), true);
+});

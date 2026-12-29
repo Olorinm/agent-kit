@@ -89,6 +89,21 @@ workers and refuses running or unknown runs before invoking a product lifecycle 
 operations rebuild the channel runtime through its factory. The product owns its operation journal, recovery and
 readiness guard.
 
+## Wakeups and reconciliation
+
+`dependencies.onRuntimeChange({ owner, agentId, reason })` is an optional synchronous hint for
+the embedding product. Schedule a read of durable state in the indicated scope. The reason is
+`settlement` for a new settlement, `card` for an approval or question change, `terminal` for a
+published turn, `binding` when a claim is associated with a run, or `native` when a Host's native
+log may have changed. Notifications can overlap, arrive during a scan or be lost across a restart.
+Always keep a periodic reconciliation pass. Callback failures have no effect on a durable outcome.
+
+Router checks Host health for `capabilities.changeWait === 1`. It keeps one cancellable wait per
+binding, including shared bindings, and reads authoritative records after a change. No capability
+is required for the existing periodic worker. For tests, `dependencies.channelIntervals` accepts
+positive integer `workerMs` and `dispatchMs`. Defaults are 1000 and 250 ms. A delivery retry,
+card deadline or reconnect can require an earlier dispatch even when the test uses large values.
+
 ## Deletion
 
 `service.delete(owner, agentId)` (also `DELETE /_agent-router/v1/agents/:agentId`) calls the `beforeDelete` dependency

@@ -69,6 +69,7 @@ CREATE INDEX IF NOT EXISTS ledger_events_ref ON ledger_events(ref_event_id) WHER
 CREATE INDEX IF NOT EXISTS ledger_pending_due ON ledger_pending_inputs(state, created_at) WHERE state IN ('queued','starting');
 CREATE INDEX IF NOT EXISTS ledger_turns_session ON ledger_turns(session_key, created_at);
 CREATE INDEX IF NOT EXISTS ledger_cards_open ON ledger_cards(session_key) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS ledger_cards_deadline ON ledger_cards(deadline_at) WHERE status='pending' AND source='product' AND answer_key IS NULL;
 CREATE INDEX IF NOT EXISTS ledger_deliveries_due ON ledger_deliveries(next_at) WHERE status = 'queued';
 CREATE INDEX IF NOT EXISTS ledger_deliveries_event ON ledger_deliveries(event_id);
 CREATE INDEX IF NOT EXISTS ledger_platform_by_event ON ledger_platform_messages(event_id);

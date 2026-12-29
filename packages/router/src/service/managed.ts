@@ -71,6 +71,8 @@ export interface ServiceExtension {
   readAttachment?(inputId: string, reference: AttachmentReference): Promise<MediaContent>;
 }
 export interface ServiceDependencies {
+  onRuntimeChange?: (event: { owner: string; agentId: string; reason: "settlement" | "card" | "terminal" | "binding" | "native" }) => void;
+  channelIntervals?: { dispatchMs?: number; workerMs?: number };
   linkFilePolicy?: LinkFilePolicy;
   outboundGuard?: import("../execution/outbound.js").GuardFactory;
   /**

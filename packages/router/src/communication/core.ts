@@ -104,6 +104,7 @@ interface Connection { definition: ConnectionDefinition; adapter: ChannelAdapter
  */
 export class CommunicationCore {
   private readonly connections = new Map<string, Connection>();
+  onDisconnect?: () => void;
   onDispatched?: () => void;
   private dispatching = false;
   private flushing = false;
@@ -229,12 +230,18 @@ export class CommunicationCore {
       }) as ChannelContext["checkpoint"],
       error: (code) => { this.connection(connectionId).lastError = code; },
       disconnected: (error) => {
+        this.onDisconnect?.();
         const connection = this.connection(connectionId); connection.connected = false; connection.lastError = error;
         connection.nextStart = Date.now() + Math.min(60_000, 1000 * 2 ** Math.min(++connection.failures, 6));
       },
     };
   }
   async start(): Promise<void> { await this.reconnect(); }
+  nextDeadline() {
+    let due = this.ledger.nextDeadline();
+    for (const connection of this.connections.values()) if (!connection.connected) due = Math.min(due, connection.nextStart);
+    return due;
+  }
   async reconnect(now = Date.now()): Promise<void> {
     await Promise.all([...this.connections].map(async ([id, connection]) => {
       if (connection.connected || connection.nextStart > now) return;

@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { CommunicationCore } from "../src/communication/core.js";
-import { DurableStore } from "../src/communication/store.js";
-import { CliWork } from "../src/execution/work.js";
-import { HostWorker } from "../src/execution/host-worker.js";
-import type { HostPort, HostRun } from "../src/execution/host.js";
-import { AgentLedger, legacySession } from "../src/ledger/ledger.js";
-import { personId } from "../src/ledger/registry.js";
-import { WebChannel } from "../src/channels/web/index.js";
-import { WEB_CONNECTION } from "../src/ledger/surfaces.js";
-import type { ChannelAdapter, ChannelContext, ChannelKind, ChannelMessage, ReplyRoute } from "../src/communication/types.js";
+import { CommunicationCore } from "../../src/communication/core.js";
+import { DurableStore } from "../../src/communication/store.js";
+import { CliWork } from "../../src/execution/work.js";
+import { HostWorker } from "../../src/execution/host-worker.js";
+import type { HostPort, HostRun } from "../../src/execution/host.js";
+import { AgentLedger, legacySession } from "../../src/ledger/ledger.js";
+import { personId } from "../../src/ledger/registry.js";
+import { WebChannel } from "../../src/channels/web/index.js";
+import { WEB_CONNECTION } from "../../src/ledger/surfaces.js";
+import type { ChannelAdapter, ChannelContext, ChannelKind, ChannelMessage, ReplyRoute } from "../../src/communication/types.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); });

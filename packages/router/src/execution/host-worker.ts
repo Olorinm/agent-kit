@@ -39,6 +39,19 @@ export class HostWorker {
   private busy = false;
   private pending: HostCall[] = [];
   private connected = false;
+  private readonly dirty = new Set<string>();
+  onWake?: () => void;
+  onBinding?: () => void;
+  onConnected?: (ready: boolean) => void;
+  changed(runId?: string) {
+    if (!this.onWake) return;
+    // A tick can see this claim still observing its old snapshot. Retry it once after that observation.
+    for (const id of this.observing.keys()) {
+      const run = runId && this.store.get<RunBinding>("communication_runs", id)?.runId;
+      if (!run || run === runId) this.dirty.add(id);
+    }
+    this.onWake?.();
+  }
   private readonly observing = new Map<string, Promise<void>>();
   private readonly executingTools = new Map<string, Promise<void>>();
   // Active runs only. The native adapter and Host can both announce one call.
@@ -122,13 +135,14 @@ export class HostWorker {
       }
       try { this.validate(); }
       catch (error) {
+        this.connected = false; this.onConnected?.(false);
         if (this.wake && this.work.claimable(this.instanceId, true, true, blockedContexts)) this.wake();
         throw error;
       }
       // A Host that connects by itself is asked again after every absence; nothing is claimed while it is away.
-      if (this.host.online?.() === false) { this.connected = false; throw new ChannelHttpError(503, HOST_OFFLINE); }
+      if (this.host.online?.() === false) { this.connected = false; this.onConnected?.(false); throw new ChannelHttpError(503, HOST_OFFLINE); }
       const refresh = !this.connected || !!this.control;
-      if (!this.connected) { await this.host.connect(); this.connected = true; }
+      if (!this.connected) { await this.host.connect(); this.connected = true; this.onConnected?.(true); }
       // Planned card answers whose Host call did not complete (ADR 16.1 step 6) are resolved again.
       if (this.control) await this.control.reresolve().catch(() => undefined);
       await this.control?.reconcileSteers();
@@ -250,11 +264,15 @@ export class HostWorker {
     if (this.dependencyWaits.has(id)) throw new WorkError("work_dependency_wait_in_progress", 409);
     if ([...this.dependencyWaits.values()].filter(wait => wait.runId === input.runId).length >= 8) throw new WorkError("work_dependency_capacity_exhausted", 409);
     this.dependencyWaits.set(id, input);
+    if (queued) this.onWake?.();
     return () => { if (this.dependencyWaits.get(id) === input) this.dependencyWaits.delete(id); };
   }
   private launch(id: string, operation: () => Promise<void>) {
     if (this.observing.has(id)) return;
-    const pending = operation().catch(error => this.recordFailure(error)).finally(() => this.observing.delete(id));
+    const pending = Promise.resolve().then(operation).catch(error => this.recordFailure(error)).finally(() => {
+      this.observing.delete(id);
+      if (this.dirty.delete(id)) this.onWake?.();
+    });
     this.observing.set(id, pending);
   }
   private refreshPending() { this.pending = [...this.pendingByRun.values()].flat(); }
@@ -276,6 +294,7 @@ export class HostWorker {
       this.store.set("execution_sessions", contextId, this.renew(this.session(contextId)));
       this.release(claimId, taskId);
     });
+    this.onWake?.();
     return true;
   }
   private async processClaim(claim: ReturnType<CliWork["inspect"]>): Promise<void> {
@@ -393,6 +412,7 @@ export class HostWorker {
           if (started.sessionId !== sessionId || started.runtimeId !== runtimeId) throw new Error("host_run_scope_mismatch");
           binding = { ...binding, phase: "running", runId: started.id, submittedAt, runningAt: Date.now() };
           this.store.set("communication_runs", claim.claimId, binding);
+          this.onBinding?.();
           this.communication?.accepted(claim.id);
           this.turn(claim.id, "running");
         } catch (error) {
@@ -818,7 +838,10 @@ export class HostWorker {
       this.store.set("communication_tools", id, receipt);
     }
     this.validate();
-    if (receipt.result) await guardedResolve(this.work, this.host, call.runId, call.id, receipt.result);
+    if (receipt.result) {
+      await guardedResolve(this.work, this.host, call.runId, call.id, receipt.result);
+      this.changed(call.runId);
+    }
   }
   async resolve(callId: string, result: unknown): Promise<void> {
     this.validate();
@@ -827,6 +850,7 @@ export class HostWorker {
     const binding = this.store.runs.byRun(call.runId).find(({ value }) => value.runId === call.runId && value.phase === "running")?.value;
     if (!binding) throw new WorkError("call_run_not_active");
     await guardedResolve(this.work, this.host, call.runId, call.id, result);
+    this.changed(call.runId);
   }
   /** Owner explicitly associates a lost submission with an observed Host run; no model rerun. */
   async reconcile(claimId: string, runId: string): Promise<void> {
@@ -838,6 +862,8 @@ export class HostWorker {
     const result = await this.host.get(runId);
     if (result.sessionId !== binding.sessionId || result.runtimeId !== this.session(binding.contextId).runtimeId || result.outcome?.outcomeUnknown) throw new WorkError("host_run_not_reconcilable");
     this.store.set("communication_runs", claimId, { ...binding, phase: "running", runId });
+    this.onBinding?.();
+    this.changed(runId);
     this.communication?.accepted(binding.taskId);
     this.turn(binding.taskId, "running");
     this.ledger(() => this.control?.unknownSettled(binding.taskId));

@@ -284,6 +284,7 @@ Every operation requires `Authorization: Bearer <token>` and JSON bodies for POS
 | Operation                                       | Meaning                                                                                                                        |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `GET /v1/health`                                | Service protocol version (`1`).                                                                                                |
+| `GET /v1/changes?epoch=…&after=…&waitMs=…` | Wait for a change to visible run state, calls or native logs. Returns a cursor only. |
 | `GET /v1/runtimes`                              | Configured profiles and control availability.                                                                                  |
 | `POST /v1/runtimes/inspect`                     | Check `{ runtimeId }` without running an Agent.                                                                                |
 | `POST /v1/runs`                                 | Submit `{ sessionId, runtimeId, requestKey?, instructions?, input, inputItems?, toolOutput?, attachments?, context?, tools?, settings?, mode?, timeoutMs? }`; returns `202` with a run record. |
@@ -307,6 +308,20 @@ Every operation requires `Authorization: Bearer <token>` and JSON bodies for POS
 
 Workspace file access is opt-in via `workspaceFiles: true`. Paths stay under the selected profile's workspace; symlinks are rejected. `expectedRevision: null` requires a new file; a prior revision prevents overwriting a change already observed by this process. This is an optimistic check, not a transaction with unrelated filesystem writers or an OS sandbox for native tools. The client exposes `readFile`, `writeFile`, `readBinaryFile`, `writeBinaryFile`, and `listFiles`. Text files are limited to 1 MB; binary files to 30 MiB. Binary content is canonical base64 and revisions hash the decoded bytes.
 
+## Change notifications
+
+A Host advertising `capabilities.changeWait === 1` in health supports an authenticated, cancellable wait.
+Read `GET /v1/changes?waitMs=0` for the initial `{ epoch, version, nativeVersion }` and check durable state.
+Then supply that epoch and version as `epoch` and `after`. A stale cursor or different process epoch returns
+immediately. A timeout returns the latest cursor, which can be unchanged. The default wait is 20 seconds,
+with an accepted range of 0 through 25,000 ms. Closing the HTTP request, link or service releases its waiters.
+
+Re-read durable state after a change or reconnect. Streaming events can be coalesced. Tool calls, results
+and terminal transitions wake waiters immediately. The owner can use `nativeVersion` to decide whether
+to read the separate native log. A runtime-scoped request or Host link can observe only that runtime's run
+and call changes and receives no native counter. This cursor is independent of every run and native event
+cursor. Keep a periodic reconciliation pass for old Hosts and lost notifications.
+
 ## Disconnects, restart and duplicate operations
 
 - Disconnecting HTTP or aborting `task.wait()` stops observation, not the native task. Call `task.cancel()` to request cancellation.
@@ -321,7 +336,16 @@ Workspace file access is opt-in via `workspaceFiles: true`. Paths stay under the
 - Product-tool deadlines default to 120 seconds. Native approvals and questions wait until answered, cancelled or ended by the run or upstream provider. Host rejects late replies.
 - Reposting the same result for a completed call succeeds, including after restart. A different result conflicts. The same SDK task object caches executions across repeated observation; different clients/pages can execute the same pending call. The product must persist a `callId` receipt together with its business change. This is not an exactly-once side-effect guarantee.
 - SQLite saves task results/events/call records independently of the product. It holds one process's exclusive state lock, released by the OS on crash. A second service cannot share this state directory concurrently.
-- After a crash, unfinished runs become `failed` with `outcomeUnknown: true` and `host_restarted`; pending calls become cancelled. Nothing is replayed automatically. Completed native bindings can be continued by a new, explicitly submitted turn. Preserve both Host state and the Kernel's native storage.
+- By default after a crash, unfinished runs become `failed` with `outcomeUnknown: true` and `host_restarted`; pending calls become cancelled. Nothing is replayed automatically. Completed native bindings can be continued by a new, explicitly submitted turn. Preserve both Host state and the Kernel's native storage.
+- A custom `ServiceRuntime` with an independently durable remote operation can opt into
+  `async *recover({ runId, sessionId, sequence, signal })`. Persist the remote ticket under the original run ID.
+  On startup the Host requires a matching runtime, configuration key and live session binding. It reserves the
+  same session, counts the original run as active and passes the last Host event sequence. Look up that ticket
+  with a bounded timeout, honor cancellation and emit only unseen progress followed by `turn.finished` with
+  the same run ID. The adapter owns its upstream cursor and lookup timeout. A missing ticket, lookup error
+  or missing terminal yields `host_restarted` with an unknown outcome. A shutdown can leave the run available
+  for another attachment. The Host never calls `run` again and supplies no original input, tools or grants.
+  Interrupted pending calls remain cancelled. Built-in adapters retain the default behavior.
 
 ## Media input
 

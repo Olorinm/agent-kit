@@ -1,14 +1,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ManagedService, createManagedApp, type ServiceConfig, type ServiceExtension } from "../src/service/managed.js";
-import { withChat } from "./fixtures/chat-channel.js";
-import { channelConfigSchema, createChannelRuntime } from "../src/service/channels.js";
-import { ChannelHttpError } from "../src/http.js";
-import type { HostCall, HostPort, HostRun } from "../src/execution/host.js";
-import { AgentLedger } from "../src/ledger/ledger.js";
+import { ManagedService, createManagedApp, type ServiceConfig, type ServiceExtension } from "../../src/service/managed.js";
+import { withChat } from "../fixtures/chat-channel.js";
+import { channelConfigSchema, createChannelRuntime } from "../../src/service/channels.js";
+import { ChannelHttpError } from "../../src/http.js";
+import type { HostCall, HostPort, HostRun } from "../../src/execution/host.js";
+import { AgentLedger } from "../../src/ledger/ledger.js";
 
-/** Shared fixture of the phase 4 ledger tests: a managed service with a scripted Host. */
+/** Shared fixture for ledger tests: a managed service with a scripted Host. */
 export const owner = "@alice:example.test", other = "@bob:example.test", root = "/_agent-router/v1", enc = encodeURIComponent;
 export type Plan = Array<Omit<HostCall, "runId" | "status" | "deadlineAt"> & { deadlineAt?: string }>;
 export class Host implements HostPort {
@@ -61,23 +61,51 @@ export async function until<T>(read: () => T | Promise<T>, predicate: (value: T)
   const deadline = Date.now() + ms;
   for (;;) { const value = await read(); if (predicate(value)) return value; if (Date.now() > deadline) throw new Error(`timed out: ${JSON.stringify(value).slice(0, 2000)}`); await new Promise((r) => setTimeout(r, 25)); }
 }
-export async function setup(cleanup: Array<() => void | Promise<void>>, overrides: Partial<ServiceConfig> = {}, connections: unknown[] = []) {
-  const stateDir = mkdtempSync(join(tmpdir(), "ledger-phase4-"));
+type Cleanup = Array<() => void | Promise<void>>;
+export function setup(cleanup: Cleanup, overrides: Partial<ServiceConfig> = {}, connections: unknown[] = []) {
+  return setupWithHost(new Host(), cleanup, overrides, connections);
+}
+
+export async function setupWithHost<T extends Host>(host: T, cleanup: Cleanup, overrides: Partial<ServiceConfig> = {}, connections: unknown[] = []) {
+  const stateDir = mkdtempSync(join(tmpdir(), "ledger-service-"));
   cleanup.push(() => rmSync(stateDir, { recursive: true, force: true }));
-  const host = new Host(), extensions = new Map<string, ServiceExtension>();
+  const extensions = new Map<string, ServiceExtension>();
   const service: ManagedService = new ManagedService({ serverName: "example.test", publicUrl: "https://example.test/_agent-router/v1",
     stateDir, ...overrides }, {
-    authenticate: async (token) => { if (token === "alice") return owner; if (token === "bob") return other; throw new Error("bad_credentials"); },
+    authenticate,
     configure: async (agent, runtime) => {
       const config = channelConfigSchema.parse({ agents: [{ agentId: agent.id, connections, host: { binding: "fixture", runtimeId: "fixture" } }] }).agents[0]!;
       const extension = withChat(await createChannelRuntime(agent, runtime, config, stateDir, (name) => {
         const issued = service.issue(agent.id, name);
         return { id: issued.instance.id, validate: () => { service.instance(issued.token, agent.id); } };
-      }, host, { persons: service.persons, watching: (sessionKey) => service.hubs.hub(agent.owner).watching(agent.id, sessionKey) }), [owner]);
+      }, host, { persons: service.persons, ...("readFile" in host && { attachments: service.attachments }),
+        watching: (sessionKey) => service.hubs.hub(agent.owner).watching(agent.id, sessionKey) }), [owner]);
       if (extension.control) extension.control.replanGraceMs = 0;
       extensions.set(agent.id, extension);
       return extension;
     } });
+  const { api, port, base } = await listen(cleanup, service);
+  const agent = await service.create(owner, "helper");
+  const ledger = AgentLedger.open((await service.runtime(agent.id)).store);
+  const chatId = `dm:${agent.id}`, chat = `${root}/web/chats/${enc(chatId)}`;
+  const send = (body: Record<string, unknown>, token = "alice") => api(`${chat}/messages`, token, "POST", body);
+  const events = async () => (await api(`${chat}/events?limit=200`)).data.events as any[];
+  const card = async (predicate: (card: any) => boolean = () => true) =>
+    (await until(events, (items) => items.some((event) => event.kind === "card" && predicate(event.card)))).find((event) => event.kind === "card" && predicate(event.card)).card;
+  const answer = (cardId: string, body: Record<string, unknown>, token = "alice") => api(`${chat}/cards/${enc(cardId)}/answer`, token, "POST", body);
+  return { service, base, api, agent, ledger, host, port, chatId, chat, send, events, card, answer, extension: () => extensions.get(agent.id)! };
+}
+let counter = 0;
+/** A fresh idempotency key (16–128 chars). */
+export const ik = (label = "k") => `${label}${String(++counter).padStart(4, "0")}${"0".repeat(16)}`.slice(0, 32);
+
+export async function authenticate(token: string) {
+  if (token === "alice") return owner;
+  if (token === "bob") return other;
+  throw new Error("bad_credentials");
+}
+
+export async function listen(cleanup: Cleanup, service: ManagedService) {
   cleanup.push(() => service.close());
   const server = createManagedApp(service).listen(0, "127.0.0.1");
   server.on("upgrade", (req, socket, head) => { if (!service.web?.upgrade(req, socket, head)) socket.destroy(); });
@@ -89,16 +117,5 @@ export async function setup(cleanup: Array<() => void | Promise<void>>, override
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     return { status: response.status, data: response.status === 204 ? null : await response.json() as any };
   }
-  const agent = await service.create(owner, "helper");
-  const ledger = AgentLedger.open((await service.runtime(agent.id)).store);
-  const chatId = `dm:${agent.id}`, chat = `${root}/web/chats/${enc(chatId)}`;
-  const send = (body: Record<string, unknown>, token = "alice") => api(`${chat}/messages`, token, "POST", body);
-  const events = async () => (await api(`${chat}/events?limit=200`)).data.events as any[];
-  const card = async (predicate: (card: any) => boolean = () => true) =>
-    (await until(events, (items) => items.some((event) => event.kind === "card" && predicate(event.card)))).find((event) => event.kind === "card" && predicate(event.card)).card;
-  const answer = (cardId: string, body: Record<string, unknown>, token = "alice") => api(`${chat}/cards/${enc(cardId)}/answer`, token, "POST", body);
-  return { service, api, agent, ledger, host, port, chatId, chat, send, events, card, answer, extension: () => extensions.get(agent.id)! };
+  return { port, base, api };
 }
-let counter = 0;
-/** A fresh idempotency key (16–128 chars). */
-export const ik = (label = "k") => `${label}${String(++counter).padStart(4, "0")}${"0".repeat(16)}`.slice(0, 32);

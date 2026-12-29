@@ -21,6 +21,7 @@ export class WorkError extends Error {
 /** The default execution adapter is a durable CLI inbox, with no additional HTTP agent service. */
 export class CliWork implements ExecutionBackend {
   /** Called once when a task reaches a terminal state, inside the transaction that records it. */
+  onChange?: (kind: "input" | "event" | "terminal") => void;
   settled?: (task: Task) => void;
   constructor(readonly store: DurableStore) {}
   private load(id: string): Work {
@@ -66,6 +67,7 @@ export class CliWork implements ExecutionBackend {
       this.fit(work.task);
       this.store.set("cli_work", work.task.id, work);
       this.store.set("cli_message_ids", message.messageId, { id: work.task.id, hash });
+      this.onChange?.("input");
       admitted?.(work.task);
       return work.task;
     });
@@ -183,6 +185,7 @@ export class CliWork implements ExecutionBackend {
       onCancel?.();
       if (terminal(work.task) || work.cancelRequested) return work.task;
       work.cancelRequested = true;
+      this.onChange?.("input");
       this.change(work, work.claim ? TaskState.TASK_STATE_WORKING : TaskState.TASK_STATE_CANCELED,
         work.claim ? "Cancellation requested; waiting for the worker to stop and acknowledge." : "Canceled before execution.");
       return work.task;
@@ -203,6 +206,7 @@ export class CliWork implements ExecutionBackend {
     this.store.set("cli_work", work.task.id, work);
     this.store.set("cli_work_events", randomUUID(), work.task);
     if (terminal(work.task)) this.settled?.(work.task);
+    this.onChange?.(terminal(work.task) ? "terminal" : "event");
   }
   private fit(task: Task): void {
     const overBudget = () => Buffer.byteLength(JSON.stringify(encodeResult(task))) > 44_000;

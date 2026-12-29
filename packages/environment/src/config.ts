@@ -23,6 +23,7 @@ export interface ProviderConfiguration {
   root?: string;
   command?: string[];
   stopTimeoutMs?: number;
+  hostVersion?: string;
 }
 export type ProviderFactory = (options: ProviderConfiguration) => EnvironmentProvider;
 
@@ -56,7 +57,7 @@ export async function loadConfiguration(path: string): Promise<EnvironmentManage
       requestTimeoutMs: item.requestTimeoutMs, allowHttp: item.allowHttp,
       dockerPath: item.dockerPath, maxEnvironments: item.maxEnvironments, ports: item.ports,
       root: typeof item.root === "string" && item.root ? resolve(dirname(resolve(path)), item.root) : item.root,
-      command: item.command, stopTimeoutMs: item.stopTimeoutMs,
+      command: item.command, hostVersion: item.hostVersion, stopTimeoutMs: item.stopTimeoutMs,
     }));
   }
   return new EnvironmentManager(providers);

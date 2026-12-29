@@ -10,6 +10,8 @@ export interface EnvironmentInfo extends EnvironmentRef {
    * filesystem of their own. The provider's file operations stay in it.
    */
   directory?: string;
+  /** A surviving native Host is still serving the previous release or configuration. */
+  hostUpdatePending?: boolean;
 }
 export type ModelCredentialInput =
   | { service: "openai"; mode: "chatgpt"; accessToken: string; refreshToken?: string; accountId?: string; clientId?: string }
@@ -68,6 +70,8 @@ export interface ProviderCapabilities {
   persistence: "provider-template";
 }
 export interface EnvironmentProvider {
+  /** Transfer native workloads to the next coordinator, or explicitly stop them without deleting their files. */
+  closeWorkloads?(mode: "restart" | "stop"): Promise<void>;
   readonly id: string;
   readonly capabilities: ProviderCapabilities;
   create(request: CreateEnvironment): Promise<EnvironmentRef>;
