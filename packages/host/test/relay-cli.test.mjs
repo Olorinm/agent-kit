@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 const run = promisify(execFile);
 const cli = resolve("dist/service/relay-cli.js");
@@ -51,9 +53,9 @@ test("multi-account mail uses scoped references, exact selectors and a single ap
     for await (const chunk of req) body += chunk;
     const { input } = JSON.parse(body);
     if (input.name) calls.push(input);
-    const result = input.action === "accounts" ? { accounts: [{ id: "mail-a", kind: "gmail", email: "a@example.test" },
-      { id: "mail-b", kind: "netease" }] } : { status: "completed", result: input.name.endsWith("read_message")
-        ? { id: "123:7", replyTo: "other@example.test", subject: "question" } : { messages: [{ id: "123:7" }] } };
+    const result = input.action === "accounts" ? { accounts: [{ id: "mail-a", kind: "mail", email: "a@example.test" },
+      { id: "mail-b", kind: "mail" }] } : { status: "completed", result: input.name.endsWith("download_attachment") ? { size:3, data:"YWJj" } : input.name.endsWith("read_message")
+        ? { id: "123:7", replyTo: "other@example.test", messageId: "<id@example.test>", references: ["<root@example.test>"], subject: "question" } : { messages: [{ id: "123:7" }] } };
     res.end(JSON.stringify({ result: { success: true, contentItems: [{ text: JSON.stringify(result) }] } }));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -67,5 +69,20 @@ test("multi-account mail uses scoped references, exact selectors and a single ap
   assert.match((await exec("--account", "a@example.test", "search", "--unread")).stdout, /mail-a:123:7/);
   await exec("reply", "mail-a:123:7", "--text", "answer");
   assert.deepEqual(calls.map(c => c.name), ["mail_a__search_inbox", "mail_a__read_message", "mail_a__send_message"]);
-  assert.deepEqual(calls.at(-1).arguments, { to: "other@example.test", subject: "Re: question", text: "answer" });
+  assert.deepEqual(calls.at(-1).arguments, { to: "other@example.test", subject: "Re: question", text: "answer",
+    inReplyTo: "<id@example.test>", references: ["<root@example.test>","<id@example.test>"] });
+  await exec("--account","mail-a","folders");
+  await exec("--account","mail-a","draft","--to","a@example.test,b@example.test","--cc","c@example.test","--text","body","--subject","Meeting");
+  assert.deepEqual(calls.at(-1).arguments.to,["a@example.test","b@example.test"]);
+  await exec("move","mail-b:123:7","--destination","Projects");
+  await exec("unread","mail-a:123:7");
+  await exec("archive","mail-b:123:7");
+  const folder = mkdtempSync(resolve(tmpdir(),"relay-download-"));
+  t.after(() => rmSync(folder,{recursive:true,force:true}));
+  const output = resolve(folder,"saved.bin");
+  await exec("download","mail-b:123:7","a".repeat(64),"--out",output);
+  assert.equal(readFileSync(output,"utf8"),"abc");
+  if (process.platform !== "win32") assert.equal(statSync(output).mode & 0o777,0o600);
+  await assert.rejects(exec("download","mail-b:123:7","a".repeat(64),"--out",output),/Cannot create/);
+  assert.deepEqual(calls.slice(3,8).map(c => c.name), ["mail_a__list_folders","mail_a__save_draft","mail_b__move_message","mail_a__set_flag","mail_b__archive_message"]);
 });
