@@ -1,3 +1,4 @@
+import { contextData } from "../turn-context.js";
 import { gatewayStorageIdentity } from "../storage.js";
 import { SessionManager, sessionPage } from "../sessions.js";
 import { projectProgress } from "../progress.js";
@@ -47,6 +48,7 @@ export interface OpenClawRunRequest {
   input: string;
   attachments?: Array<{ name: string; mediaType: string; data: string }>;
   instructions: string;
+  turnInstructions?: string;
   context?: string;
   model?: string;
   thinking?: string;
@@ -460,8 +462,8 @@ export class OpenClawAgent {
           {
             sessionKey,
             message: [
-              ...(method === "agent" ? [] : [request.instructions]),
-              request.context,
+              ...(method === "agent" ? [] : [request.instructions, request.turnInstructions]),
+              contextData(request.context),
               request.input,
             ]
               .filter(Boolean)
@@ -484,7 +486,7 @@ export class OpenClawAgent {
               : {}),
             ...(method === "agent"
               ? {
-                  extraSystemPrompt: request.instructions,
+                  extraSystemPrompt: [request.instructions, request.turnInstructions].filter(Boolean).join("\n\n"),
                   ...(request.cwd ? { cwd: request.cwd } : {}),
                 }
               : {}),

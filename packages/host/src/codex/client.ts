@@ -64,6 +64,10 @@ export class CodexAppServerClient {
   private readonly transportCleanups: Array<() => void> = [];
   private readonly fallbackHandlers = new Set<ServerRequestHandler>();
   initializeResponse?: CodexInitializeResponse;
+  get supportsApplicationContext() {
+    const version = readCodexVersionFromUserAgent(this.initializeResponse?.userAgent);
+    return !!version && compareVersions(version, "0.177.3") >= 0;
+  }
   private readonly pending = new Map<
     number | string,
     {

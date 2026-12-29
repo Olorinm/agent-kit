@@ -1,3 +1,4 @@
+import { contextData } from "../turn-context.js";
 import { AssistantMessages } from "../assistant-messages.js";
 import { storageIdentity } from "../storage.js";
 import { convertibleImage, convertImage } from "./convert-image.js";
@@ -51,6 +52,7 @@ export interface ClaudeRunRequest {
   runId?: string;
   cwd: string;
   instructions: string;
+  turnInstructions?: string;
   context?: string;
   input: string;
   mode?: "turn" | "compact";
@@ -406,7 +408,7 @@ export class ClaudeAgent {
         systemPrompt: {
           type: "preset",
           preset: "claude_code",
-          append: request.instructions,
+          append: [request.instructions, request.turnInstructions].filter(Boolean).join("\n\n"),
         },
         ...(binding
           ? { resume: sessionId, sessionId: undefined }
@@ -531,7 +533,7 @@ export class ClaudeAgent {
       // A resumed CLI can reuse its first system prompt. Attach current data to the
       // initial submission only, preserving user content, steering and native hooks.
       if (request.context && request.mode !== "compact") {
-        let pending = request.context;
+        let pending = contextData(request.context)!;
         options.hooks = {
           ...native.hooks,
           UserPromptSubmit: [

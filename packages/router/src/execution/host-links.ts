@@ -87,9 +87,9 @@ class LinkedHost extends HostRuns {
     return run;
   }
   override async start(input: HostStartInput, beforeDispatch?: () => void) {
-    const { instructions, tools, toolOutput, inputItems, attachments, files, ...message } = input;
+    const { instructions, turnInstructions, tools, toolOutput, inputItems, attachments, files, ...message } = input;
     if ("linkFiles" in message || "workspaceAttachments" in message) throw new WorkError("file_grant_invalid",403);
-    if (instructions || tools?.length || toolOutput || inputItems?.length)
+    if (instructions || turnInstructions || tools?.length || toolOutput || inputItems?.length)
       throw new ChannelHttpError(422, "host_link_accepts_messages_only");
     if (this.channel && attachments?.length) throw new OutboundBlockedError("policy_block");
     if (files?.length && (!this.channel || !message.requestKey)) throw new ChannelHttpError(422,"host_link_attachments_unsupported");

@@ -65,6 +65,7 @@ export const startRunSchema = z
     runtimeId: idSchema,
     requestKey: z.string().min(1).max(500).optional(),
     instructions: z.string().max(200_000).default(""),
+    turnInstructions: z.string().optional(),
     input: z.string().max(1_000_000),
     inputItems: z.array(z.record(z.string(), z.json())).max(1000).optional(),
     toolOutput: z.object({ name: z.string().min(1), namespace: z.string().optional(), output: z.json(), retain: z.boolean().optional() }).catchall(z.json()).optional(),

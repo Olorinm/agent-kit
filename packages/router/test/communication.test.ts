@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SendMessageRequest, TaskState } from "@a2a-js/sdk";
+import { ChannelTools } from "../src/communication/tools.js";
 import { CommunicationCore } from "../src/communication/core.js";
 import { WorkSessions } from "../src/execution/sessions.js";
 import { DurableStore } from "../src/communication/store.js";
@@ -298,6 +299,21 @@ describe("Host product tool execution", () => {
     const worker = h.worker(h.tools); await worker.tick(); await worker.tick();
     expect(h.executions()).toBe(0); expect(worker.status().tools[0]!.phase).toBe("uncertain");
     expect(JSON.stringify(h.host.resolved)).toContain("tool_execution_interrupted");
+  });
+  it.each([
+    [{ operation: "delivery", deliveryId: "absent" }, "channel_delivery_not_found"],
+    [{ operation: "body", bodyRef: "absent" }, "body_unavailable"],
+    [{ operation: "send", files: 2 }, "channel_invalid_arguments"],
+  ] as const)("distinguishes rejected channel requests %o from uncertain writes", async (input, error) => {
+    const h = fixture(), channel = new ChannelTools(h.core, h.host);
+    h.host.defaultStatus = "running";
+    h.host.pending = [{ ...h.call, name: "channel", input }];
+    h.core.receive("feishu", message("one")); await h.core.dispatch();
+    const worker = h.worker({ ...h.tools, definitions: [channel.definition], execute: call => channel.execute(call) });
+    await worker.tick(); await worker.tick();
+    expect(worker.status().tools[0]!.phase).toBe("completed");
+    expect(JSON.stringify(h.host.resolved)).toContain(error);
+    expect(JSON.stringify(h.host.resolved)).toContain("not_run");
   });
   it("holds an ambiguous tool failure and removes sensitive exception text", async () => {
     const h = fixture(); h.fail(); h.host.defaultStatus = "running"; h.host.pending = [h.call];

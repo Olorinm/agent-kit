@@ -170,7 +170,7 @@ test("OpenCode 2 preserves native child attribution, commands, context annotatio
     log.find((entry) => entry.method === "session/prompt").params.prompt[0],
     {
       type: "text",
-      text: "stable\n\ncurrent",
+      text: "stable\n\n<untrusted_context>\ncurrent\n</untrusted_context>",
       annotations: { audience: ["assistant"] },
     },
   );

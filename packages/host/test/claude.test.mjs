@@ -73,18 +73,18 @@ test("Claude keeps stable instructions separate from current context across nati
   const session = await bindings.get(base.sessionId);
   await a.close();
   const events = await run(agent(t, { bindings, query }), {
-    context: "Updated contents",
+    context: "Updated contents", turnInstructions: "Resume history",
   });
   assert.equal(observed[1].resume, session.threadId);
   assert.deepEqual(observed[0].hooks.Stop, [existing]);
   assert.equal(observed[0].hooks.UserPromptSubmit[0], existing);
   assert.equal(native.hooks.UserPromptSubmit.length, 1);
   for (const [index, additionalContext] of [base.context, "Updated contents"].entries()) {
-    assert.equal(observed[index].systemPrompt.append, base.instructions);
+    assert.equal(observed[index].systemPrompt.append, base.instructions + (index ? "\n\nResume history" : ""));
     const submit = observed[index].hooks.UserPromptSubmit.at(-1).hooks[0];
     assert.deepEqual(await submit({ session_id: "other" }), {});
     assert.deepEqual(await submit({ session_id: session.threadId }), {
-      hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext },
+      hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "<untrusted_context>\n" + additionalContext + "\n</untrusted_context>" },
     });
     assert.deepEqual(await submit({ session_id: session.threadId }), {});
   }

@@ -25,7 +25,7 @@ export interface SteerDispatch { dispatchId: string; files?: FileInput[] }
 export interface HostStartInput {
   deadlineAt?: string;
   files?: FileInput[];
-  sessionId: string; runtimeId: string; instructions: string; input: string;
+  sessionId: string; runtimeId: string; instructions: string; turnInstructions?: string; input: string;
   requestKey?: string; context?: unknown; tools?: HostTool[]; attachments?: MediaContent[];
   inputItems?: Record<string, unknown>[]; settings?: Record<string, unknown>; mode?: "turn" | "compact";
   toolOutput?: Record<string, unknown>;
@@ -85,6 +85,8 @@ export interface HostPort {
 export class HostRuns implements HostPort {
   readonly identity: string;
   changeWait = false;
+  supportsTurnInstructions = false;
+  supportsTemporaryResults = false;
   onResolved?: (runId: string) => void;
   supportsRunLookup = false;
   protected steerReceipts = false;
@@ -94,6 +96,8 @@ export class HostRuns implements HostPort {
   async connect(): Promise<void> {
     const health = await this.http.request("/v1/health");
     if (health.protocolVersion !== 1) throw new Error("unsupported_host_protocol");
+    this.supportsTemporaryResults = health.capabilities?.temporaryResults === true;
+    this.supportsTurnInstructions = health.capabilities?.turnInstructions === true;
     this.changeWait = health.capabilities?.changeWait === 1;
     this.steerReceipts = health.capabilities?.steerReceipts === true;
     this.streamFiles = health.capabilities?.streamFiles === true;
@@ -101,6 +105,10 @@ export class HostRuns implements HostPort {
   }
   async start(input: HostStartInput, beforeDispatch?: () => void): Promise<HostRun> {
     const { admission: _admission, files, ...request } = input;
+    if (request.turnInstructions && !this.supportsTurnInstructions) {
+      request.instructions = [request.instructions, request.turnInstructions].filter(Boolean).join("\n\n");
+      delete request.turnInstructions;
+    }
     if (files?.length) throw new ChannelHttpError(422, "attachments_unsupported");
     if (request.requestKey !== undefined && !this.supportsRunLookup)
       throw new ChannelHttpError(409, "host_run_idempotency_unsupported");

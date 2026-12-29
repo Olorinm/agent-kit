@@ -24,6 +24,7 @@ export interface RuntimeTurn {
     path: string;
   }>;
   instructions: string;
+  turnInstructions?: string;
   context?: string;
   tools: ProductTool[];
   signal: AbortSignal;

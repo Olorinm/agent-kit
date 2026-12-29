@@ -118,6 +118,16 @@ export function writeWorkspaceFile(
   };
 }
 
+/** Product results belong to one active run. Never take path components from a caller. */
+export function temporaryResult(root: string, content: string) {
+  const path = ".agent-host/results/" + randomUUID() + ".json";
+  writeWorkspaceFile(root, path, Buffer.from(content).toString("base64"), null, "base64");
+  return { path, dispose() {
+    try { unlinkSync(inside(root, path)); }
+    catch { /* The runtime may already have removed the temporary file. */ }
+  } };
+}
+
 /** Turn inputs are immutable, content-addressed files inside the selected runtime workspace. */
 export function saveRunAttachment(
   root: string,

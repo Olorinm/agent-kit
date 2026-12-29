@@ -11,11 +11,15 @@ const argumentsSchema = z.object({
 }).strict();
 export class ChannelTools {
   readonly definition: HostTool = { name: "channel", timeoutMs: 180_000,
-    description: "Use the current conversation's native channel capabilities. Inspect capabilities and nativeArguments first. body reads a room context bodyRef, repeat with offset=nextOffset until null. message returns the received message and native metadata. send queues text, supported HTML/cards, or files from this Host session's workspace and returns a delivery receipt. Only state=accepted confirms submission; inspect delivery with deliveryId before claiming success. native invokes an advertised operation with the described args. Never claim an unsupported channel or model capability.",
+    description: "Current conversation. Check capabilities and nativeArguments first. message reads the received message. body reads bodyRef with offset=nextOffset until null. send queues text, HTML, cards or workspace files. Check deliveryId with delivery. Only state=accepted confirms submission. native calls an advertised operation. Never automatically repeat an operation with an uncertain outcome.",
     inputSchema: z.toJSONSchema(argumentsSchema) };
   constructor(readonly core: CommunicationCore, readonly host: HostPort) {}
   async execute(call: HostCall): Promise<HostToolResult> {
-    const input = argumentsSchema.parse(call.input);
+    const parsed = argumentsSchema.safeParse(call.input);
+    if (!parsed.success) return { success: false, contentItems: [{ type: "inputText",
+      text: JSON.stringify({ error: "channel_invalid_arguments", outcome: "not_run",
+        field: parsed.error.issues[0]?.path.join("."), instruction: "Check the arguments against the channel schema." }) }] };
+    const input = parsed.data;
     const binding = this.core.store.runs.byRun(call.runId)
       .find(({ value }) => value.runId === call.runId && value.phase === "running")?.value;
     if (!binding) throw new Error("channel_run_not_active");
@@ -42,6 +46,9 @@ export class ChannelTools {
     }
     if (input.operation === "delivery") result = this.core.delivery(binding.taskId, input.deliveryId ?? "");
     if (input.operation === "native") result = await this.core.native(binding.taskId, input.nativeOperation ?? "", { ...input.args, key: `${call.runId}:${call.id}` });
+    if (result == null && input.operation === "send") throw new Error("channel_submission_unknown");
+    if (result == null && ["message", "body", "capabilities", "delivery"].includes(input.operation))
+      throw new Error("channel_" + input.operation + "_unavailable");
     return { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(result ?? { ok: true }) }] };
   }
 }

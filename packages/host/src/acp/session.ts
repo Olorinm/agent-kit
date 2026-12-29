@@ -1,3 +1,4 @@
+import { contextData } from "../turn-context.js";
 import { AssistantMessages } from "../assistant-messages.js";
 import { storageIdentity } from "../storage.js";
 import { agyLaunch, type AgyLaunch } from "./agy-launch.js";
@@ -42,6 +43,7 @@ export interface AcpRunRequest {
   runId?: string;
   cwd: string;
   instructions: string;
+  turnInstructions?: string;
   context?: string;
   input: string | JsonObject[];
   mode?: "turn" | "compact";
@@ -985,7 +987,7 @@ export class AcpAgent {
       const duty = dutyChanged && !usesSystemPrompt
         ? request.instructions || (binding?.instructionsHash ? "The previous role instructions have been withdrawn." : undefined)
         : undefined;
-      const prefix = [duty, request.context].filter(Boolean).join("\n\n");
+      const prefix = [duty, request.turnInstructions, contextData(request.context)].filter(Boolean).join("\n\n");
       const value = agyControl ? "/compact" : request.input;
       const input = typeof value === "string" ? [{ type: "text", text: value }] : value;
       if (input.some((block) => block.type === "image") && !imageSupported)

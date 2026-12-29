@@ -31,7 +31,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     appendFileSync(process.env.CODEX_TEST_LOG, JSON.stringify(m) + "\n");
   const p = m.params ?? {};
   if (m.method === "initialize")
-    return reply(m.id, { userAgent: "codex/0.162.0" });
+    return reply(m.id, { userAgent: process.env.CODEX_FIXTURE_VERSION ?? "codex/0.162.0" });
   if (m.method === "initialized") return;
   if (m.method === "thread/start") {
     if (

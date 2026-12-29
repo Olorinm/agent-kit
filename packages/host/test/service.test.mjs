@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { writeFileSync } from "node:fs";
+import { writeFileSync, readFileSync, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -1256,4 +1256,33 @@ test("recovery refuses a changed configuration and a timed-out lookup never repe
   }
   assert.equal(submissions, 2);
   assert.deepEqual(recoveries, [["runId", "sequence", "sessionId", "signal"]]);
+});
+
+test("temporary results are private to the active run and removed on completion", async t => {
+  let finish;
+  const wait = new Promise(resolve => { finish = resolve; });
+  const { api, root } = await fixture(t, { workspaceFiles: true, configure: cwd => [{
+    id: "probe", kernel: "pi", cwd, inputs: { attachments: true, images: "native" }, configurationKey: "test", close() {},
+    async *run({runId}) {
+      await wait;
+      yield { type: "native.notification", runId, threadId: "t", turnId: "1",
+        notification: {method:"pi/compaction_end", params:{event:{result:{summary:"ok"}, aborted:false}}} };
+      yield { type: "turn.finished", runId, outcome: {status:"completed"} };
+    }
+  }] });
+  const run = await api("/runs", {sessionId:"local",runtimeId:"probe",input:"test"}, 202);
+  const endpoint = "/runs/" + run.id + "/result-file", content = "中文🌼".repeat(20000);
+  let path;
+  try {
+    assert.equal((await api("/health")).capabilities.turnInstructions, true);
+    const saved = await api(endpoint, {content});
+    assert.match(saved.path, /^\.agent-host\/results\/[\da-f-]+\.json$/);
+    path = join(root, saved.path);
+    assert.equal(readFileSync(path, "utf8"), content);
+    if (process.platform !== "win32") assert.equal(statSync(path).mode & 0o777, 0o600);
+  } finally { finish(); }
+  const done = await until(() => api("/runs/"+run.id), r => r.status !== "running");
+  assert.equal(done.compacted, true);
+  assert.equal(existsSync(path), false);
+  await api(endpoint, {content}, 409);
 });

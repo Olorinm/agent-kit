@@ -42,6 +42,7 @@ export interface CodexRunRequest {
   /** Developer instructions applied at the start or resume of this turn. */
   instructions: string;
   /** Mutable product state belongs to the current turn, including on native resume. */
+  turnInstructions?: string;
   context?: string;
   input: string | CodexTurnInputItem[];
   tools?: ProductTool[];
@@ -358,6 +359,7 @@ export class CodexAgent {
         throw new Error("session_not_found");
       if (existing && existing.fingerprint !== fingerprint)
         throw new Error("session_storage_changed");
+      const application = request.turnInstructions && client.supportsApplicationContext;
       const dynamicTools = nativeToolDefinitions(specs);
       const catalogHash = toolCatalogHash(specs);
       // Legacy bindings hashed the whole wire catalog. Upgrade an exact match in place.
@@ -371,7 +373,8 @@ export class CodexAgent {
         cwd: resolve(request.cwd),
         ...(request.mode === "compact" && existing
           ? {}
-          : { developerInstructions: request.instructions }),
+          : { developerInstructions: !application && request.turnInstructions
+            ? [request.instructions, request.turnInstructions].filter(Boolean).join("\n\n") : request.instructions }),
         ...(existing
           ? { threadId: existing.threadId, excludeTurns: true }
           : { dynamicTools }),
@@ -741,9 +744,11 @@ export class CodexAgent {
           : { ...request.turn, threadId, input: turnInput as JsonValue,
               // Only supply this turn's context. An empty map adds nothing and does
               // not erase prior turns or the caller's other context sources.
-              additionalContext: request.context ? {
+              additionalContext: request.context || application ? {
                 ...object(request.turn?.additionalContext),
-                agent_host: { kind: "untrusted", value: request.context },
+                ...(request.context && { agent_host: { kind: "untrusted", value: request.context } }),
+                // Codex deduplicates identical application context on consecutive turns.
+                ...(application && { agent_directive: { kind: "application", value: request.turnInstructions + "\n[turn " + runId + "]" } }),
               } : request.turn?.additionalContext ?? {},
             },
         { timeoutMs: this.options.requestTimeoutMs ?? 60_000 },

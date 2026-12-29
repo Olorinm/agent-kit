@@ -28,7 +28,7 @@ import {
   listWorkspaceFiles,
   readWorkspaceFile,
   writeWorkspaceFile,
-  saveRunAttachment, streamInput, exportFile,
+  temporaryResult, saveRunAttachment, streamInput, exportFile,
 } from "./files.js";
 import { prepareMedia } from "./media.js";
 import type { ServiceRuntime } from "./runtime.js";
@@ -67,7 +67,7 @@ function linkAllows(method: string | undefined, path: string[]): boolean {
 /** A message can carry attachment bytes. The Host alone chooses the destination. */
 function linkStart(value: unknown, runtimeId: string): unknown {
   const input = z.record(z.string(), z.unknown()).parse(value);
-  for (const field of ["instructions", "tools", "toolOutput", "inputItems"]) {
+  for (const field of ["instructions", "turnInstructions", "tools", "toolOutput", "inputItems"]) {
     const supplied = input[field];
     if (supplied !== undefined && supplied !== "" && !(Array.isArray(supplied) && !supplied.length))
       throw new HostError(403, `link_field_not_allowed:${field}`);
@@ -89,6 +89,7 @@ interface ActiveRun {
   commands: Map<string, string>;
   nativeSessionId?: string;
   relayed: number;
+  results?: ReturnType<typeof temporaryResult>[];
 }
 const relayFields = { threadId: z.string().min(1).max(200), tool: z.string().min(1).max(200), input: z.json() };
 const relaySchema = z.union([
@@ -302,6 +303,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
       settings: input.settings,
       mode: input.mode,
       instructions: input.instructions,
+      ...(input.turnInstructions && { turnInstructions: input.turnInstructions }),
       context:
         typeof input.context === "string"
           ? input.context
@@ -341,10 +343,14 @@ export async function startAgentHostServer(options: HostServerOptions) {
         }
         if (event.type === "native.notification") {
           const { method, params } = event.notification;
-          const data = params as { subtype?: string; item?: { type?: string }; event?: { result?: unknown } } | undefined;
-          if ((method === "claude.message" && data?.subtype === "compact_boundary") ||
+          const data = params as { subtype?: string; item?: { type?: string }; event?: { result?: unknown; aborted?: boolean }; update?: { sessionUpdate?: string; status?: string; _meta?: Record<string, unknown> } } | undefined;
+          const update = method === "session/update" ? data?.update : undefined;
+          const compact = update?.sessionUpdate === "compaction_update" ? update :
+            update?._meta?.["opencode/compaction"] as { status?: string } | undefined;
+          if ((compact?.status === "completed" && !update?._meta?.["opencode/child-session"]) ||
+              (method === "claude.message" && data?.subtype === "compact_boundary") ||
               (method === "item/completed" && data?.item?.type === "contextCompaction") ||
-              (method === "pi/auto_compaction_end" && data?.event?.result) || method === "thread/compacted")
+              ((method === "pi/compaction_end" || method === "pi/auto_compaction_end") && data?.event?.result && !data.event.aborted) || method === "thread/compacted")
             record.compacted = true;
         }
         trackCommand(task.commands, event as unknown as { type: string });
@@ -379,6 +385,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
         if (runtime.recover && controller.signal.reason?.message === "host_shutdown" && outcome.status !== "completed") return;
         store.finish(record, outcome);
       } finally {
+        for (const file of task.results ?? []) file.dispose();
         active.delete(record.id);
       }
     }
@@ -387,7 +394,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
   async function start(input: StartRun, linked = false): Promise<RunRecord> {
     const runtime = getRuntime(input.runtimeId);
     const { runtimeId, sessionId, mode, input: text, inputItems, attachments, workspaceAttachments, linkFiles, toolOutput } = input;
-    const submissionHash = fingerprintJson({ runtimeId, sessionId, linked, mode, text, inputItems, attachments,
+    const submissionHash = fingerprintJson({ runtimeId, sessionId, linked, mode, text, ...(input.turnInstructions && { turnInstructions: input.turnInstructions }), inputItems, attachments,
       workspaceAttachments, files: linkFiles?.inputs.map(({ grantId, ...file }) => file), toolOutput });
     const priorSubmission = () => {
       const prior = input.requestKey ? store.submission(input.runtimeId, input.requestKey) : undefined;
@@ -648,7 +655,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
     }
     if (method === "GET" && path.length === 2 && path[1] === "health")
       return answer(200, { ok: true, protocolVersion: 1, ...(!linked && { activeRuns: active.size }),
-        capabilities: linked ? { changeWait: 1, runIdempotency: true, steerReceipts: true, ...(visible(linked).linkFileStreams ? {streamFiles:true} : {}), linkAttachments: visible(linked).inputs?.attachments === true } : { changeWait: 1, runIdempotency: true, steerReceipts: true, streamFiles:true, nativeSessionManagement: true, nativeRpc: true, inputItems: true } });
+        capabilities: linked ? { changeWait: 1, runIdempotency: true, steerReceipts: true, ...(visible(linked).linkFileStreams ? {streamFiles:true} : {}), linkAttachments: visible(linked).inputs?.attachments === true } : { changeWait: 1, runIdempotency: true, steerReceipts: true, streamFiles:true, turnInstructions: true, temporaryResults: options.workspaceFiles === true, nativeSessionManagement: true, nativeRpc: true, inputItems: true } });
     if (method === "GET" && path.length === 2 && path[1] === "runtimes")
       return answer(200, {
         runtimes: await Promise.all([...runtimes.values()].filter((runtime) => !linked || runtime.id === linked).map(outline)),
@@ -814,6 +821,15 @@ export async function startAgentHostServer(options: HostServerOptions) {
       if (linked && run.runtimeId !== linked) throw new HostError(404, "run_not_found");
       if (method === "GET" && path.length === 3)
         return answer(200, run);
+      if (path.length === 4 && path[3] === "result-file" && method === "POST" && !linked && options.workspaceFiles) {
+        const { content } = z.object({ content: z.string() }).strict().parse(await call.body(44_000_000));
+        const task = active.get(run.id);
+        if (!task || task.controller.signal.aborted) throw new HostError(409, "turn_not_running");
+        if (task.runtime.inputs?.attachments !== true) throw new HostError(409, "workspace_files_unsupported");
+        const file = temporaryResult(task.runtime.cwd, content);
+        (task.results ??= []).push(file);
+        return answer(200, { path: file.path });
+      }
       if (path.length === 4 && path[3] === "events" && method === "GET") {
         const after = z.coerce
           .number()

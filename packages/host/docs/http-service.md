@@ -24,6 +24,18 @@ response's `capabilities.runIdempotency` before using this with an older server.
 or future input variants to text. Other runtimes reject that extension. Mutable
 `context` uses Codex `additionalContext` with `kind: "untrusted"`; it is not a new
 user authorization or a developer instruction. Host clears its previous context on a turn without context.
+Hosts advertising `capabilities.turnInstructions` accept trusted product guidance for a
+single run in `turnInstructions`. Codex 0.177.3 and later receive application context.
+Other adapters use a native instruction or a delimited prompt. Keep all retrieved
+content in `context`. Linked computers reject trusted instructions.
+
+With `capabilities.temporaryResults`, an active run with workspace file support
+can store a large tool result via `POST /v1/runs/:id/result-file`. Send
+`{ "content": "..." }` and use the returned relative `path` during the turn.
+The Host chooses a random name under `.agent-host/results/`, applies the 30 MiB
+workspace file limit and removes the file when the run ends. A crash can leave
+a file behind. The workspace and OS account are the access boundary.
+
 
 Trusted task dispatch can use `toolOutput` with `input: ""` to preserve a native
 standalone tool delivery. It cannot be combined with user input items or media;
@@ -287,7 +299,7 @@ Every operation requires `Authorization: Bearer <token>` and JSON bodies for POS
 | `GET /v1/changes?epoch=…&after=…&waitMs=…` | Wait for a change to visible run state, calls or native logs. Returns a cursor only. |
 | `GET /v1/runtimes`                              | Configured profiles and control availability.                                                                                  |
 | `POST /v1/runtimes/inspect`                     | Check `{ runtimeId }` without running an Agent.                                                                                |
-| `POST /v1/runs`                                 | Submit `{ sessionId, runtimeId, requestKey?, instructions?, input, inputItems?, toolOutput?, attachments?, context?, tools?, settings?, mode?, timeoutMs? }`; returns `202` with a run record. |
+| `POST /v1/runs`                                 | Submit `{ sessionId, runtimeId, requestKey?, instructions?, turnInstructions?, input, inputItems?, toolOutput?, attachments?, context?, tools?, settings?, mode?, timeoutMs? }`; returns `202` with a run record. |
 | `POST /v1/runtimes/discover` | Explicit native handshake for `{runtimeId}`; static fallback is labelled. |
 | `POST /v1/native-sessions` | Native list/bindings/read/history/items/metadata/fork/delete/rename/archive/unarchive/adopt. See the native management contract above for boundaries and parameters. |
 | `GET /v1/runs/by-request?runtimeId=...&requestKey=...` | Find the original run for an idempotent submission. |

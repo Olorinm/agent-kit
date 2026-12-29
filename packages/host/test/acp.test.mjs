@@ -90,7 +90,7 @@ test("ACP native binding survives a process restart without replaying old output
   );
   assert.equal(
     events.find((event) => event.type === "model.response").text,
-    "Current product state\nhello",
+    "<untrusted_context>\nCurrent product state\n</untrusted_context>\nhello",
   );
 });
 test("ACP failed resume and unsupported resume never create a replacement", async (t) => {

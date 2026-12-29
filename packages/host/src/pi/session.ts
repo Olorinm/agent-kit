@@ -39,6 +39,7 @@ export interface PiRunRequest {
   cwd: string;
   input: string;
   instructions: string;
+  turnInstructions?: string;
   context?: string;
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
   tools?: ProductTool[];
@@ -157,7 +158,7 @@ export class PiAgent {
     });
     const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager: settings, extensionFactories: extensions,
       ...(request?.skillsDirectory ? { additionalSkillPaths: [request.skillsDirectory] } : {}),
-      appendSystemPromptOverride: base => [...base, request?.instructions].filter((s): s is string => !!s),
+      appendSystemPromptOverride: base => [...base, request?.instructions, request?.turnInstructions].filter((s): s is string => !!s),
     });
     await loader.reload();
     let model = this.options.model;
@@ -243,7 +244,7 @@ export class PiAgent {
         request.onNativeEvent?.(event);
         if (event.type === "message_start" && event.message.role === "assistant")
           itemId = event.message.responseId || "pi:" + (++index);
-        if (event.type === "tool_execution_start" || event.type === "tool_execution_update" || event.type === "tool_execution_end" ||
+        if (event.type === "compaction_end" || event.type === "tool_execution_start" || event.type === "tool_execution_update" || event.type === "tool_execution_end" ||
             (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta") ||
             (event.type === "message_end" && event.message.role === "assistant"))
           events.push({ type: "native.notification", runId, threadId, turnId: runId,

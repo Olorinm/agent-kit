@@ -9,10 +9,10 @@ import { AgentHostClient } from "../dist/service/client.js";
 import { WebSocketServer } from "ws";
 
 const options = { command: process.execPath, args: [resolve("test/fixtures/codex-server.mjs")] };
-async function setup(t) {
+async function setup(t, version) {
   const cwd = await mkdtemp(join(tmpdir(), "host-native-management-"));
   const log = join(cwd, "wire.jsonl");
-  const runtime = createNativeRuntime({ id: "codex", kernel: "codex", cwd, options: { ...options, env: { CODEX_TEST_LOG: log } }, nativeAccess: { methods: ["thread/read", "skills/list"] } }, cwd);
+  const runtime = createNativeRuntime({ id: "codex", kernel: "codex", cwd, options: { ...options, env: { CODEX_TEST_LOG: log, ...(version && { CODEX_FIXTURE_VERSION: version }) } }, nativeAccess: { methods: ["thread/read", "skills/list"] } }, cwd);
   const server = await startAgentHostServer({ stateDirectory: cwd, token: "native-test-secret-token", runtimes: [runtime] });
   t.after(() => server.close());
   return { cwd, log, url: server.url, client: new AgentHostClient({ baseUrl: server.url, token: "native-test-secret-token" }) };
@@ -308,4 +308,24 @@ test("Codex keeps streamed deltas in the native log but only status and completi
   assert.equal(after.nativeVersions.codex, after.nativeVersion);
   assert.ok(after.version > before.version);
   assert.deepEqual(await client.runs(), []);
+});
+
+test("trusted turn instructions survive consecutive turns and older Codex versions", async t => {
+  for (const modern of [true, false]) {
+    const { client, log } = await setup(t, modern ? "codex/0.177.3" : undefined);
+    for (const input of ["one", "two"])
+      await (await client.start({ runtimeId: "codex", sessionId: "resume", input, context: "data", turnInstructions: "Review history" })).wait();
+    const wire = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
+    const turns = wire.filter(m => m.method === "turn/start").map(m => m.params.additionalContext);
+    assert.equal(turns.length, 2);
+    assert.equal(turns[0].agent_host.kind, "untrusted");
+    if (modern) {
+      assert.equal(turns[0].agent_directive.kind, "application");
+      assert.match(turns[0].agent_directive.value, /Review history/);
+      assert.notEqual(turns[0].agent_directive.value, turns[1].agent_directive.value);
+    } else {
+      assert.equal(turns[0].agent_directive, undefined);
+      assert.equal(wire.find(m => m.method === "thread/start").params.developerInstructions, "Review history");
+    }
+  }
 });

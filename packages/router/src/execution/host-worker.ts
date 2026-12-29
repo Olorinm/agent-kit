@@ -826,9 +826,18 @@ export class HostWorker {
         const result = allowed ? await this.tools!.execute(call) : { success: false, contentItems: [{ type: "inputText" as const, text: "channel_tool_not_authorized_for_this_task" }] };
         receipt = { hash, phase: "completed", result };
       } catch (error) {
-        const code = error instanceof Error && /^[a-z0-9_]+$/.test(error.message) ? error.message : "tool_execution_unknown";
-        receipt = { hash, phase: "uncertain", result: { success: false, contentItems: [{ type: "inputText",
-          text: `${code}: Operation may have run. Inspect its outcome before attempting another write.` }] } };
+        const channel = call.name === "channel";
+        const op = (call.input as { operation?: unknown } | null)?.operation;
+        const read = channel && ["capabilities", "message", "body", "delivery"].includes(String(op));
+        const known = error instanceof Error && ["body_unavailable", "channel_delivery_not_found", "channel_run_not_active",
+          "channel_task_not_found", "channel_native_operation_unsupported", "host_file_transfer_unavailable",
+          "host_binary_transfer_required", "attachments_too_large", "channel_capabilities_unavailable", "channel_body_unavailable",
+          "channel_message_unavailable", "channel_delivery_unavailable"].includes(error.message) ? error.message : undefined;
+        const notRun = read || (channel && known && known !== "channel_delivery_not_found");
+        const code = known ?? (read ? "channel_read_failed" : "tool_execution_unknown");
+        receipt = { hash, phase: notRun ? "completed" : "uncertain", result: { success: false, contentItems: [{ type: "inputText",
+          text: JSON.stringify({ error: code, outcome: notRun ? "not_run" : "unknown",
+            ...(!notRun && { instruction: "Inspect the outcome before attempting another write." }) }) }] } };
       }
       this.store.set("communication_tools", id, receipt);
     } else if (receipt.phase === "executing") {
