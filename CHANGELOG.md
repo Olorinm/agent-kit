@@ -5,6 +5,13 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.46] - 2026-12-29
+
+- Host adds authenticated, cancellable `/v1/changes` long-polling (excluded from idle-pause activity and scoped per runtime/link), selective native change notifications without streaming delta amplification, and an optional `ServiceRuntime.recover` hook for custom remote runtimes with durable tickets.
+- Router replaces periodic-only observation with immediate event-driven wakes across worker and dispatch loops (preserving periodic fallbacks and adding error retry backoff) and exposes configurable loop intervals for testing.
+- Environment supports detaching and adopting live native Hosts across managed coordinator restarts with verified process identity (UTC start time on macOS, `/proc/<pid>/stat` ticks on Linux), same-socket peer ownership retries before sending bearer tokens, legacy receipt migration, and explicit resume recovery of hung Hosts.
+- Tests and CI reorganize Host and Router suites by module, add storage-identity pins, remove obsolete `session-fingerprints` checks, and trigger Windows `test:package` on tags, manual runs, or Host packaging changes.
+
 ## [0.11.0-alpha.45] - 2026-12-29
 
 - Router adds partial SQLite indexes for open work, active runs and run lookups, reuses active run sets across ticks, skips unchanged live result and event snapshots, and adds direct session queries (`sessionForRun`, `hasSession`, `hasActiveRuns`).
