@@ -5,6 +5,10 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.47] - 2026-12-29
+
+- Environment treats Linux zombie (`Z`/`X`) processes in `/proc/<pid>/stat` as exited so unreaped containers without an init reaper do not fail leftover verification or stall shutdown cleanup.
+
 ## [0.11.0-alpha.46] - 2026-12-29
 
 - Host adds authenticated, cancellable `/v1/changes` long-polling (excluded from idle-pause activity and scoped per runtime/link), selective native change notifications without streaming delta amplification, and an optional `ServiceRuntime.recover` hook for custom remote runtimes with durable tickets.

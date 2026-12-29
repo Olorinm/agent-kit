@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { startTicks } from "../dist/native.js";
+import { isZombieStat, startTicks } from "../dist/native.js";
 import { createNativeProvider, loadConfiguration } from "../dist/index.js";
 
 // The workload: answers on the port it was given with its directory and one variable, and ends when asked to.
@@ -267,6 +267,10 @@ test("Linux start ticks use field 22 even with parentheses, spaces and newlines 
   const fields = Array.from({ length: 18 }, (_, i) => String(i + 4));
   assert.equal(startTicks(`47 (worker ) (with\nspaces)) S ${fields.join(" ")} 99999999999999999 23`), "99999999999999999");
   assert.throws(() => startTicks("47 (truncated) S 4"), /invalid_process_stat/);
+  assert.equal(isZombieStat("47 (node) Z 1 47"), true);
+  assert.equal(isZombieStat("47 (node ) (defunct)) Z 1 47"), true);
+  assert.equal(isZombieStat("47 (node) X 1 47"), true);
+  assert.equal(isZombieStat("47 (node) S 1 47"), false);
 });
 
 test("Host birth identity survives time zones and ambiguous receipts require explicit proof", unixHost, async t => {

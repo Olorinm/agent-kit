@@ -48,6 +48,12 @@ export function startTicks(stat: string) {
   if (end < 0 || !ticks || !/^\d+$/.test(ticks)) throw new Error("invalid_process_stat");
   return ticks;
 }
+export function isZombieStat(stat: string) {
+  const end = stat.lastIndexOf(")");
+  if (end < 0) return false;
+  const state = stat.slice(end + 1).trim().split(/\s+/)[0];
+  return state === "Z" || state === "X" || state === "x";
+}
 function strings(value: Record<string, string> = {}, code: string) {
   const entries = value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : undefined;
   if (!entries || entries.length > 64 || entries.some(([k, v]) => typeof v !== "string" || !k || k.length > 256 || v.length > 8192 || /[=\0]/.test(k) || v.includes("\0")))
@@ -59,7 +65,21 @@ const freePort = () => new Promise<number>((done, fail) => {
   probe.once("error", fail);
   probe.listen(0, "127.0.0.1", () => { const { port } = probe.address() as { port: number }; probe.close(() => done(port)); });
 });
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } };
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+  if (process.platform === "linux") {
+    try {
+      if (isZombieStat(readFileSync(`/proc/${pid}/stat`, "utf8"))) return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    }
+  }
+  return true;
+}
 /** The workloads are this process's children and end with it. */
 const children = new Set<ChildProcess>();
 process.once("exit", () => { for (const child of children) child.kill("SIGTERM"); });
