@@ -42,7 +42,8 @@ export interface HubSocket {
 }
 export const LIMITS = { pageEvents: 200, pageBytes: 1024 * 1024, deltaGap: 1000, socketReplayEvents: 500, socketReplayBytes: 1024 * 1024, subscriptions: 200 };
 const fields: Record<string, string[]> = {
-  message: ["text", "segments", "replySegment", "html", "attachments", "mentions", "replyTo", "final", "possibleDuplicate", "quoted", "media", "event", "truncated", "redacted", "steer", "steerStatus", "display"],
+  message: ["text", "segments", "replySegment", "html", "attachments", "mentions", "replyTo", "final", "possibleDuplicate", "quoted", "media", "event", "truncated", "redacted", "steer", "steerStatus", "steerError", "display"],
+  "steer.update": ["targetEventId", "targetTurnId", "steerStatus", "steerError", "steer", "possibleDuplicate"],
   notice: ["text", "level", "code"], action: ["targetCardId", "label"], card: ["card"], "card.update": ["cardId", "status", "answeredBy", "summary"],
   turn: ["agentId", "state", "inputEventIds", "error", "phase"], delivery: ["targetEventId", "delivery"], edit: ["targetEventId", "text"],
   redaction: ["targetEventId"], reaction: ["targetEventId", "key", "removed"], window: ["window", "reason"], member: ["action", "member", "title"],

@@ -91,7 +91,7 @@ export class ClaudeAgent {
   private readonly active = new Map<string, AbortController>();
   private readonly inputs = new Map<
     string,
-    { sessionId: string; queue: AsyncEventQueue<SDKUserMessage>; receipts: Map<string, (taken: boolean) => void> }
+    { sessionId: string; queue: AsyncEventQueue<SDKUserMessage>; receipts: Map<string, (taken: boolean | undefined) => void> }
   >();
   async steer(sessionId: string, input: string, images: Array<{ data: string; mediaType: string }> = []) {
     const active = this.inputs.get(sessionId);
@@ -106,13 +106,15 @@ export class ClaudeAgent {
       ];
     }
     const uuid = randomUUID();
-    const taken = new Promise<boolean>(resolve => active.receipts.set(uuid, resolve));
+    const taken = new Promise<boolean | undefined>(resolve => active.receipts.set(uuid, resolve));
     active.queue.push({
       ...message,
       uuid,
       priority: "now",
     });
-    if (!await taken) throw new Error("steer_not_applied");
+    const consumed = await taken;
+    if (consumed === undefined) throw new Error("steer_outcome_unknown");
+    if (!consumed) throw new Error("steer_not_applied");
   }
   // The bundled CLI accepts settings over initialize. Preserve explicit transports
   // and the SDK's compatibility defaults when owners supply an external CLI.
@@ -306,7 +308,8 @@ export class ClaudeAgent {
     let compacted = false;
     let flushDiagnostic: (() => void) | undefined;
     let inputQueue: AsyncEventQueue<SDKUserMessage> | undefined;
-    const receipts = new Map<string, (taken: boolean) => void>();
+    const forwarded = new Set<string>();
+    const receipts = new Map<string, (taken: boolean | undefined) => void>();
     let outcome: TurnOutcome = {
       status: "failed",
       error: "native_terminal_missing",
@@ -579,15 +582,25 @@ export class ClaudeAgent {
       started = true;
       for await (const message of this.host.stream({
         sessionId,
-        // A queued SDK input is not yet a receipt. If the result wins this
-        // race, the host can safely tell Router to deliver it next turn.
+        // The SDK can drain the queue before Claude consumes the prompt.
+        // Only a native acknowledgement of this exact UUID confirms delivery.
         prompt: (async function* (queue) {
           for await (const item of queue) {
-            if (item.uuid) { receipts.get(item.uuid)?.(true); receipts.delete(item.uuid); }
+            if (item.uuid && receipts.has(item.uuid)) forwarded.add(item.uuid);
             yield item;
           }
         })(inputQueue),
         afterMessage: async (message) => {
+          if (message.type === "assistant" || message.type === "stream_event" || message.type === "result") {
+            const ids = new Set([...(message.user_message_uuids ?? []), message.user_message_uuid]);
+            for (const [id, settle] of receipts) {
+              if (ids.has(id)) settle(true);
+              else if (message.type === "result" && Array.isArray(message.user_message_uuids)) settle(false);
+              else continue;
+              receipts.delete(id);
+              forwarded.delete(id);
+            }
+          }
           if (
             message.type === "result" ||
             (request.mode === "compact" && message.type === "system" &&
@@ -683,7 +696,7 @@ export class ClaudeAgent {
             };
     } finally {
       flushDiagnostic?.();
-      for (const settle of receipts.values()) settle(false);
+      for (const [id, settle] of receipts) settle(forwarded.has(id) ? undefined : false);
       inputQueue?.close();
       if (registered) this.inputs.delete(request.sessionId);
       controller.abort();

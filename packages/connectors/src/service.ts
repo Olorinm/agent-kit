@@ -1,5 +1,3 @@
-import { mailboxInput, normalizeMailbox } from "./connectors/mail/schema.js";
-import { remoteInput, remoteSpec } from "./connectors/remote/catalog.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { canonical, digest, type Json } from "./canonical.js";
@@ -73,6 +71,15 @@ const connectionId = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const reservedKeys = new Set(["__proto__", "constructor", "prototype"]);
 
 export class ConnectorService {
+  // Short-lived binary hand-offs. Only a service caller acting for this principal can claim one.
+  readonly #files = new Map<string,{ owner:string; agentId:string; connection:ConnectionConfig; bytes:Buffer }>();
+  takeFile(id: string, owner: string, agentId: string) {
+    const file = this.#files.get(id);
+    if (!file || file.owner !== owner || file.agentId !== agentId || this.#connections.get(file.connection.id) !== file.connection)
+      throw new ServiceError("file_not_found",404);
+    this.#files.delete(id);
+    return file.bytes;
+  }
   readonly #managed = new Set<string>();
   readonly #tools = new Map<string, Entry>();
   readonly #connections = new Map<string, ConnectionConfig>();
@@ -110,7 +117,7 @@ export class ConnectorService {
     for (const name of this.#tools.keys()) if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) throw new Error(`tool_name_invalid:${name}`);
   }
   get managedKinds() {
-    return this.options.connectors.filter(c => ["mail","remote"].includes(c.kind) && c.account?.configure).map(c => c.kind);
+    return this.options.connectors.filter(c => c.enrollment && c.account?.configure).map(c => c.kind);
   }
   /** Restore sealed account metadata before opening a listener, including on KMS-backed deployments. */
   async restoreManaged() {
@@ -155,40 +162,27 @@ export class ConnectorService {
   }
   /** Verify against staged credentials before replacing a working connection. Only trusted service callers can enroll. */
   async enroll(raw: unknown, signal: AbortSignal) {
-    const parsed = z.strictObject({ owner: z.string().min(1).max(256), kind: z.enum(["mail","remote"]),
+    const parsed = z.strictObject({ owner: z.string().min(1).max(256), kind: z.string().regex(connectionId),
       replace: z.string().regex(connectionId).optional(), configuration: z.record(z.string(),z.unknown()) }).safeParse(raw);
     if (!parsed.success) throw new ServiceError("connection_input_invalid",400);
     const { owner, kind, replace, configuration } = parsed.data;
     if (this.options.managedOwner && owner !== this.options.managedOwner) throw new ServiceError("owner_sign_in_required",403);
     const connector = this.options.connectors.find(c => c.kind === kind);
-    if (!connector?.account?.configure) throw new ServiceError("connection_kind_not_supported",400);
+    if (!connector?.enrollment || !connector.account?.configure) throw new ServiceError("connection_kind_not_supported",400);
     const id = replace ?? kind + "-" + randomUUID().replaceAll("-","").slice(0,18);
     const previous = this.#connections.get(id);
     if (replace && (!this.#managed.has(id) || previous?.owner !== owner || previous.kind !== kind))
       throw new ServiceError("connector_account_not_found",404);
     if (!replace && previous) throw new ServiceError("connection_busy",409);
-    let config: ConnectionConfig, secret: unknown;
-    if (kind === "mail") {
-      const box = mailboxInput.safeParse(configuration);
-      if (!box.success) throw new ServiceError("mail_configuration_invalid",400);
-      const normalized = normalizeMailbox(box.data);
-      if (previous && previous.label !== normalized.email) throw new ServiceError("mail_address_mismatch",409);
-      config = { id, kind, owner, label: normalized.email, usage: "owner_private" };
-      secret = normalized;
-    } else {
-      const remote = remoteInput.safeParse(configuration);
-      if (!remote.success) throw new ServiceError("remote_configuration_invalid",400);
-      const { label, token, ...settings } = remote.data;
-      config = { id, kind, owner, label, settings, usage: "owner_private" };
-      if (token && JSON.stringify(config).includes(token)) throw new ServiceError("remote_credentials_invalid",400);
-      const spec = remoteSpec(config);
-      if (previous && remoteSpec(previous).endpoint !== spec.endpoint) throw new ServiceError("remote_endpoint_mismatch",409);
-      secret = token ? { token } : {};
-    }
+    const { enrollment } = connector;
+    const { config, secret } = enrollment.prepare({ id, kind, owner, usage: "owner_private" }, configuration, previous);
     const check = () => {
       const owned = [...this.#connections.values()].filter(c => c.owner === owner);
-      if (kind === "mail" && owned.some(c => c.kind === kind && c.id !== id && c.label === config.label))
-        throw new ServiceError("mail_already_connected",409);
+      for (const other of owned) {
+        if (other.kind !== kind || other.id === id) continue;
+        const duplicate = enrollment.duplicate?.(config, other);
+        if (duplicate) throw new ServiceError(duplicate,409);
+      }
       if (!replace && owned.length >= 1000) throw new ServiceError("connection_limit",409);
     };
     check();
@@ -216,19 +210,26 @@ export class ConnectorService {
   assignedConnections(caller: Caller) {
     return [...this.#connections.values()].filter(c => this.#allowed(caller, c)).map(c => {
       const usage = c.usage ?? this.#connectors.get(c.id)?.usage;
-      return { id: c.id, kind: c.kind, ...(usage ? { usage } : {}) };
+      const methods = this.#connectors.get(c.id)?.tools.map(tool => tool.name);
+      return { id: c.id, kind: c.kind, ...(methods && { methods }), ...(usage ? { usage } : {}) };
     });
+  }
+
+  async #summary(connection: ConnectionConfig, signal: AbortSignal) {
+    const account = this.#connectors.get(connection.id)?.account;
+    if (!account) return { status: "account_management_unavailable" };
+    if (!account.snapshot) return this.account(connection.id, "status", signal);
+    try { return await account.snapshot({ connection, credentials:this.#credentials(connection.id), signal }); }
+    catch { return { status:"connection_check_failed" }; }
   }
 
   async connections(signal: AbortSignal): Promise<Json[]> {
     return Promise.all([...this.#connections.values()].map(async (c) => ({
       id: c.id, kind: c.kind, owner: c.owner, label: c.label ?? c.id,
       ...(this.#managed.has(c.id) && { managed: true }),
-      ...(c.kind === "remote" && { remote: { endpoint: c.settings?.endpoint ?? "", auth: c.settings?.auth ?? "",
-        readOnlyTools: c.settings?.readOnlyTools ?? [], ...(c.settings?.authorizationOrigin && { authorizationOrigin: c.settings.authorizationOrigin }),
-        ...(c.settings?.scopes && { scopes: c.settings.scopes }) } }),
+      ...this.#connectors.get(c.id)?.enrollment?.metadata?.(c),
       ...((c.usage ?? this.#connectors.get(c.id)?.usage) ? { usage: "owner_private" } : {}),
-      account: this.#connectors.get(c.id)?.account ? await this.account(c.id, "status", signal) : { status: "account_management_unavailable" },
+      account: await this.#summary(c,signal),
     })));
   }
 
@@ -455,7 +456,7 @@ export class ConnectorService {
     const setting: PolicySetting = operation ? this.#settings(entry.connection).get(operation.id)! : entry.tool.risk === "read" ? "allow" : "ask";
     if (setting === "deny") return { status: "failed", error: "connector_operation_denied",
       detail: { operation: operation!.id, label: operation!.label, instruction: "The owner does not allow this operation for this connection. Do not retry or work around it; tell the owner if it is needed." } };
-    if (mismatch || (entry.tool.risk === "read" && setting === "allow")) return this.#execute(entry, input, signal);
+    if (mismatch || (entry.tool.risk === "read" && setting === "allow")) return this.#execute(entry, input, signal,caller.agentId);
     if (caller.readOnly) return { status: "failed", error: "connector_operation_requires_approval",
       detail: { operation: operation?.id ?? null, ...(operation ? { label: operation.label } : {}),
         instruction: "The owner set this operation to need their approval each time, and approval cannot be given in this context (for example scheduled or delegated work). Do not retry here." } };
@@ -534,7 +535,7 @@ export class ConnectorService {
   }
 
   async #finish(row: OperationRow, entry: Entry, payload: Payload, signal: AbortSignal): Promise<CallOutcome> {
-    const outcome = { ...(await this.#execute(entry, payload.input, signal)), operationId: row.id };
+    const outcome = { ...(await this.#execute(entry, payload.input, signal,row.agentId)), operationId: row.id };
     const final: OperationStatus = outcome.status === "completed" ? "completed" : outcome.status === "uncertain" ? "uncertain" : "failed";
     try {
       const sealed = await this.#seal(row, { ...payload, outcome });
@@ -547,10 +548,19 @@ export class ConnectorService {
     return outcome;
   }
 
-  async #execute({ connection, tool }: Entry, input: Json, signal: AbortSignal): Promise<CallOutcome> {
+  async #execute({ connection, tool }: Entry, input: Json, signal: AbortSignal, agentId:string): Promise<CallOutcome> {
     if (this.#connections.get(connection.id) !== connection) return { status: "failed", error: "connection_changed" };
     try {
-      return { status: "completed", result: await tool.execute({ connection, credentials: this.#credentials(connection.id), signal }, input) };
+      return { status: "completed", result: await tool.execute({ connection, credentials: this.#credentials(connection.id), signal,
+        publishFile: ({ bytes, name, mediaType }) => {
+          if (!Buffer.isBuffer(bytes)) throw new ConnectorError("attachment_unavailable");
+          const held = [...this.#files.values()].reduce((n,f) => n + f.bytes.length,0);
+          if (held + bytes.length > 256 * 1024 * 1024) throw new ConnectorError("file_transfer_busy");
+          const fileId = randomUUID();
+          this.#files.set(fileId, { owner:connection.owner, agentId, connection, bytes });
+          setTimeout(() => this.#files.delete(fileId),120_000).unref();
+          return { fileId, name, mediaType, size:bytes.length };
+        } }, input) };
     } catch (error) {
       if (error instanceof ConnectorError) return { status: "failed", error: error.code, ...(error.detail !== undefined ? { detail: error.detail } : {}) };
       // An unknown failure may have taken effect; never retry it automatically.

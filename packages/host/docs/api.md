@@ -149,3 +149,11 @@ Add the installed package’s `plugins/openclaw` directory to `plugins.load.path
 The plugin declares one native `agent_host_call` tool and forwards the selected product action through a scoped loopback callback. The Gateway and product must be on the same machine. Remote Gateways can run native turns without product tools; this callback transport is not a remote sandbox bridge. Missing plugin or unavailable tools fails before submitting a turn.
 
 Pass a fully qualified `provider/model` when choosing a model. Canonical session keys returned by the Gateway are saved. `compact(nativeSessionKey)` only succeeds when the native result confirms compaction. Native shell approvals and questions are not mapped to common callbacks in this adapter.
+
+## Steering and command relays
+
+Read `capabilities.steerReceipts` from `GET /v1/health`. When true, send `POST /v1/runs/{runId}/steer` with `input` and a stable `dispatchId`. A repeated ID requires the same payload. A direct Host can also take `workspaceAttachments` on a runtime that accepts steering images. Host links take text only. An older Host accepts `input` alone.
+
+Query `GET /v1/runs/{runId}/steer-receipt?dispatchId=…` to obtain `status`. Values are `accepted`, `not-applied` and `unknown`. A timeout may precede a native acknowledgement. Keep the original dispatch ID.
+
+A trusted service configuration can set `relayCommands` to an array of `{ "name": "example-client", "client": "./example.cjs" }` alongside `sessionRelayTools`. The client is a Node entry point relative to the configuration file or an absolute path. Its first argument is the command name. The Host creates wrappers in its own process tree and removes stale directories on startup. Register only names the product owns.

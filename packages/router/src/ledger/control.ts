@@ -69,6 +69,7 @@ export interface AnswerInput {
 export interface ControlDependencies {
   agentId: string; ownerPersonId: string; store: DurableStore; ledger: AgentLedger; core: CommunicationCore; work: CliWork;
   observation?: RunObservation | undefined; host?: HostPort | undefined;
+  queueSteer?: (event: LedgerEvent, duplicate: boolean) => Promise<void>;
   /** Close an unknown run after the owner decided (HostWorker.closeUnknown). */
   closeUnknown?: ((claimId: string) => Promise<void>) | undefined;
   /** Drop the blob references of purged ledger attachments (`OwnerAttachments.releaseAgent`); set with `attachments`. */
@@ -90,7 +91,7 @@ export class LedgerControl {
   private readonly steering = new Map<string, { hash: string; promise: Promise<SteeringResult> }>();
   /** A planned answer younger than this is still owned by its in-flight request. */
   replanGraceMs = 5_000;
-  constructor(readonly deps: ControlDependencies) { deps.core.steering = this; }
+  constructor(readonly deps: ControlDependencies) {}
   private get ledger() { return this.deps.ledger; }
   private tx<T>(work: () => T): T { return this.deps.store.db.isTransaction ? work() : this.deps.store.transaction(work); }
 
@@ -425,7 +426,8 @@ export class LedgerControl {
     const idempotencyKey = `web:${input.personId}:${input.idempotencyKey}`, prior = ledger.eventByKey(sessionKey, idempotencyKey);
     if (prior) {
       if (prior.body.dispatchHash !== hash && !prior.body.redacted) throw new WorkError("idempotency_conflict", 409);
-      if (prior.body.delivery === "blocked") throw new OutboundBlockedError("policy_block");
+      if (prior.body.steerStatus === "failed") throw new WorkError(String(prior.body.steerError ?? "steer_failed"), 409);
+      if (prior.body.steerStatus === "blocked") throw new OutboundBlockedError("policy_block");
       return { status: "accepted", event: prior };
     }
     if (ledger.session(sessionKey)?.window !== turn.window) throw new WorkError("turn_not_running", 409);
@@ -446,7 +448,7 @@ export class LedgerControl {
     try {
       event = ledger.atomic(() => {
         const { event } = ledger.append(sessionKey, { kind: "message", role: "user", senderType: "person", senderId: input.personId, turnId,
-          idempotencyKey, body: { text: input.text, steer: true, channel: "web", targetTurn: turnId, dispatchHash: hash, delivery: "sending",
+          idempotencyKey, body: { text: input.text, steer: true, channel: "web", targetTurn: turnId, dispatchHash: hash, steerStatus: "sending",
             ...(files.length && { attachments: files }), ...(input.attachmentSource && { attachmentSource: input.attachmentSource }) } });
         if (files.length) uploads!.service.writeLedger(ledger, files, event.eventId);
         store.set("steer_pending", id, { eventId: event.eventId, turnId, runId, hash, status: "sending" } satisfies Dispatch);
@@ -465,15 +467,15 @@ export class LedgerControl {
       const status = result.status === "unknown" ? "unknown" : "not-applied";
       ledger.atomic(() => {
         store.set("steer_pending", id, { eventId: event.eventId, turnId, runId, hash, status } satisfies Dispatch);
-        ledger.annotate(event.eventId, { body: { delivery: status } });
+        this.ledger.updateSteer(event.eventId, status);
       });
       if (status === "not-applied") await this.reconcileOne(id);
     }
     return { status: "accepted", event: ledger.event(event.eventId) ?? event };
   }
-  private settle(id: string, eventId: string, delivery: string) {
+  private settle(id: string, eventId: string, status: string, error?: string) {
     this.ledger.atomic(() => {
-      if (!this.ledger.event(eventId)?.body.redacted) this.ledger.annotate(eventId, { body: { delivery } });
+      this.ledger.updateSteer(eventId, status, error ? { error } : {});
       this.deps.store.delete("steer_pending", id);
     });
   }
@@ -482,13 +484,17 @@ export class LedgerControl {
   async reconcileSteers() {
     for (const { id, value } of this.deps.store.entries<Dispatch>("steer_pending")) {
       if (!value.eventId || this.steering.has(id)) continue;
-      const turn = this.ledger.turn(value.turnId);
-      if (value.status !== "not-applied" && turn && !["completed", "failed", "canceled"].includes(turn.state)) continue;
-      await this.reconcileOne(id);
+      try {
+        const turn = this.ledger.turn(value.turnId);
+        if (value.status !== "not-applied" && turn && !["completed", "failed", "canceled"].includes(turn.state)) continue;
+        await this.reconcileOne(id);
+      } catch (error) {
+        console.warn(JSON.stringify({ event: "steer_reconcile_failed", id, code: error instanceof WorkError ? error.message : "unexpected_error" }));
+      }
     }
   }
   private async reconcileOne(id: string) {
-    const { store, core, host } = this.deps, ledger = this.ledger;
+    const { store, host } = this.deps, ledger = this.ledger;
     const intent = store.get<Dispatch>("steer_pending", id);
     if (!intent || this.reconciling.has(id)) return;
     this.reconciling.add(id);
@@ -496,25 +502,27 @@ export class LedgerControl {
       const status = intent.status === "not-applied" || !intent.runId ? "not-applied"
         : await host?.steerReceipt?.(intent.runId, id).catch(() => "unknown") ?? "unknown";
       const event = ledger.event(intent.eventId);
-      if (!event || event.body.redacted || ledger.session(event.sessionKey)?.window !== event.window ||
-          ledger.turn(intent.turnId)?.state === "canceled") return this.settle(id, intent.eventId, "dropped");
+      if (!event || event.body.redacted || ledger.session(event.sessionKey)?.window !== event.window)
+        throw new WorkError("steer_expired", 409);
       if (status === "accepted") return this.settle(id, event.eventId, "accepted");
-      if (status === "unknown") ledger.annotate(event.eventId, { body: { possibleDuplicate: true } });
+      if (status === "unknown") ledger.updateSteer(event.eventId, status, { duplicate: true });
       if (intent.channelInput) {
         const state = ledger.input(intent.channelInput)?.state;
         if (state === "control" || state === "starting") ledger.updateInput(intent.channelInput, "queued",
           { reason: status === "unknown" ? "steer_duplicate" : "steer_queue" });
       } else {
-        if (!core.queueSteer) return;
-        await core.queueSteer(event, status === "unknown");
+        if (!this.deps.queueSteer) throw new WorkError("steer_queue_unavailable", 409);
+        await this.deps.queueSteer(event, status === "unknown");
       }
       this.settle(id, event.eventId, "queued");
       this.deps.onWake?.();
     } catch (error) {
       if (error instanceof OutboundBlockedError) this.settle(id, intent.eventId, "blocked");
-      else if (error instanceof WorkError && ["steer_expired", "attachment_not_found", "session_archived"].includes(error.message))
-        this.settle(id, intent.eventId, "dropped");
-      else throw error;
+      else if (error instanceof Error && ["steer_expired", "attachment_not_found", "session_archived", "steer_queue_unavailable"].includes(error.message)) {
+        this.settle(id, intent.eventId, "failed", error.message);
+        throw new WorkError(error.message, 409);
+      }
+      throw error;
     } finally { this.reconciling.delete(id); }
   }
   /**

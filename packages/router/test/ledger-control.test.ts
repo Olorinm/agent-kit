@@ -60,11 +60,11 @@ describe("cancel and steer (ADR 0005 16.2)", () => {
     expect(await steer({ idempotencyKey: key, text: "别的" })).toEqual({ status: 409, data: { error: "idempotency_key_reused" } });
     expect(t.host.steers).toEqual([{ runId: "run-1", input: "顺便把结论写成表格" }]);
     t.host.steerUnsupported = true;
-    expect((await steer({ idempotencyKey: ik(), text: "再补充" })).data).toMatchObject({ status: "accepted", event: { text: "再补充", delivery: "queued" } });
+    expect((await steer({ idempotencyKey: ik(), text: "再补充" })).data).toMatchObject({ status: "accepted", event: { text: "再补充", steerStatus: "queued" } });
     expect((await t.events()).filter((event) => event.steer)).toHaveLength(1);
     t.host.steerUnsupported = false; t.host.hold = false;
     await turnState(t, turnId, "completed");
-    expect(await steer({ idempotencyKey: ik(), text: "太晚了" })).toMatchObject({ status: 200, data: { event: { delivery: "queued" } } });
+    expect(await steer({ idempotencyKey: ik(), text: "太晚了" })).toMatchObject({ status: 200, data: { event: { steerStatus: "queued" } } });
   }, 30_000);
 });
 

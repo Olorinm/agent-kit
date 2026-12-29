@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { AgentHostClient } from "../dist/service/client.js";
@@ -19,6 +19,8 @@ test("CLI crash recovery preserves results, terminates pending calls as unknown,
     JSON.stringify({
       stateDirectory,
       port: 0,
+      relayCommands: [{ name: "fixture-command", client: "./fixture.cjs" }],
+      sessionRelayTools: ["fixture"],
       runtimes: [
         {
           id: "codex",
@@ -78,7 +80,11 @@ test("CLI crash recovery preserves results, terminates pending calls as unknown,
     }
     await rm(root, { recursive: true, force: true });
   });
+  const bins = async () => (await readdir(stateDirectory)).filter(name => name.startsWith("relay-bin-"));
   let client = await start();
+  const firstBin = await bins();
+  assert.equal(firstBin.length, 1);
+  assert.deepEqual(await readdir(join(stateDirectory, firstBin[0])), [process.platform === "win32" ? "fixture-command.cmd" : "fixture-command"]);
   const complete = await client
     .session({ sessionId: "complete", runtimeId: "codex" })
     .run("hello");
@@ -112,6 +118,9 @@ test("CLI crash recovery preserves results, terminates pending calls as unknown,
   processState.child.kill("SIGKILL");
   await processState.exited;
   client = await start();
+  const secondBin = await bins();
+  assert.equal(secondBin.length, 1);
+  assert.notEqual(secondBin[0], firstBin[0]);
   assert.deepEqual(await client.result(complete.runId), first);
   const interrupted = await client.result(task.runId);
   assert.equal(interrupted.status, "failed");

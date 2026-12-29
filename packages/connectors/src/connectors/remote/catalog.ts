@@ -33,12 +33,12 @@ const risks = (read: string[], write: string[]): Record<string, Risk> => Object.
 ]);
 
 /** Code-reviewed capability list. Upstream annotations cannot promote a write into a read. */
-export function remoteSpec(connection: ConnectionConfig): RemoteSpec {
+export function remoteSpec(connection: ConnectionConfig, personal = false): RemoteSpec {
   if (connection.kind === "remote") {
     const settings = customSettings.safeParse(connection.settings);
     if (!settings.success) throw new ConnectorError("connection_settings_invalid");
     const { endpoint, auth, readOnlyTools, authorizationOrigin, scopes } = settings.data;
-    const url = publicUrl(endpoint), origin = authorizationOrigin ? publicUrl(authorizationOrigin) : undefined;
+    const url = publicUrl(endpoint,personal), origin = authorizationOrigin ? publicUrl(authorizationOrigin,personal) : undefined;
     if (url.search || origin && (origin.search || origin.pathname !== "/") ||
       auth === "bearer" && (authorizationOrigin || scopes?.length)) throw new ConnectorError("connection_settings_invalid");
     const authOrigins = [...new Set([url.origin, origin?.origin ?? url.origin])];

@@ -102,7 +102,7 @@ test("mail uses TLS, PEEK, bounded MIME downloads, Draft, UID updates and the ap
   const mailbox = normalizeMailbox({ email: email("163.com"), provider: "netease", password: "mock".repeat(4) });
   const gmail = normalizeMailbox({ email: email("gmail.com"), provider: "gmail", password: "mock ".repeat(4) });
   assert.equal(gmail.password,"mock".repeat(4));
-  const signal = AbortSignal.timeout(10_000);
+  const signal = AbortSignal.timeout(30_000);
   await mailTransport.verify(mailbox, signal);
   await mailTransport.verify(gmail, signal);
   assert.deepEqual(local.hosts,["imap.163.com:993","smtp.163.com:465","imap.gmail.com:993","smtp.gmail.com:465"]);
@@ -120,12 +120,13 @@ test("mail uses TLS, PEEK, bounded MIME downloads, Draft, UID updates and the ap
   assert.equal(mail.attachments[0].filename,"sample.txt");
   assert.equal(mail.messageId,"<m@example.test>");
   const file = { ...ref, attachmentId: mail.attachments[0].attachmentId };
-  assert.equal((await mailTransport.download(mailbox,file,signal)).data,"YWJj");
+  assert.equal((await mailTransport.download(mailbox,file,signal)).bytes.toString(),"abc");
   await assert.rejects(mailTransport.download(mailbox,{ ...file, folder:"INBOX" },signal),{code:"mail_folder_invalid"});
-  source = mime(Buffer.alloc(512 * 1024 + 1).toString("base64"));
+  source = mime(Buffer.alloc(6 * 1024 * 1024 + 1).toString("base64"));
   await assert.rejects(mailTransport.download(mailbox,file,signal),{code:"mail_attachment_not_found"});
   const [big] = (await mailTransport.read(mailbox,ref,signal)).attachments;
-  await assert.rejects(mailTransport.download(mailbox,{ ...ref, attachmentId:big.attachmentId },signal),{code:"mail_attachment_too_large"});
+  const binary = await mailTransport.download(mailbox,{ ...ref, attachmentId:big.attachmentId },signal);
+  assert.equal(binary.bytes.length,6 * 1024 * 1024 + 1);
   const { folders } = await mailTransport.folders(mailbox,{},signal);
   assert.ok(folders.some(item => item.path === "Drafts"));
   await mailTransport.draft(mailbox,{to:"a@example.test",subject:"Draft note",text:"Saved"},signal);

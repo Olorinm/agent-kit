@@ -11,21 +11,23 @@ export function publicAddress(value: string): boolean {
   if (ip.range() !== "unicast") return false;
   if (ip.kind() === "ipv6") return ip.match(ipaddr.parse("2000::"), 3) &&
     !["2001::/23","2001:db8::/32","2002::/16","3fff::/20"].some(net => ip.match(ipaddr.parseCIDR(net)));
-  return !["192.0.0.0/24","192.88.99.0/24","198.18.0.0/15"].some(net => ip.match(ipaddr.parseCIDR(net)));
+  return !["192.0.0.0/24","192.88.99.0/24"].some(net => ip.match(ipaddr.parseCIDR(net)));
 }
-export function hostName(raw: string) {
+export function hostName(raw: string, personal = false) {
   const host = raw.replace(/^\[(.*)\]$/, "$1").toLowerCase();
   if (isIP(host)) {
-    if (!publicAddress(host)) throw refused();
+    if (!personal && !publicAddress(host)) throw refused();
+  } else if (personal) {
+    if (!/^[a-z0-9][a-z0-9.-]{0,252}$/.test(host) || host.includes("..")) throw refused();
   } else if (host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/.test(host) ||
     /(?:^|\.)(?:localhost|internal|local|lan|home|arpa|onion)$/.test(host)) throw refused();
   return host;
 }
-export function publicUrl(raw: string) {
+export function publicUrl(raw: string, personal = false) {
   let url: URL;
   try { url = new URL(raw); } catch { throw refused(); }
   if (url.protocol !== "https:" || url.username || url.password || url.hash || /[\s\\]/.test(raw)) throw refused();
-  hostName(url.hostname);
+  hostName(url.hostname,personal);
   return url;
 }
 export async function resolvePublic(raw: string, resolve = lookup) {

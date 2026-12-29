@@ -57,7 +57,7 @@ function linkAllows(method: string | undefined, path: string[]): boolean {
   const [, area, second, third, , last] = path;
   if (method === "GET")
     return (path.length === 2 && (area === "health" || area === "runtimes")) ||
-      (area === "runs" && (path.length === 3 || (path.length === 4 && (third === "events" || third === "calls"))));
+      (area === "runs" && (path.length === 3 || (path.length === 4 && (third === "events" || third === "calls" || third === "steer-receipt"))));
   if (method !== "POST") return false;
   if (area === "runtimes") return path.length === 3 && second === "inspect";
   return area === "runs" && (path.length === 2 || (path.length === 4 && (third === "cancel" || third === "steer")) ||
@@ -616,7 +616,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
     }
     if (method === "GET" && path.length === 2 && path[1] === "health")
       return answer(200, { ok: true, protocolVersion: 1, ...(!linked && { activeRuns: active.size }),
-        capabilities: linked ? { runIdempotency: true, ...(visible(linked).linkFileStreams ? {streamFiles:true} : {}), linkAttachments: visible(linked).inputs?.attachments === true } : { runIdempotency: true, streamFiles:true, nativeSessionManagement: true, nativeRpc: true, inputItems: true } });
+        capabilities: linked ? { runIdempotency: true, steerReceipts: true, ...(visible(linked).linkFileStreams ? {streamFiles:true} : {}), linkAttachments: visible(linked).inputs?.attachments === true } : { runIdempotency: true, steerReceipts: true, streamFiles:true, nativeSessionManagement: true, nativeRpc: true, inputItems: true } });
     if (method === "GET" && path.length === 2 && path[1] === "runtimes")
       return answer(200, {
         runtimes: await Promise.all([...runtimes.values()].filter((runtime) => !linked || runtime.id === linked).map(outline)),
@@ -802,38 +802,36 @@ export async function startAgentHostServer(options: HostServerOptions) {
         task?.controller.abort(new Error("run_cancelled"));
         return answer(200, { cancellationRequested: Boolean(task) });
       }
-      if (path.length === 4 && path[3] === "steer" && method === "POST") {
-        const body = z.union([
-          z.object({ receipt: z.string().min(1).max(500) }).strict(),
-          z.object({ input: z.string().max(100_000), dispatchId: z.string().min(1).max(500).optional(),
-            workspaceAttachments: z.array(streamFileSchema).max(16).optional() }).strict(),
-        ]).parse(await call.body());
-        if ("receipt" in body) {
-          const saved = store.steerReceipt(run.id, body.receipt);
-          let status = saved?.status ?? (run.status === "running" ? "unknown" : "not-applied");
-          // The app-server reply can be lost after the native turn took the
-          // message. Attribute only an unambiguous user input on this exact turn.
-          if (status === "unknown" && run.status !== "running" && saved?.turnId && saved.textHash &&
-              store.uniqueSteer(run.id, saved.textHash)) {
-            const manager = getRuntime(run.runtimeId).sessions;
-            const history = await manager?.history(run.sessionId, { sortDirection: "desc", itemsView: "full",
-              limit: 8, signal: AbortSignal.timeout(3000) }).catch(() => undefined);
-            const turn = history?.items.find(item => item && typeof item === "object" && !Array.isArray(item) && item.id === saved.turnId);
-            const parsed = z.object({ status: z.string(), items: z.array(z.object({ type: z.string(), content: z.unknown().optional() })) }).safeParse(turn);
-            if (parsed.success && ["completed", "failed", "interrupted"].includes(parsed.data.status)) {
-              const messages = parsed.data.items.filter(item => item.type === "userMessage").map(item =>
-                z.array(z.object({ type: z.string(), text: z.string().optional() })).safeParse(item.content).data);
-              const texts = messages.map(parts => parts?.filter(p => p.type === "text").map(p => p.text).join(""));
-              if (texts.length && texts.every(text => text !== undefined)) {
-                const matches = texts.map(text => fingerprintJson(text) === saved.textHash);
-                if (matches.slice(1).includes(true)) status = "accepted";
-                else if (!matches.includes(true) && !parsed.data.items.some(item => item.type === "contextCompaction")) status = "not-applied";
-              }
+      if (path.length === 4 && path[3] === "steer-receipt" && method === "GET") {
+        const receipt = z.string().min(1).max(500).parse(url.searchParams.get("dispatchId"));
+        const saved = store.steerReceipt(run.id, receipt);
+        let status = saved?.status ?? (run.status === "running" ? "unknown" : "not-applied");
+        // The app-server reply can be lost after the native turn took the
+        // message. Attribute only an unambiguous user input on this exact turn.
+        if (status === "unknown" && run.status !== "running" && saved?.turnId && saved.textHash &&
+            store.uniqueSteer(run.id, saved.textHash)) {
+          const manager = getRuntime(run.runtimeId).sessions;
+          const history = await manager?.history(run.sessionId, { sortDirection: "desc", itemsView: "full",
+            limit: 8, signal: AbortSignal.timeout(3000) }).catch(() => undefined);
+          const turn = history?.items.find(item => item && typeof item === "object" && !Array.isArray(item) && item.id === saved.turnId);
+          const parsed = z.object({ status: z.string(), items: z.array(z.object({ type: z.string(), content: z.unknown().optional() })) }).safeParse(turn);
+          if (parsed.success && ["completed", "failed", "interrupted"].includes(parsed.data.status)) {
+            const messages = parsed.data.items.filter(item => item.type === "userMessage").map(item =>
+              z.array(z.object({ type: z.string(), text: z.string().optional() })).safeParse(item.content).data);
+            const texts = messages.map(parts => parts?.filter(p => p.type === "text").map(p => p.text).join(""));
+            if (texts.length && texts.every(text => text !== undefined)) {
+              const matches = texts.map(text => fingerprintJson(text) === saved.textHash);
+              if (matches.slice(1).includes(true)) status = "accepted";
+              else if (!matches.includes(true) && !parsed.data.items.some(item => item.type === "contextCompaction")) status = "not-applied";
             }
-            if (status === "accepted" || status === "not-applied") store.settleSteer(run.id, body.receipt, status);
           }
-          return answer(200, { status });
+          if (status === "accepted" || status === "not-applied") store.settleSteer(run.id, receipt, status);
         }
+        return answer(200, { status });
+      }
+      if (path.length === 4 && path[3] === "steer" && method === "POST") {
+        const body = z.object({ input: z.string().max(100_000), dispatchId: z.string().min(1).max(500).optional(),
+          workspaceAttachments: z.array(streamFileSchema).max(16).optional() }).strict().parse(await call.body());
         if (!body.input.trim() && !body.workspaceAttachments?.length) throw new HostError(400, "message_empty");
         if (linked && body.workspaceAttachments) throw new HostError(403, "link_field_not_allowed:workspaceAttachments");
         const id = body.dispatchId ?? randomUUID(), hash = fingerprintJson(body);
@@ -845,7 +843,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
         }
         const task = active.get(run.id);
         if (!task) throw new HostError(409, "turn_not_running");
-        if (!task.runtime.steer || (body.workspaceAttachments?.length && !["codex", "claude"].includes(task.runtime.kernel)))
+        if (!task.runtime.steer || (body.workspaceAttachments?.length && !task.runtime.steerAttachments))
           throw new HostError(409, "steering_unsupported");
         // Reserve before the first await. A crash during the native call is ambiguous.
         store.beginSteer(run.id, id, hash);

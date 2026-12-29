@@ -144,14 +144,8 @@ export class WorkSessions {
     readonly host: HostPort, readonly communication: CommunicationCore,
     private readonly validate: () => void = () => {},
     private readonly dependencyWait?: (input: WorkDependencyWait) => () => void,
-    private readonly guard?: OutboundGuard) {
-    communication.queueSteer = async (event, duplicate) => {
-      const eventId = "steer-" + event.eventId;
-      await this.enqueue({ eventId, sessionId: event.sessionKey, input: String(event.body.text ?? ""),
-        admission: { kind: "owner", owner, agentId, reference: eventId },
-        ...(duplicate && { context: { possibleDuplicate: true } }),
-      }, event.eventId);
-    };
+    private readonly guard?: OutboundGuard,
+    private readonly steering?: Pick<import("../ledger/control.js").LedgerControl,"steer">) {
     // A work event's turn ended: recorded with the task's terminal state, in the same transaction (`settlements`).
     work.settled = (task) => {
       const ledger = AgentLedger.open(this.store), inputId = ledger.inputForTurn(task.id);
@@ -395,6 +389,14 @@ export class WorkSessions {
     uploads.service.commit(owner, ids);
   }
   submit(input: WorkSessionSubmission) { return this.enqueue(input); }
+  async queueSteer(event: import("../ledger/ledger.js").LedgerEvent, duplicate: boolean) {
+    const eventId = "steer-" + event.eventId;
+    await this.enqueue({ eventId, sessionId: event.sessionKey, input: String(event.body.text ?? ""),
+      admission: { kind: "owner", owner: this.owner, agentId: this.agentId, reference: eventId },
+      ...(duplicate && { context: { possibleDuplicate: true } }),
+    }, event.eventId);
+  }
+
   private async enqueue(input: WorkSessionSubmission, steerEvent?: string): Promise<WorkEventResult> {
     this.validate(); identifier.parse(input.eventId);
     admissionSchema.parse(input.admission);
@@ -499,7 +501,7 @@ export class WorkSessions {
       if (sessionId === this.ownerSession) ledger.ensureSession(sessionId, "owner_main", "owner-main");
       else ledger.ensureSession(sessionId, kind, `${kind}:${sessionId}`);
       const owner = input.admission.kind === "owner", sender = input.sender;
-      if (steerEvent) ledger.annotate(steerEvent, { turnId: taskId, body: { steer: false, delivery: "queued" } });
+      if (steerEvent) ledger.updateSteer(steerEvent, "queued", { turnId: taskId });
       const event = steerEvent ? ledger.event(steerEvent)! : ledger.append(sessionId, { kind: "message", role: "user", senderType: owner ? "person" : sender ? "agent" : "system",
         senderId: owner ? personId(this.owner) : sender ? sender.id : input.admission.kind, idempotencyKey: `work:${input.eventId}`, turnId: taskId,
         ...(route?.conversationId ? { conversationId: route.conversationId } : {}),
@@ -565,7 +567,7 @@ export class WorkSessions {
     return this.native(sessionId, { action: "history", ...options });
   }
   async steer(sessionId: string, input: string, idempotencyKey: string = randomUUID(), attachments?: string[]) {
-    const ledger = this.communication.ledger, control = this.communication.steering;
+    const ledger = this.communication.ledger, control = this.steering;
     const binding = this.binding(sessionId);
     const run = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value)
       .find(run => run.sessionId === binding.sessionId && run.phase === "running" && run.runId);

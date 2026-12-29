@@ -34,7 +34,7 @@ test("MCP: tools, direct reads and approval-bound writes over HTTP", async (t) =
   const s = await boot(t);
   const client = await connect(s.url, await s.callerToken({ connections: ["alice-notes"] }));
   const { tools, _meta } = await client.listTools();
-  assert.deepEqual(_meta["io.github.olorinm/assigned-connections"], [{ id: "alice-notes", kind: "notes", usage: "owner_private" }]);
+  assert.deepEqual(_meta["io.github.olorinm/assigned-connections"], [{ id: "alice-notes", kind: "notes", methods: ["list", "subject", "send"], usage: "owner_private" }]);
   assert.deepEqual(tools.map((tool) => [tool.name, tool.annotations?.readOnlyHint]), [["alice_notes__list", true], ["alice_notes__subject", false], ["alice_notes__send", false], ["operation_status", true]]);
   assert.equal((await client.callTool({ name: "alice_notes__list", arguments: {} })).structuredContent.status, "completed");
   const pending = (await client.callTool({ name: "alice_notes__send", arguments: { to: "carol", text: "invoice" } })).structuredContent;

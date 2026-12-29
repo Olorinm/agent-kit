@@ -15,7 +15,7 @@ export function remoteConnector(kind: "github" | "notion" | "remote", options: R
   const locked = <T>(context: ToolContext, work: (oauth: RemoteOAuth, spec: RemoteSpec) => Promise<T>): Promise<T> => {
     const run = (queues.get(context.connection.id) ?? Promise.resolve()).then(async () => {
       context.signal.throwIfAborted();
-      const spec = remoteSpec(context.connection);
+      const spec = remoteSpec(context.connection, options.personalNetwork);
       return work(await RemoteOAuth.load(context, spec, options), spec);
     });
     queues.set(context.connection.id, run.catch(() => undefined));
@@ -33,16 +33,40 @@ export function remoteConnector(kind: "github" | "notion" | "remote", options: R
   });
   return {
     kind,
+    ...(kind === "remote" && { enrollment: {
+      prepare(base, input, previous) {
+        const remote = remoteInput.safeParse(input);
+        if (!remote.success) throw new ConnectorError("remote_configuration_invalid");
+        const { label, token, ...settings } = remote.data;
+        const config = { ...base, label, settings };
+        if (token && JSON.stringify(config).includes(token)) throw new ConnectorError("remote_credentials_invalid");
+        const spec = remoteSpec(config, options.personalNetwork);
+        if (previous && remoteSpec(previous, options.personalNetwork).endpoint !== spec.endpoint)
+          throw new ConnectorError("remote_endpoint_mismatch", undefined, 409);
+        return { config, secret: token ? { token } : {} };
+      },
+      metadata: ({ settings }) => ({ remote: { endpoint: settings?.endpoint ?? "", auth: settings?.auth ?? "",
+        readOnlyTools: settings?.readOnlyTools ?? [], ...(settings?.authorizationOrigin && { authorizationOrigin: settings.authorizationOrigin }),
+        ...(settings?.scopes && { scopes: settings.scopes }) } }),
+    } }),
     tools: [{ name: "connection_status", description: "Check this connection's configuration and authorization. Does not return credentials.",
       risk: "read", input: z.object({}).strict(), execute: status }],
     account: {
       status,
+      async snapshot(context) {
+        // Directory rendering never queues behind an in-flight provider request.
+        const oauth = await RemoteOAuth.load(context, remoteSpec(context.connection, options.personalNetwork), options);
+        const local = oauth.status() as Record<string, Json>;
+        return local.status === "authorized_unverified" ? { ...local, status:"connected", verification:"oauth" } : local;
+      },
       ...(kind === "remote" && { configure: (context: ToolContext, raw: unknown) => locked(context, async (oauth,spec): Promise<Json> => {
         const parsed = remoteInput.pick({ token:true }).safeParse(raw);
         if (!parsed.success || !!parsed.data.token !== !!spec.bearer) throw new ConnectorError("remote_credentials_invalid");
-        if (!options.fetch) for (const origin of spec.authOrigins) await resolvePublic(new URL(origin).hostname);
+        if (!options.fetch && !options.personalNetwork) for (const origin of spec.authOrigins) await resolvePublic(new URL(origin).hostname);
         if (parsed.data.token) {
           await oauth.saveTokens({ access_token: parsed.data.token, token_type: "Bearer" });
+          // Verify the actual credentials before replacing a working connection.
+          await session(oauth, async client => oauth.assertPublic(await list(client, context.signal)));
           return { status: "connected" };
         }
         void oauth.redirectUrl;
@@ -124,7 +148,7 @@ async function session<T>(oauth: RemoteOAuth, work: (client: Client) => Promise<
   const client = new Client({ name: "mau-agent-connectors", version: "0.1.0" }, { capabilities: {} });
   const transport = new StreamableHTTPClientTransport(new URL(oauth.spec.endpoint), {
     requestInit: { headers: { Authorization: `Bearer ${token}` } },
-    fetch: restrictedFetch([new URL(oauth.spec.endpoint).origin], oauth.options.fetch ?? (oauth.spec.custom ? publicFetch : fetch)),
+    fetch: restrictedFetch([new URL(oauth.spec.endpoint).origin], oauth.options.fetch ?? (oauth.spec.custom && !oauth.options.personalNetwork ? publicFetch : fetch)),
     reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
     // Auth is completed before dispatch, so the transport cannot replay a write after reauthorization.
   });

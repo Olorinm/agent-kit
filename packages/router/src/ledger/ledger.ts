@@ -278,6 +278,23 @@ export class AgentLedger {
     this.run("UPDATE ledger_events SET turn_id=COALESCE(?,turn_id), body=? WHERE event_id=?", patch.turnId ?? null,
       this.encodeBody(eventId, { ...event.body, ...patch.body }), eventId);
   }
+  /** Update the materialized message and publish its new sequence in the same transaction.
+   * A queue transition also moves the input to its new turn for history and redaction queries. */
+  updateSteer(eventId: string, steerStatus: string, options: { turnId?: string; duplicate?: boolean; error?: string } = {}) {
+    this.atomic(() => {
+      const event = this.event(eventId);
+      if (!event || event.body.redacted) return;
+      const targetTurnId = options.turnId ?? event.turnId;
+      const patch = { steerStatus, ...(options.error && { steerError: options.error }),
+        ...(steerStatus === "queued" && { steer: false }),
+        ...((options.duplicate || event.body.possibleDuplicate === true) && { possibleDuplicate: true }) };
+      if (event.turnId === targetTurnId && Object.entries(patch).every(([k, v]) => event.body[k] === v)) return;
+      this.run("UPDATE ledger_events SET turn_id=?, body=? WHERE event_id=?", targetTurnId ?? null,
+        this.encodeBody(eventId, { ...event.body, ...patch }), eventId);
+      this.append(event.sessionKey, { kind: "steer.update", role: "system", senderType: "system", senderId: "router",
+        refEventId: eventId, body: { targetEventId: eventId, ...patch, ...(targetTurnId && { targetTurnId }) } });
+    });
+  }
   /** Redaction removes the content of the target and keeps its place (seq, sender, channel). */
   redactBody(eventId: string, at = Date.now()): void {
     const event = this.event(eventId); if (!event) return;

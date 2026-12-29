@@ -82,7 +82,7 @@ const finished = (router, id) => until(async () => (await router.request("GET", 
 
 test("a link reaches health, its one runtime and its runs; every other operation is refused", async (t) => {
   const router = await fakeRouter(t), { local } = await linkedHost(t, router);
-  assert.deepEqual((await router.request("GET", "/v1/health")).body, { ok: true, protocolVersion: 1, capabilities: { runIdempotency: true, linkAttachments: true } });
+  assert.deepEqual((await router.request("GET", "/v1/health")).body, { ok: true, protocolVersion: 1, capabilities: { runIdempotency: true, steerReceipts: true, linkAttachments: true } });
   const { body: listed } = await router.request("GET", "/v1/runtimes");
   assert.deepEqual(listed.runtimes.map((runtime) => runtime.id), ["linked"]);
   const { body: inspected } = await router.request("POST", "/v1/runtimes/inspect", { runtimeId: "linked" });

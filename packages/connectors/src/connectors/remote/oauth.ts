@@ -20,6 +20,7 @@ interface State {
   pending?: { state: string; expiresAt: number; verifier?: string; consumed?: boolean };
 }
 export interface RemoteOptions {
+  personalNetwork?: boolean;
   timeoutMs?: number;
   baseDirectory?: string;
   redirectUrl?: string;
@@ -52,7 +53,7 @@ export class RemoteOAuth implements OAuthClientProvider {
     const binding = digest({ owner: context.connection.owner, kind: context.connection.kind, endpoint: spec.endpoint,
       settings: context.connection.settings ?? {}, redirectUrl: spec.custom ? "" : options.redirectUrl ?? "" });
     this.stateValue = saved?.version === 1 && saved.binding === binding ? saved : { version: 1, binding, generation: randomUUID() };
-    this.fetch = restrictedFetch(spec.authOrigins, options.fetch ?? (spec.custom ? publicFetch : fetch));
+    this.fetch = restrictedFetch(spec.authOrigins, options.fetch ?? (spec.custom && !options.personalNetwork ? publicFetch : fetch));
   }
   get redirectUrl() {
     const value = this.options.redirectUrl;
@@ -117,7 +118,7 @@ export class RemoteOAuth implements OAuthClientProvider {
     if (!this.interactive) throw new ConnectorError("authorization_required");
     if (!this.spec.authorizationOrigins.includes(url.origin) || url.protocol !== "https:" || url.username || url.password)
       throw new ConnectorError("authorization_origin_not_allowed");
-    if (this.spec.custom) publicUrl(url.href);
+    if (this.spec.custom) publicUrl(url.href, this.options.personalNetwork);
     this.assertPublic(url.href);
     this.authorizationUrl = url.href;
   }

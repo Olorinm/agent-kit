@@ -151,7 +151,9 @@ export const configSchema = z
     allowedOrigins: z.array(z.string().url()).default([]),
     workspaceFiles: z.boolean().default(false),
     sessionRelayTools: z.array(idSchema).max(64).optional(),
-    relayCommands: z.array(z.enum(["mau-mail", "lark-cli", "gws"])).optional(),
+    relayCommands: z.array(z.object({
+      name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/), client: z.string().min(1),
+    }).strict()).optional(),
     runtimes: z.array(profileSchema).min(1),
   })
   .strict();

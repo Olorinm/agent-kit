@@ -145,3 +145,7 @@ HTTP `task.steer(text)` targets active native turns in Codex, Claude, Pi, OpenCo
 `client.session(...).compact()` requires a native completion receipt from Codex, Claude, Pi, OpenCode, Kimi, Antigravity or OpenClaw. Pi can explicitly finish with `compacted:false` when there is nothing to compact. A Kimi summary can grow. Antigravity requires [local checkpoint verification](api.md#acp-controls-and-questions). Hermes and DeepSeek Harness lack a confirmed completion path.
 
 See [kernel support](kernel-support.md) for tested versions, what the tests establish and upgrade boundaries.
+
+## Follow-up delivery
+
+The HTTP [steering contract](api.md#steering-and-command-relays) adds optional dispatch IDs and a separate receipt query. Check the health capability before sending a dispatch ID. Claude confirms the UUID on a native response. If no consumption evidence exists, the receipt remains unknown. The same reference describes `relayCommands` and the product-provided client interface.

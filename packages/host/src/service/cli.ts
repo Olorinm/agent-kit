@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -136,12 +137,29 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
   }
   let relayBin: string | undefined;
   // Process-local wrappers. Never replace a user's installed commands or write to their shell profile.
-  if (operation === "serve" && config.relayCommands?.length && config.sessionRelayTools?.includes("connected_apps")) {
+  if (operation === "serve") {
+    const entries = await readdir(stateDirectory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const dir of entries) {
+      const match = /^relay-bin-(?:(\d+)-)?[a-zA-Z0-9]{6}$/.exec(dir.name);
+      if (!match || !dir.isDirectory()) continue;
+      if (match[1]) {
+        try { process.kill(Number(match[1]), 0); continue; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue; }
+      }
+      await rm(join(stateDirectory, dir.name), { recursive: true, force: true });
+    }
+  }
+  if (operation === "serve" && config.relayCommands?.length && config.sessionRelayTools?.length) {
     await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
-    const bin = relayBin = await mkdtemp(join(stateDirectory, "relay-bin-"));
-    const relay = fileURLToPath(new URL("./relay-cli.js", import.meta.url));
+    const bin = relayBin = await mkdtemp(join(stateDirectory, "relay-bin-" + process.pid + "-"));
+    process.on("exit", () => { try { rmSync(bin, { recursive: true, force: true }); } catch { /* retried on next start */ } });
+    process.env.AGENT_HOST_RELAY_CLIENT = fileURLToPath(new URL("./relay-cli.js", import.meta.url));
     const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-    for (const name of config.relayCommands) {
+    for (const { name, client } of config.relayCommands) {
+      const relay = resolve(dirname(filename), client);
       const windows = process.platform === "win32";
       await writeFile(join(bin, windows ? name + ".cmd" : name), windows
         ? `@"${process.execPath}" "${relay}" ${name} %*\r\n`

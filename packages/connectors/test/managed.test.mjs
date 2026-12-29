@@ -23,7 +23,7 @@ test("mail coexists with configured connectors, restores sealed accounts and enf
   const s = await setup(); t.after(s.cleanup);
   const calls = [], secret = "fixture".repeat(3);
   const transport = Object.fromEntries(["folders","search","read","download","draft","send","flags","move","archive"].map(action =>
-    [action, async (box,input) => { calls.push([action,input]); return { action, sender:box.email }; }]));
+    [action, async (box,input) => { calls.push([action,input]); return action === "download" ? { bytes:Buffer.alloc(600000), name:"test.pdf", mediaType:"application/pdf" } : { action, sender:box.email }; }]));
   transport.verify = async box => { if (box.password !== secret) throw new ConnectorError("mail_auth_failed"); };
   const builtins = builtinConnectors({ baseDirectory:s.directory,stateDirectory:s.directory });
   for (const kind of ["mail","remote","github","notion","feishu","google"]) assert.ok(builtins.some(c => c.kind === kind));
@@ -78,6 +78,14 @@ test("mail coexists with configured connectors, restores sealed accounts and enf
     const outcome = read ? op : await service.approve(await grant(op),signal());
     assert.equal(outcome.status,"completed");
     assert.equal(calls.at(-1)[0],action);
+    if (action === "download") {
+      const {fileId,size} = outcome.result;
+      assert.equal(size,600000);
+      assert.ok(JSON.stringify(outcome).length < 500);
+      assert.throws(() => service.takeFile(fileId,caller.owner,"other"),/file_not_found/);
+      assert.equal(service.takeFile(fileId,caller.owner,caller.agentId).length,size);
+      assert.throws(() => service.takeFile(fileId,caller.owner,caller.agentId),/file_not_found/);
+    }
     await service.setPolicy(id,{ settings:{ ["mail."+action]:"deny" } },signal());
     assert.equal((await call(name,args)).status,"failed");
     assert.ok(!service.tools(caller).some(item => item.name === prefix+name));
@@ -95,4 +103,21 @@ test("mail coexists with configured connectors, restores sealed accounts and enf
   await service.account(id,"disconnect",signal());
   assert.equal((await call("list_folders",{})).status,"failed");
   assert.equal(s.store.credential(id),undefined);
+});
+
+test("personal mail and MCP allow private networks and proxy DNS while shared deployments keep address checks", async () => {
+  const { mailServers } = await import("../dist/connectors/mail/schema.js");
+  for (const host of ["10.0.0.5","198.18.0.2","198.19.255.1","mail.lan"]) {
+    const box = { provider:"custom", imap:{host,port:993}, smtp:{host,port:465} };
+    assert.equal(mailServers(box,true).imap.host,host);
+    assert.throws(() => mailServers(box), /public_host_required/);
+    assert.equal(publicUrl("https://" + host + "/mcp",true).hostname,host);
+    assert.throws(() => publicUrl("https://" + host + "/mcp"), /public_host_required/);
+    assert.throws(() => publicUrl("http://" + host + "/mcp",true));
+  }
+  for (const domain of ["qq.com","foxmail.com"]) {
+    const servers = mailServers({provider:"qq",email:["test",domain].join("@")});
+    assert.equal(servers.imap.host,"imap.qq.com");
+    assert.equal(servers.smtp.host,"smtp.qq.com");
+  }
 });

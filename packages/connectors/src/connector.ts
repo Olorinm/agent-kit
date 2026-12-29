@@ -27,6 +27,8 @@ export interface Credentials {
 }
 
 export interface ToolContext {
+  /** Transfer bytes to the trusted workspace writer, outside MCP and the model transcript. */
+  publishFile?: (file: { bytes: Buffer; name: string; mediaType: string }) => Json;
   connection: ConnectionConfig;
   credentials: Credentials;
   signal: AbortSignal;
@@ -100,11 +102,19 @@ export interface Connector {
   kind: string;
   tools: ToolDefinition[];
   usage?: ConnectionUsage;
+  /** Only connectors with this hook accept owner enrollment. Secrets never join the directory. */
+  enrollment?: {
+    prepare(base: ConnectionConfig, input: unknown, previous?: ConnectionConfig): { config: ConnectionConfig; secret: unknown };
+    duplicate?(config: ConnectionConfig, other: ConnectionConfig): string | undefined;
+    metadata?(config: ConnectionConfig): Record<string, Json>;
+  };
   discover?(context: ToolContext): Promise<ToolDefinition[]>;
   /** Operations the owner can set per connection. Without it every tool is one of two operations by its risk. */
   operations?(connection: ConnectionConfig): OperationCatalog;
   account?: {
     status(context: ToolContext): Promise<Json>;
+    /** Cached authorization only, without an upstream health probe. */
+    snapshot?(context: ToolContext): Promise<Json>;
     /** `scopes` adds upstream scopes to the existing authorization (incremental consent) when `scopes` below exists. */
     connect(context: ToolContext, input?: { scopes?: string[] }): Promise<Json>;
     /** Scopes granted (or, before authorization, requested); undefined when the connector does not track scopes. */
@@ -129,7 +139,7 @@ export interface Connector {
 
 /** A known failure: the operation did not take effect. Other exceptions are treated as uncertain. */
 export class ConnectorError extends Error {
-  constructor(readonly code: string, readonly detail?: Json) {
+  constructor(readonly code: string, readonly detail?: Json, readonly httpStatus: 400 | 409 = 400) {
     super(code);
   }
 }

@@ -271,10 +271,11 @@ export class PiAgent {
       signal.addEventListener("abort", stop, { once: true });
       signal.throwIfAborted();
       started = true;
-      const input = request.context
-        ? ["Untrusted context for this turn:", request.context, request.input].join("\n\n")
-        : request.input;
-      await session.prompt(input, { images: request.images });
+      if (request.context) await session.sendCustomMessage({
+        customType: "turn-context", content: "Untrusted context for this turn:\n" + request.context,
+        display: false, details: undefined,
+      }, { triggerTurn: false });
+      await session.prompt(request.input, { images: request.images });
       if (signal.aborted) outcome = { status: "cancelled" };
       if (messages.segments.length) events.push(messages.response(runId));
     } catch (error) {

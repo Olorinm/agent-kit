@@ -79,7 +79,7 @@ it("coalesces injection, keeps a lost acknowledgement visible and reconciles on 
   await expect(send("x", "different")).rejects.toMatchObject({ status: 409 });
   expect(inject).toHaveBeenCalledTimes(1);
   inject.mockRejectedValueOnce(new Error("lost"));
-  await expect(send("y")).resolves.toMatchObject({ event: { body: { text: "hello", delivery: "unknown" } } });
+  await expect(send("y")).resolves.toMatchObject({ event: { body: { text: "hello", steerStatus: "unknown" } } });
   await send("y");
   expect(inject).toHaveBeenCalledTimes(2);
   await send("z", "later");
@@ -87,7 +87,7 @@ it("coalesces injection, keeps a lost acknowledgement visible and reconciles on 
   h.host.finish(1,"done"); await h.round(6);
   const original = h.ledger.events(sessionId).filter(event => event.body.text === "hello");
   expect(original).toHaveLength(2);
-  expect(original[1]?.body).toMatchObject({ possibleDuplicate: true, delivery: "queued" });
+  expect(original[1]?.body).toMatchObject({ possibleDuplicate: true, steerStatus: "queued" });
   expect(h.host.starts).toHaveLength(2);
 });
 it.each(["accepted", "not-applied"] as const)("reconciles lost HTTP response with Host %s", async status => {
@@ -126,4 +126,52 @@ it.each(["deferred", "submitting"])("recovers a %s claim without guessing a subm
   expect(h.host.starts).toHaveLength(phase === "submitting" ? 0 : 1);
   expect(h.ledger.turn(taskId)?.state).toBe(phase === "submitting" ? "unknown" : "running");
   expect(h.ledger.events(sessionId).filter(e => e.kind === "card")).toHaveLength(phase === "submitting" ? 1 : 0);
+});
+
+it("queues exactly one new turn if cancellation wins a race with steering and publishes the new turn id", async () => {
+  const { sessionId, taskId, stop } = await setup();
+  await stop();
+  const send = () => h.control.steer(sessionId, taskId, { personId: owner, text: "after stop", idempotencyKey: "later" });
+  const { event } = await send();
+  expect(event.body).toMatchObject({ steer: false, steerStatus: "queued" });
+  expect(event.turnId).not.toBe(taskId);
+  expect((await send()).event.eventId).toBe(event.eventId);
+  const update = h.ledger.events(sessionId).find(e => e.kind === "steer.update" && e.body.steerStatus === "queued");
+  expect(update?.body).toMatchObject({ targetEventId: event.eventId, targetTurnId: event.turnId });
+  expect(update!.seq).toBeGreaterThan(event.seq);
+  await h.round();
+  expect(h.host.starts).toHaveLength(1);
+});
+
+it("isolates a broken pending entry and reports a terminal attachment failure even on retry", async () => {
+  const { taskId, sessionId, stop } = await setup();
+  await stop();
+  const send = (text: string) => h.control.steer(sessionId, taskId, { personId: owner, text, idempotencyKey: text });
+  const original = h.control.deps.queueSteer!;
+  h.control.deps.queueSteer = async () => { throw new Error("temporary"); };
+  for (const text of ["first", "second"]) await expect(send(text)).rejects.toThrow("temporary");
+  h.control.deps.queueSteer = async (event, duplicate) => {
+    if (event.body.text === "first") throw new Error("attachment_not_found");
+    return original(event, duplicate);
+  };
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await h.control.reconcileSteers();
+    expect(warning).toHaveBeenCalledOnce();
+    expect(h.store.entries("steer_pending")).toHaveLength(0);
+    await expect(send("first")).rejects.toThrow("attachment_not_found");
+    expect((await send("second")).event.body.steerStatus).toBe("queued");
+  } finally { warning.mockRestore(); }
+});
+
+it("uses the original text protocol for a Host without steer receipts", async () => {
+  h = await harness();
+  const { HostRuns } = await import("../src/execution/host.js");
+  const request = vi.fn(async () => ({ protocolVersion: 1, capabilities: {} }));
+  const host = new HostRuns({ baseUrl: "http://localhost", request } as unknown as ConstructorParameters<typeof HostRuns>[0]);
+  await host.connect();
+  await host.steer("run", "text", { dispatchId: "one" });
+  expect(request).toHaveBeenLastCalledWith("/v1/runs/run/steer", { body: { input: "text" } });
+  expect(await host.steerReceipt("run", "one")).toBe("unknown");
+  expect(request).toHaveBeenCalledTimes(2);
 });

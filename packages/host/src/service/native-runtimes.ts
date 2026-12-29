@@ -233,6 +233,7 @@ export function createNativeRuntime(
   let run: ServiceRuntime["run"];
   let close: ServiceRuntime["close"];
   let steer: ServiceRuntime["steer"];
+  let steerAttachments = false;
   let steerTurnId: ServiceRuntime["steerTurnId"];
   let commands: ServiceRuntime["commands"];
   let compact:
@@ -333,6 +334,7 @@ export function createNativeRuntime(
       sessions = agent.sessions;
       close = () => { native?.close(); return agent.close(); };
       steerTurnId = sessionId => agent.steerTurnId(sessionId);
+      steerAttachments = true;
       steer = (sessionId, input, _id, images) => agent.steer(sessionId, input, images);
       nativeCompaction = true;
       break;
@@ -372,6 +374,7 @@ export function createNativeRuntime(
       });
       sessions = agent.sessions;
       close = () => agent.close();
+      steerAttachments = true;
       steer = (sessionId, input, _id, images) => agent.steer(sessionId, input, images);
       nativeCompaction = true;
       break;
@@ -718,6 +721,7 @@ export function createNativeRuntime(
     unloadSession,
     supportsCompaction: nativeCompaction || Boolean(compact),
     steer,
+    steerAttachments,
     ...(steerTurnId && { steerTurnId }),
     commands,
     close,

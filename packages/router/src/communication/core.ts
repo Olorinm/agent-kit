@@ -108,8 +108,6 @@ export class CommunicationCore {
   private dispatching = false;
   private flushing = false;
   private lastError = "";
-  steering?: import("../ledger/control.js").LedgerControl;
-  queueSteer?: (event: import("../ledger/ledger.js").LedgerEvent, duplicate: boolean) => Promise<void>;
   control?: (input: ChannelInput) => Promise<boolean>;
   readonly ledger: AgentLedger;
   ownerPersonId: string | undefined;

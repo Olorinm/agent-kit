@@ -1127,7 +1127,7 @@ test("workspace image tool output, steer receipts, conflicts and native reconcil
       await gate.promise;
       yield { type: "turn.finished", runId: request.runId, outcome: { status: "completed" } };
     },
-    steerTurnId: () => "turn",
+    steerAttachments: true, steerTurnId: () => "turn",
     async steer(_session, input, dispatch, images) {
       calls.push({ input, dispatch, images });
       if (input === "saved" || input === "missed") throw new Error("lost_native_response");
@@ -1161,7 +1161,7 @@ test("workspace image tool output, steer receipts, conflicts and native reconcil
     await until(() => api("/runs/" + run.id), row => row.status === "completed");
     await restart();
     for (const [receipt, status] of [["one","accepted"], ["saved","accepted"], ["missed","not-applied"], ["no-request","not-applied"]])
-      assert.deepEqual(await api(path, { receipt }), { status });
+      assert.deepEqual(await api(path + "-receipt?dispatchId=" + receipt), { status });
     await api(path, body);
     assert.equal(calls.length, 3);
   } finally { gate.resolve(); }

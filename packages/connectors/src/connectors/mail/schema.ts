@@ -3,24 +3,24 @@ import { ConnectorError } from "../../connector.js";
 import { hostName } from "../public-host.js";
 
 const domains = { "gmail.com": "gmail.com", "googlemail.com": "gmail.com",
-  "163.com": "163.com", "126.com": "126.com", "yeah.net": "yeah.net" } as const;
+  "163.com": "163.com", "126.com": "126.com", "yeah.net": "yeah.net", "qq.com": "qq.com", "foxmail.com": "qq.com" } as const;
 export const server = z.strictObject({ host: z.string().min(1).max(253), port: z.number().int().min(1).max(65535) });
-export const mailboxInput = z.strictObject({ provider: z.enum(["gmail", "netease", "custom"]), email: z.email().max(200),
+export const mailboxInput = z.strictObject({ provider: z.enum(["gmail", "netease", "qq", "custom"]), email: z.email().max(200),
   password: z.string().min(1).max(512).regex(/^[^\r\n\0]+$/), imap: server.optional(), smtp: server.optional() });
 export type Mailbox = z.infer<typeof mailboxInput>;
-export function mailServers(box: Mailbox) {
+export function mailServers(box: Mailbox, personal = false) {
   if (box.provider === "custom") {
     if (!box.imap || !box.smtp) throw new ConnectorError("mail_servers_required");
-    return { imap: { ...box.imap, host: hostName(box.imap.host) }, smtp: { ...box.smtp, host: hostName(box.smtp.host) } };
+    return { imap: { ...box.imap, host: hostName(box.imap.host,personal) }, smtp: { ...box.smtp, host: hostName(box.smtp.host,personal) } };
   }
   const domain = box.email.split("@")[1] as keyof typeof domains;
-  if (box.imap || box.smtp || !Object.hasOwn(domains, domain) || (domains[domain] === "gmail.com") !== (box.provider === "gmail"))
+  if (box.imap || box.smtp || !Object.hasOwn(domains, domain) || (domains[domain] === "gmail.com" ? "gmail" : domains[domain] === "qq.com" ? "qq" : "netease") !== box.provider)
     throw new ConnectorError("mail_domain_invalid");
   return { imap: { host: "imap." + domains[domain], port: 993 }, smtp: { host: "smtp." + domains[domain], port: 465 } };
 }
-export function normalizeMailbox(input: Mailbox): Mailbox {
+export function normalizeMailbox(input: Mailbox, personal = false): Mailbox {
   const box = { ...input, email: input.email.toLowerCase() };
-  mailServers(box);
+  mailServers(box,personal);
   if (box.provider === "custom") return box;
   box.password = box.password.trim();
   if (box.provider === "gmail") box.password = box.password.replaceAll(" ", "");

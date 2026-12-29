@@ -184,13 +184,15 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
   core.onDispatched = workerWake.kick;
   const wakeAll = () => { dispatchWake.kick(); workerWake.kick(); };
   const sessions = worker ? new WorkSessions(agent.id, agent.owner, config.host!.runtimeId, worker.instanceId,
-    runtime.store, runtime.work, worker.host, core, () => runtime.assertLease(), input => worker!.dependencyWait(input), options.guard) : undefined;
+    runtime.store, runtime.work, worker.host, core, () => runtime.assertLease(), input => worker!.dependencyWait(input), options.guard,
+    { steer: (...args) => control.steer(...args) }) : undefined;
   // Phase 4 (ADR 0005 section 16): one card record for every answer surface, and owner control over the session.
-  const control = new LedgerControl({ agentId: agent.id, ownerPersonId: owner, store: runtime.store, ledger: core.ledger, core,
+  const control: LedgerControl = new LedgerControl({ agentId: agent.id, ownerPersonId: owner, store: runtime.store, ledger: core.ledger, core,
     work: runtime.work, observation, host: worker?.host, ...(worker ? { closeUnknown: (claimId: string) => worker!.closeUnknown(claimId) } : {}),
     ...(options.attachments ? { releaseAttachments: (ids: string[]) => options.attachments!.releaseAgent(agent.owner, agent.id, ids) } : {}),
     onWake: wakeAll,
     ...(sessions ? {
+      queueSteer: (event, duplicate) => sessions.queueSteer(event, duplicate),
       resubmitOwnerWork: async (sessionKey, retry) => {
         const eventId = `po-retry-${retry.retryOfTurnId}`;
         await sessions.submit({ eventId, sessionId: sessionKey, input: retry.text, retryOfTurnId: retry.retryOfTurnId,

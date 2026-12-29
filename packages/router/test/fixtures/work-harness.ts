@@ -116,12 +116,12 @@ export async function harness(options: HarnessOptions = {}) {
     execute: async () => ({ success: true, contentItems: [{ type: "inputText", text: "{}" }] }) };
   const worker = new HostWorker(AGENT, "instance", store, work, host, "runtime", "You are the fixture agent.", () => {},
     (taskId, answer) => core.saveResult(taskId, answer), tools, core);
-  const control = new LedgerControl({ agentId: AGENT, ownerPersonId: OWNER_PERSON, store, ledger: core.ledger, core, work,
+  const control: LedgerControl = new LedgerControl({ queueSteer: (event, duplicate) => sessions.queueSteer(event, duplicate), agentId: AGENT, ownerPersonId: OWNER_PERSON, store, ledger: core.ledger, core, work,
     observation: new RunObservation(store, work, host), host, closeUnknown: (claimId) => worker.closeUnknown(claimId) });
   control.replanGraceMs = 0;
   worker.control = control;
   core.control = async (input) => Boolean(await control.command(input)) || Boolean(await worker.handleInput(input));
-  const sessions = new WorkSessions(AGENT, OWNER, "runtime", "instance", store, work, host, core, () => {}, (input) => worker.dependencyWait(input));
+  const sessions = new WorkSessions(AGENT, OWNER, "runtime", "instance", store, work, host, core, () => {}, (input) => worker.dependencyWait(input), undefined, control);
   /** What the service loops do, a few times over: dispatch, Host observation, result publication, delivery. */
   const round = async (times = 3) => { for (let i = 0; i < times; i++) { await core.dispatch(); await worker.tick(); await core.dispatch(); await core.flush(); } };
   const close = async () => { await core.stop(); store.close(); };

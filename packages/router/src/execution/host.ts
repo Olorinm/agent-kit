@@ -85,12 +85,14 @@ export interface HostPort {
 export class HostRuns implements HostPort {
   readonly identity: string;
   supportsRunLookup = false;
+  protected steerReceipts = false;
   streamFiles = false;
   get guarded() { return !!this.guard; }
   constructor(readonly http: HostTransport, private readonly guard?: OutboundGuard) { this.identity = http.baseUrl.replace(/\/$/, ""); }
   async connect(): Promise<void> {
     const health = await this.http.request("/v1/health");
     if (health.protocolVersion !== 1) throw new Error("unsupported_host_protocol");
+    this.steerReceipts = health.capabilities?.steerReceipts === true;
     this.streamFiles = health.capabilities?.streamFiles === true;
     this.supportsRunLookup = health.capabilities?.runIdempotency === true;
   }
@@ -142,14 +144,15 @@ export class HostRuns implements HostPort {
     return page;
   }
   async steerReceipt(id: string, dispatchId: string) {
-    const result = await this.http.request(`/v1/runs/${encodeURIComponent(id)}/steer`, { body: { receipt: dispatchId } });
+    if (!this.steerReceipts) return "unknown" as const;
+    const result = await this.http.request(`/v1/runs/${encodeURIComponent(id)}/steer-receipt?dispatchId=${encodeURIComponent(dispatchId)}`);
     return z.enum(["accepted", "not-applied", "unknown"]).parse(result.status);
   }
   async steer(id: string, input: string, dispatch?: SteerDispatch) {
     // Linked Hosts only accept text here. Files follow the granted start path.
     if (dispatch?.files?.length) throw new ChannelHttpError(409, "steering_unsupported");
     if (this.guard) await checkOutbound(this.guard, { phase: "dispatch", operation: "agent.steer", source: "unknown", payload: { runId: id, input } });
-    await this.http.request(`/v1/runs/${encodeURIComponent(id)}/steer`, { body: { input, ...(dispatch && { dispatchId: dispatch.dispatchId }) } });
+    await this.http.request(`/v1/runs/${encodeURIComponent(id)}/steer`, { body: { input, ...(dispatch && this.steerReceipts && { dispatchId: dispatch.dispatchId }) } });
   }
 }
 
@@ -169,7 +172,7 @@ export class HttpAgentHost extends HostRuns {
   }
   override async steer(id: string, input: string, dispatch?: SteerDispatch) {
     if (!dispatch?.files?.length) return super.steer(id, input, dispatch);
-    if (!this.streamFiles) throw new ChannelHttpError(409, "steering_unsupported");
+    if (!this.streamFiles || !this.steerReceipts) throw new ChannelHttpError(409, "steering_unsupported");
     const run = await this.get(id);
     if (run.status !== "running") throw new ChannelHttpError(409, "turn_not_running");
     const workspaceAttachments = await this.upload(run, dispatch.files)

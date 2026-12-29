@@ -265,7 +265,29 @@ for (const auth of ["bearer","oauth"]) test("custom MCP "+auth+" ignores remote 
     await assert.rejects(service.enroll({...params,configuration:{...configuration,endpoint:url}},signal()));
   }
   await assert.rejects(service.enroll({...params,configuration:{...configuration,token:auth === "bearer" ? undefined : token}},signal()));
+  if (auth === "bearer") {
+    remote.failInitialize = 403;
+    await assert.rejects(service.enroll(params,signal()), /upstream_access_denied/);
+    assert.deepEqual(await service.connections(signal()), []);
+    remote.failInitialize = 0;
+  }
   const { id } = await service.enroll(params,signal());
+  if (auth === "bearer") {
+    const original = options.fetch;
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    options.fetch = async (...args) => { started.resolve(); await release.promise; return original(...args); };
+    const blocked = service.account(id,"status",signal());
+    try {
+      await started.promise;
+      const directory = await Promise.race([service.connections(signal()), new Promise(resolve => setTimeout(resolve, 500))]);
+      assert.equal(directory?.[0].id,id);
+      assert.equal(directory[0].account.status,"connected");
+    } finally {
+      release.resolve();
+      await blocked;
+      options.fetch = original;
+    }
+  }
   if (auth === "oauth") {
     const consent = await service.account(id,"connect",signal());
     assert.equal(consent.status,"authorization_required");

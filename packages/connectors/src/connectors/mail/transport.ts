@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises";
 import { createHash } from "node:crypto";
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
@@ -7,17 +8,18 @@ import type { Json } from "../../canonical.js";
 import { resolvePublic } from "../public-host.js";
 import { mailServers, type Action, type Mailbox, type ParametersFor } from "./schema.js";
 
+export type MailFile = { bytes: Buffer; name: string; mediaType: string };
 export type MailTransport = { verify(box: Mailbox, signal: AbortSignal): Promise<void> } &
-  { [A in Action]: (box: Mailbox, input: ParametersFor<A>, signal: AbortSignal) => Promise<Json> };
-const maxMessage = 5 * 1024 * 1024;
-export const maxAttachment = 512 * 1024;
+  { [A in Action]: (box: Mailbox, input: ParametersFor<A>, signal: AbortSignal) => Promise<A extends "download" ? MailFile : Json> };
+// The MIME parser materializes the source and decoded parts. Bound a single parse.
+const maxMessage = 128 * 1024 * 1024;
 type Dial = (host: string, port: number, protocol: "imap" | "smtp") => Promise<{ address: string; port: number; servername: string; ca?: Buffer }>;
 const publicDial: Dial = async (host,port) => ({ address:(await resolvePublic(host))[0]!.address, port, servername:host });
 
 // Only injectable by the service composition root. Never read socket overrides from account settings.
-export function createMailTransport(dial: Dial = publicDial): MailTransport {
+export function createMailTransport(dial: Dial = publicDial, personal = false): MailTransport {
   const options = async (box: Mailbox, protocol: "imap" | "smtp") => {
-    const { host, port } = mailServers(box)[protocol];
+    const { host, port } = mailServers(box, personal)[protocol];
     const secure = !(protocol === "smtp" ? port === 587 : port === 143);
     const peer = await dial(host,port,protocol);
     return { host: peer.address, port:peer.port, servername: peer.servername, secure,
@@ -34,7 +36,7 @@ export function createMailTransport(dial: Dial = publicDial): MailTransport {
     return new ConnectorError(e?.authenticationFailed || e?.code === "EAUTH" || e?.responseCode === 535
       ? "mail_auth_failed" : "mail_" + protocol + "_unavailable");
   }
-  async function imap(box: Mailbox, signal: AbortSignal, work: (client: ImapFlow) => Promise<Json>) {
+  async function imap<T>(box: Mailbox, signal: AbortSignal, work: (client: ImapFlow) => Promise<T>) {
     const client = new ImapFlow({ ...await options(box,"imap"),
       clientInfo: { name: "Mau", version: "1.0", vendor: "Mau" }, disableAutoIdle: true, maxLiteralSize: maxMessage + 1024 });
     const close = () => client.close();
@@ -138,8 +140,7 @@ export function createMailTransport(dial: Dial = publicDial): MailTransport {
         const mail = await parse(client, ref);
         const item = mail.attachments.slice(0,50).find((a,i) => attachmentKey(ref.id,i,a.content) === ref.attachmentId);
         if (!item) throw new ConnectorError("mail_attachment_not_found");
-        if (item.content.length > maxAttachment) throw new ConnectorError("mail_attachment_too_large");
-        return { size: item.content.length, contentType: item.contentType, data: item.content.toString("base64") };
+        return { bytes: item.content, name: item.filename?.slice(0,256) || "attachment", mediaType: item.contentType };
       });
     },
     draft(box, input, signal) {
@@ -184,3 +185,5 @@ export function createMailTransport(dial: Dial = publicDial): MailTransport {
   };
 }
 export const mailTransport = createMailTransport();
+export const personalMailTransport = createMailTransport(async (host, port) =>
+  ({ address:(await lookup(host)).address, port, servername:host }), true);

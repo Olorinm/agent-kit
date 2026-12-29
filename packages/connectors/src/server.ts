@@ -37,7 +37,7 @@ const MAX_MCP_BODY = 15_000_000;
 export function createHttpServer(options: HttpOptions): HttpServer {
   return createServer((request, response) => {
     handle(options, request, response).catch((error) => {
-      const status = error instanceof ServiceError ? error.status : error instanceof TokenError ? 401 : error instanceof HttpError ? error.status : error instanceof ConnectorError ? 400 : 500;
+      const status = error instanceof ServiceError ? error.status : error instanceof TokenError ? 401 : error instanceof HttpError ? error.status : error instanceof ConnectorError ? error.httpStatus : 500;
       const code = error instanceof ServiceError || error instanceof TokenError || error instanceof HttpError || error instanceof ConnectorError ? error.message : "internal_error";
       if (!response.headersSent) reply(response, status, { error: code });
       else response.end();
@@ -61,6 +61,15 @@ async function handle(options: HttpOptions, request: IncomingMessage, response: 
     return reply(response, 200, { status: code ? "authorized" : "authorization_cancelled", message: "Return to Mau and check the connection status." });
   }
   if (url.pathname === "/v1/health" && request.method === "GET") return reply(response, 200, { ok: true });
+  if (request.method === "POST" && url.pathname === "/v1/files/claim") {
+    await options.tokens.service(bearer(request));
+    const data = await body(request) as { fileId?:string; owner?:string; agentId?:string };
+    if (!data?.fileId || !data.owner || !data.agentId) throw new HttpError(400,"invalid_principal");
+    const bytes = options.service.takeFile(data.fileId,data.owner,data.agentId);
+    response.writeHead(200, { "content-type":"application/octet-stream", "cache-control":"no-store", "content-length":bytes.length });
+    response.end(bytes);
+    return;
+  }
   if (path[0] === "v1" && path[1] === "connections") {
     await options.tokens.service(bearer(request));
     const signal = AbortSignal.timeout(60_000);
@@ -123,6 +132,8 @@ async function handle(options: HttpOptions, request: IncomingMessage, response: 
 async function mcp(options: HttpOptions, caller: Caller, request: IncomingMessage, response: ServerResponse, parsed: unknown) {
   const server = new Server({ name: "agent-connectors", version: options.version ?? "0.1.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async (request, extra) => {
+    if (request.params?._meta?.["io.github.olorinm/directory-only"] === true)
+      return { _meta: { "io.github.olorinm/assigned-connections": options.service.assignedConnections(caller) }, tools: [] };
     await options.service.prepare(caller, extra.signal);
     const tools = options.service.tools(caller);
     const start = Number(request.params?.cursor ?? "0");

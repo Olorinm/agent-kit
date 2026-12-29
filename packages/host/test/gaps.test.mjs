@@ -584,6 +584,7 @@ test("Claude compact requires a native boundary and steer enters the open native
         observed = (await iterator.next()).value;
       }
       yield {
+        ...(observed && { user_message_uuids: [observed.uuid] }),
         type: "result",
         subtype: "success",
         is_error: false,
@@ -1197,3 +1198,24 @@ test("Pi SDK extension policy and caller thinking selection reach the native ses
   assert.equal(calls, 0);
   assert.ok(models && policies && before && events);
 });
+
+for (const [reported, expected] of [[[], "steer_not_applied"], [undefined, "steer_outcome_unknown"]]) {
+  test("Claude does not count eagerly drained input as consumption: " + expected, async t => {
+    const query = ({ prompt, options }) => ({
+      close() {},
+      async *[Symbol.asyncIterator]() {
+        const inputs = prompt[Symbol.asyncIterator]();
+        await inputs.next();
+        yield { type:"system", subtype:"init", session_id:options.sessionId };
+        yield { type:"stream_event", event:{ type:"content_block_delta", delta:{type:"text_delta",text:"ready"} } };
+        assert.equal((await inputs.next()).value.message.content, "correction");
+        yield { type:"result", subtype:"success", is_error:false, result:"done", user_message_uuids:reported };
+      },
+    });
+    const agent = new ClaudeAgent({query});
+    t.after(() => agent.close());
+    for await (const event of agent.run({...base, input:"start"})) {
+      if (event.type === "assistant.delta") await assert.rejects(agent.steer("s","correction"),new RegExp(expected));
+    }
+  });
+}

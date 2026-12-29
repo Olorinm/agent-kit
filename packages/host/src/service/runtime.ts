@@ -52,6 +52,7 @@ export interface ServiceRuntime {
   /** Unload just the live native session, retaining its durable binding for resume. */
   unloadSession?(sessionId: string): Promise<void>;
   commands?(sessionId: string): Promise<readonly import("../types.js").JsonObject[]>;
+  steerAttachments?: boolean;
   steerTurnId?(sessionId: string): string | undefined;
   steer?(sessionId: string, input: string, dispatchId?: string, images?: RuntimeTurn["attachments"]): Promise<unknown>;
   supportsCompaction?: boolean;

@@ -130,7 +130,7 @@ export class HostWorker {
       if (!this.connected) { await this.host.connect(); this.connected = true; }
       // Planned card answers whose Host call did not complete (ADR 16.1 step 6) are resolved again.
       await this.control?.reresolve().catch(() => undefined);
-      await this.control?.reconcileSteers().catch(() => undefined);
+      await this.control?.reconcileSteers();
       for (const binding of uncertain) if (binding.error !== "host_outcome_unknown" && binding.requestKey && this.host.findRun && this.host.supportsRunLookup !== false && !this.observing.has(binding.claimId)) {
         this.launch(binding.claimId, async () => {
           const found = await this.host.findRun!(this.session(binding.contextId).runtimeId, binding.requestKey!);
