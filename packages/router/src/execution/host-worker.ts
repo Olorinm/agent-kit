@@ -8,7 +8,7 @@ import { ChannelHttpError } from "../http.js";
 import { DurableStore } from "../communication/store.js";
 import { digest, key } from "./protocol.js";
 import { CliWork, WorkError } from "./work.js";
-import type { HostAdmission, HostCall, HostPort, HostStartInput } from "./host.js";
+import type { AnswerSegment, HostAdmission, HostCall, HostPort, HostStartInput } from "./host.js";
 import { guardedResolve, OutboundBlockedError } from "./outbound.js";
 import { HOST_OFFLINE, runtimeWorkingDirectory } from "./host.js";
 import type { HostTools, HostToolResult } from "./tools.js";
@@ -187,13 +187,13 @@ export class HostWorker {
     return Boolean(this.store.get("work_session_inputs", taskId)) && !this.communication?.input(taskId);
   }
   /** Owner work and schedules have no channel input, so their final transcript entry is written here. */
-  private finishWork(taskId: string, state: TurnState, answer?: string, error?: string) {
+  private finishWork(taskId: string, state: TurnState, answer?: string, error?: string, segments?: AnswerSegment[]) {
     if (!this.internal(taskId)) return;
     this.ledger((ledger) => {
       const turn = ledger.turn(taskId); if (!turn) return;
       const files = this.store.get<import("../ledger/blobs-hub.js").AttachmentMeta[]>("work_output_files",taskId);
       const final = answer ? ledger.append(turn.sessionKey, { kind: "message", role: "assistant", senderType: "agent", senderId: this.agentId, turnId: taskId,
-        idempotencyKey: `turn:${taskId}:final`, body: { text: answer, final: true, ...(files?.length ? {attachments:files} : {}) } }).event : undefined;
+        idempotencyKey: `turn:${taskId}:final`, body: { text: answer, final: true, ...(segments?.length ? { segments } : {}), ...(files?.length ? {attachments:files} : {}) } }).event : undefined;
       if (files?.length && final) this.communication!.ownerUploads!.service.writeLedger(ledger,files,final.eventId);
       ledger.turnState(taskId, state, { agentId: this.agentId, ...(error ? { error } : {}), ...(final ? { finalEventId: final.eventId } : {}) });
     });
@@ -505,7 +505,8 @@ export class HostWorker {
         success ? result.answer || "已完成。" : reason, undefined, this.instanceId, true);
       this.store.set("communication_runs", claim.claimId, { ...binding, phase: "finished" });
       this.finishWork(claim.id, success ? "completed" : cancelled ? "canceled" : "failed",
-        success ? result.answer || "已完成。" : missing ? noText : undefined, success ? undefined : reason);
+        success ? result.answer || "已完成。" : result.segments?.length ? result.answer : missing ? noText : undefined,
+        success ? undefined : reason, result.segments);
       this.lastError = "";
     } catch (error) { await this.recordFailure(error); }
   }
@@ -580,8 +581,9 @@ export class HostWorker {
   }
   private async observe(binding: RunBinding, fallback: string, terminal = false) {
     if (!this.communication || !binding.runId) return;
-    const prior = this.store.get<{ cursor: number; text: string }>("communication_run_events", binding.runId) ?? { cursor: 0, text: "" };
+    const prior = this.store.get<{ cursor: number; text: string; segments?: AnswerSegment[] }>("communication_run_events", binding.runId) ?? { cursor: 0, text: "" };
     let { cursor, text } = prior;
+    const items = new Map(prior.segments?.map(item => [item.id, item]));
     // Count starts even when a call is interrupted. Omit the summary if we
     // resumed mid-run after a restart, missed events or cannot identify a call.
     let starts = cursor === 0 ? new RunSummaryBuilder() : this.toolStarts.get(binding.runId);
@@ -593,12 +595,23 @@ export class HostWorker {
         // Missing fragments cannot be re-streamed; use the delivered text until the final answer.
         if (page.historyTruncated || page.liveGap) starts = undefined;
         const gap = page.historyTruncated || !!page.liveGap;
-        if (gap) text = fallback;
+        if (gap) { text = fallback; items.clear(); }
         for (const { event } of page.events) {
           starts?.observe(event);
-          if (event.type === "message.phase" && event.phase === "commentary" && event.source === "inferred") text = "";
-          if (event.type === "assistant.delta" && !gap) text += String(event.text ?? "");
-          if (event.type === "model.response") text = String(event.text ?? "");
+          if (event.type === "assistant.delta" && !gap) {
+            const delta = String(event.text ?? "");
+            if (typeof event.itemId === "string") {
+              const id = event.itemId;
+              items.set(id, { id, text: (items.get(id)?.text ?? "") + delta });
+            } else text += delta;
+          }
+          if (event.type === "model.response") {
+            text = String(event.text ?? "");
+            if (Array.isArray(event.segments)) {
+              items.clear();
+              for (const item of event.segments as AnswerSegment[]) items.set(item.id, item);
+            }
+          }
         }
         if (page.hasMore && page.cursor <= cursor) { starts = undefined; break; }
         cursor = page.cursor;
@@ -606,14 +619,22 @@ export class HostWorker {
         if (++pages >= 10 && !terminal) break;
       }
     } else if (fallback) text = fallback;
+    const segments = [...items.values()];
+    const visible = segments.filter(item => item.text.trim());
+    if (visible.length) text = visible.map(item => item.text).join("\n\n");
     if (text && text !== prior.text) {
       try {
         const ledger = AgentLedger.open(this.store);
-        ledger.stream(ledger.sessionForContext(binding.contextId) ?? binding.contextId, binding.taskId, text);
+        ledger.stream(ledger.sessionForContext(binding.contextId) ?? binding.contextId, binding.taskId, text, visible);
       } catch { /* Streams are best effort and never delay progress. */ }
-      await this.communication.progress(binding.taskId, text);
+      if (!visible.length) await this.communication.progress(binding.taskId, text);
+      else if (!terminal) {
+        const previous = prior.segments?.filter(item => item.text.trim());
+        for (const [index, item] of visible.entries()) if (item.text !== previous?.[index]?.text)
+          await this.communication.progress(binding.taskId, item.text, index);
+      }
     }
-    this.store.set("communication_run_events", binding.runId, { cursor, text });
+    this.store.set("communication_run_events", binding.runId, { cursor, text, ...(segments.length ? { segments } : {}) });
     if (starts) this.toolStarts.set(binding.runId, starts);
     else this.toolStarts.delete(binding.runId);
     if (caughtUp && starts) binding.summary = starts.summary;

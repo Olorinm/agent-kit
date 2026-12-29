@@ -1,3 +1,4 @@
+import { AssistantMessages } from "../assistant-messages.js";
 import { randomUUID, createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import {
@@ -234,18 +235,25 @@ export class PiAgent {
       await request.beforeTurn?.(session);
       if (existing?.fingerprint !== fingerprint) await this.bindings.set(request.sessionId, { threadId, fingerprint });
       events.push({ type: "session.bound", runId, threadId, resumed: !!existing });
-      let answer = "";
+      const messages = new AssistantMessages();
+      let index = 0;
+      let itemId = "pi:0";
       session.subscribe(event => {
         request.onNativeEvent?.(event);
+        if (event.type === "message_start" && event.message.role === "assistant")
+          itemId = event.message.responseId || "pi:" + (++index);
         if (event.type === "tool_execution_start" || event.type === "tool_execution_update" || event.type === "tool_execution_end" ||
             (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta") ||
             (event.type === "message_end" && event.message.role === "assistant"))
           events.push({ type: "native.notification", runId, threadId, turnId: runId,
             notification: { method: "pi/" + event.type, params: { event: json(event) } } });
         if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta")
-          events.push({ type: "assistant.delta", runId, text: event.assistantMessageEvent.delta });
+          {
+            messages.append(itemId, event.assistantMessageEvent.delta);
+            events.push({ type: "assistant.delta", runId, itemId, text: event.assistantMessageEvent.delta });
+          }
         if (event.type === "message_end" && event.message.role === "assistant") {
-          answer = event.message.content.filter(c => c.type === "text").map(c => c.text).join("");
+          messages.set(itemId, event.message.content.filter(c => c.type === "text").map(c => c.text).join(""));
           if (event.message.stopReason === "error") outcome = { status: "failed", error: event.message.errorMessage ?? "pi_model_failed" };
           else if (event.message.stopReason === "aborted") outcome = { status: "cancelled" };
           else outcome = { status: "completed" };
@@ -265,7 +273,7 @@ export class PiAgent {
       started = true;
       await session.prompt(request.input, { images: request.images });
       if (signal.aborted) outcome = { status: "cancelled" };
-      if (answer && outcome.status === "completed") events.push({ type: "model.response", runId, text: answer });
+      if (messages.segments.length) events.push(messages.response(runId));
     } catch (error) {
       outcome = signal.aborted ? { status: "cancelled" } : { status: "failed", error: error instanceof Error ? error.message : String(error), ...(started ? { outcomeUnknown: true } : {}) };
     } finally {

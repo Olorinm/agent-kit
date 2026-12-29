@@ -7,7 +7,7 @@ import { ChannelSendError, type ChannelAdapter, type ChannelContext, type Channe
 import { DurableStore } from "./store.js";
 import { AgentLedger, type Claim, type Delivery, type DeliveryPurpose, type DeliveryStatus, type EventInput } from "../ledger/ledger.js";
 import { recordReceipt, recordStart, type ChannelFacts } from "../ledger/ingress.js";
-import { WEB_CONNECTION, webTarget } from "../ledger/surfaces.js";
+import { ROOM_CONNECTION, WEB_CONNECTION, webTarget } from "../ledger/surfaces.js";
 import { quotedUploads, type MessageAttachment, type OwnerAttachments } from "../ledger/blobs-hub.js";
 
 const messageSchema = z.object({
@@ -17,7 +17,7 @@ const messageSchema = z.object({
   forkFromThreadId: z.string().min(1).max(1024).optional(),
   reply: z.object({ target: z.string().min(1).max(1024), messageId: z.string().max(512), data: z.record(z.string(), z.string().max(8192)) }).strict(),
   attachments: z.array(z.object({ id: z.string().max(1024), name: z.string().max(512), mediaType: z.string().max(100), kind: z.enum(["image", "audio", "video", "file", "sticker"]).optional(), data: z.record(z.string(), z.unknown()).optional() }).strict()).max(30).optional(),
-  quoted: z.object({ messageId: z.string().optional(), text: z.string().optional() }).strict().optional(),
+  quoted: z.object({ segmentId: z.string().optional(), messageId: z.string().optional(), text: z.string().optional() }).strict().optional(),
   action: z.object({ token: z.string().max(128) }).strict().optional(),
   event: z.object({ type: z.string().max(100), data: z.record(z.string(), z.unknown()) }).strict().optional(),
   native: z.record(z.string(), z.unknown()).optional(),
@@ -70,7 +70,8 @@ export interface OwnerRoute {
   error?: string | undefined;
 }
 /** Delivery ids of a turn's answer, of a notice on an input, and of an owner notification. */
-export const replyDeliveryId = (taskId: string) => digest(key(taskId, "final"));
+export const replyDeliveryId = (taskId: string, index = 0) => digest(key(taskId, index ? "segment:" + index : "final"));
+const streamKey = (taskId: string, index: number) => index ? replyDeliveryId(taskId, index) : taskId;
 export const noticeDeliveryId = (inputId: string, suffix: string) => digest(key(inputId, suffix));
 export const notificationId = (ref: string, connectionId: string) => digest(key(ref, connectionId, "notify"));
 /** The state of a send as the channel tool and the delivery API report it. */
@@ -449,12 +450,27 @@ export class CommunicationCore {
               task.status?.message?.parts.filter((part) => part.content?.$case === "text").map((part) => part.content!.value).join("\n") || "本轮执行失败，请查看运行状态。";
           const text = answer.trim() ? answer : fallback;
           const files = this.store.get<MessageAttachment[]>("work_output_files", task.id);
-          const { eventId: finalEventId } = this.outbound(input, { id: finalId, purpose: "reply", text, turnId: task.id },
-            { kind: "message", turnId: task.id, idempotencyKey: `turn:${task.id}:final`, body: { text, final: true, ...(files?.length ? {attachments:files} : {}) } });
+          // One transcript event per turn. Only external channels fan out the segments.
+          const run = this.store.get<import("../execution/host.js").HostRun>("execution_results", task.id);
+          const interrupted = run?.status === "failed" || run?.status === "cancelled";
+          const segments = interrupted || run?.answer === text ? run?.segments?.filter(s => s.text.trim()) : undefined;
+          const transcript = segments?.length ? segments.map(s => s.text).join("\n\n") : text;
+          const replies = segments?.length && input.connectionId !== ROOM_CONNECTION ? segments.map(s => s.text) : [transcript];
+          // Close each open stream with its own partial answer. Send the terminal notice separately.
+          if (interrupted && segments?.length && input.connectionId !== ROOM_CONNECTION) replies.push(text);
+          const { eventId: finalEventId } = this.outbound(input, { id: finalId, purpose: "reply", text: replies[0]!, turnId: task.id },
+            { kind: "message", turnId: task.id, idempotencyKey: "turn:" + task.id + ":final", body: { text: transcript, final: true,
+              ...(segments?.length ? { segments } : {}), ...(files?.length ? { attachments: files } : {}) } });
+          for (let i = 1; i < replies.length; i++) {
+            const id = replyDeliveryId(task.id, i);
+            this.outbound(input, { id, purpose: "reply", text: replies[i]!, turnId: task.id }, null);
+            if (finalEventId) ledger.attachDelivery(id, finalEventId);
+          }
           if (files?.length && finalEventId) this.ownerUploads!.service.writeLedger(ledger,files,finalEventId);
           const state = task.status?.state === TaskState.TASK_STATE_COMPLETED ? "completed" : task.status?.state === TaskState.TASK_STATE_CANCELED ? "canceled" : "failed";
           ledger.turnState(task.id, state, { agentId: this.agentId, ...(finalEventId ? { finalEventId } : {}), ...(state === "failed" ? { error: text.slice(0, 500) } : {}) });
-          if (task.status?.state !== TaskState.TASK_STATE_CANCELED) this.notifyOwner("reply", input, text, `turn:${task.id}`);
+          if (task.status?.state !== TaskState.TASK_STATE_CANCELED)
+            replies.forEach((part, i) => this.notifyOwner("reply", input, part, "turn:" + task.id + (i ? ":segment:" + i : "")));
         }
         if (!terminal(task) && task.status?.message) {
           const text = task.status.message.parts.filter((part) => part.content?.$case === "text").map((part) => part.content!.value).join("\n");
@@ -510,11 +526,13 @@ export class CommunicationCore {
         ledger.atomic(() => ledger.deliveryStatus(id, "sending", { attempts }));
         try {
           const content = value.content as ChannelContent | null;
-          const streamed = value.turnId && value.purpose === "reply" && this.store.get("communication_streams", value.turnId);
+          const stream = value.turnId && value.purpose === "reply" &&
+            (id === replyDeliveryId(value.turnId) ? value.turnId : id);
+          const streamed = stream && this.store.get("communication_streams", stream);
           const receipt = value.activity && connection.adapter.activity
             ? await connection.adapter.activity(route, value.activity.active, value.activity.key)
-            : streamed && !content && connection.adapter.progress
-            ? await connection.adapter.progress(route, value.text, value.turnId!, true)
+            : streamed && stream && !content && connection.adapter.progress
+            ? await connection.adapter.progress(route, value.text, stream, true)
             : content && connection.adapter.sendContent ? await connection.adapter.sendContent(route, content, id)
             : await connection.adapter.send(route, value.text, id);
           ledger.atomic(() => ledger.deliveryStatus(id, "sent", { platformMessageId: receipt.externalId }));
@@ -618,13 +636,15 @@ export class CommunicationCore {
     if (items.length) this.store.set("communication_media", input.id, items);
     return items;
   }
-  async progress(taskId: string, text: string): Promise<void> {
+  async progress(taskId: string, text: string, index = 0): Promise<void> {
     const input = this.input(taskId); if (!input || !text) return;
     const connection = this.connections.get(input.connectionId);
     if (!connection?.connected || !connection.adapter.progress || !this.capabilities(taskId)?.stream) return;
-    const receipt = await connection.adapter.progress(input.replyRoute, text, taskId, false);
-    this.store.set("communication_progress_messages", taskId, receipt.externalId.split(","));
-    this.store.set("communication_streams", taskId, true);
+    const stream = streamKey(taskId, index);
+    const receipt = await connection.adapter.progress(input.replyRoute, text, stream, false);
+    const previous = this.store.get<string[]>("communication_progress_messages", taskId) ?? [];
+    this.store.set("communication_progress_messages", taskId, [...new Set([...previous, ...receipt.externalId.split(",")])]);
+    this.store.set("communication_streams", stream, true);
   }
   capabilities(taskId: string) { const input = this.input(taskId); return input && this.capabilitiesOf(input); }
   /** What the input's connection can do on its route; undefined once the connection is gone. */

@@ -1,3 +1,4 @@
+import { AssistantMessages } from "../assistant-messages.js";
 import { storageIdentity } from "../storage.js";
 import { SessionManager, sessionPage } from "../sessions.js";
 import { projectProgress } from "../progress.js";
@@ -313,7 +314,7 @@ export class CodexAgent {
       error: "native_terminal_missing",
       outcomeUnknown: true,
     };
-    const textByItem = new Map<string, string>();
+    const messages = new AssistantMessages();
     const phases = new Map<string, string>();
     const cleanups: Array<() => void> = [];
     let nativeStarted = false;
@@ -504,16 +505,16 @@ export class CodexAgent {
         });
         const item = object(p.item);
         if (typeof item?.id === "string" && typeof item.phase === "string")
-          phases.set(item.id, item.phase);
+          { phases.set(item.id, item.phase); messages.label(item.id, item.phase); }
         if (
           notification.method === "item/agentMessage/delta" &&
           typeof p.delta === "string"
         ) {
           const id = typeof p.itemId === "string" ? p.itemId : "assistant";
           const phase = p.phase ?? phases.get(id);
-          if (phase !== "commentary") {
-            textByItem.set(id, (textByItem.get(id) ?? "") + p.delta);
-            emit({ type: "assistant.delta", runId, text: p.delta, transient: true });
+          messages.label(id, phase);
+          if (messages.append(id, p.delta)) {
+            emit({ type: "assistant.delta", runId, itemId: id, text: p.delta, transient: true });
           }
         }
         if (
@@ -523,7 +524,7 @@ export class CodexAgent {
           typeof item.text === "string" &&
           (item.phase ?? phases.get(item.id)) !== "commentary"
         )
-          textByItem.set(item.id, item.text);
+          messages.set(item.id, item.text);
         if (notification.method === "turn/completed") {
           const status = turn?.status;
           outcome =
@@ -776,11 +777,7 @@ export class CodexAgent {
       if (client) this.release(client);
       controller.abort();
       if (activeRegistered) this.active.delete(request.sessionId);
-      emit({
-        type: "model.response",
-        runId,
-        text: [...textByItem.values()].join("\n\n"),
-      });
+      emit(messages.response(runId));
       emit({ type: "turn.finished", runId, outcome });
     }
   }

@@ -36,6 +36,8 @@ export interface WorkSessionSubmission {
   eventId: string; sessionId?: string | undefined; input: string; admission: HostAdmission;
   /** Optional client idempotency key from web/thread composer so LedgerClient settles optimistic sends by exact key. */
   clientKey?: string | undefined;
+  replyTo?: string | undefined;
+  replySegment?: { id: string; text: string } | undefined;
   retryOfTurnId?: string | undefined;
   /** Owner turns only. Unbound web upload IDs and, separately, a message in the owner's main chat to quote. */
   /** Ids staged for this destination and delegation reference. */
@@ -489,6 +491,7 @@ export class WorkSessions {
         body: { text: input.input, origin: owner ? "work" : input.admission.kind, reference: input.admission.reference,
           ...(input.retryOfTurnId ? { possibleDuplicate: true } : {}),
           ...(input.clientKey ? { clientKey: input.clientKey } : {}),
+          ...(input.replyTo ? { replyTo: input.replyTo, replySegment: input.replySegment } : {}),
           ...(files.length ? { attachments: files } : {}),
           ...(input.attachmentSource ? { attachmentSource: input.attachmentSource } : {}),
           ...(sender ? { sender: { kind: sender.kind, id: sender.id, name: sender.name } } : {}),

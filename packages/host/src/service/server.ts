@@ -329,6 +329,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
         }
         if (event.type === "model.response") {
           record.answer = event.text;
+          if (event.segments) record.segments = event.segments;
           record.outputAvailable = true;
         }
         store.append(record, event);

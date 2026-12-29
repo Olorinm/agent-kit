@@ -19,7 +19,7 @@ export interface ChatSummary {
 }
 export type ChatEvent = { chatId: string; seq: number; generation: number; eventId: string; at: string; sender: Actor;
   channel?: { kind: string; label?: string }; turnId?: string; kind: string } & Record<string, unknown>;
-export interface Inflight { turnId: string; agentId: string; text: string; updatedAt: string; afterSeq: number }
+export interface Inflight { segments?: import("../execution/host.js").AnswerSegment[]; turnId: string; agentId: string; text: string; updatedAt: string; afterSeq: number }
 export interface EventPage {
   chatId: string; generation: number; lastSeq: number; mode: "page" | "delta" | "reset";
   reset?: { reason: "generation_changed" | "gap_too_large" | "not_found" }; events: ChatEvent[];
@@ -42,7 +42,7 @@ export interface HubSocket {
 }
 export const LIMITS = { pageEvents: 200, pageBytes: 1024 * 1024, deltaGap: 1000, socketReplayEvents: 500, socketReplayBytes: 1024 * 1024, subscriptions: 200 };
 const fields: Record<string, string[]> = {
-  message: ["text", "html", "attachments", "mentions", "replyTo", "final", "possibleDuplicate", "quoted", "media", "event", "truncated", "redacted", "steer", "display"],
+  message: ["text", "segments", "replySegment", "html", "attachments", "mentions", "replyTo", "final", "possibleDuplicate", "quoted", "media", "event", "truncated", "redacted", "steer", "display"],
   notice: ["text", "level", "code"], action: ["targetCardId", "label"], card: ["card"], "card.update": ["cardId", "status", "answeredBy", "summary"],
   turn: ["agentId", "state", "inputEventIds", "error", "phase"], delivery: ["targetEventId", "delivery"], edit: ["targetEventId", "text"],
   redaction: ["targetEventId"], reaction: ["targetEventId", "key", "removed"], window: ["window", "reason"], member: ["action", "member", "title"],
@@ -65,7 +65,7 @@ const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 export class OwnerHub {
   readonly store: DurableStore;
   readonly sockets = new Set<HubSocket>();
-  private readonly streams = new Map<string, { at: number; timer?: ReturnType<typeof setTimeout>; text: string }>();
+  private readonly streams = new Map<string, { at: number; timer?: ReturnType<typeof setTimeout>; text: string; segments?: Inflight["segments"] }>();
   /** Native groups (phase 5, `rooms.ts`). */
   readonly rooms: HubRooms;
   constructor(readonly ownerId: string, path: string, private readonly directory: HubDirectory) {
@@ -270,7 +270,7 @@ export class OwnerHub {
    * Streaming partials are never stored; at most one frame per chat and turn every 250 ms, the latest text wins.
    * Throttle entries idle for a minute are dropped, so finished turns do not accumulate.
    */
-  stream(agentId: string, sessionKey: string, turnId: string, text: string): void {
+  stream(agentId: string, sessionKey: string, turnId: string, text: string, segments?: Inflight["segments"]): void {
     const ledger = this.directory.ledger(agentId), session = ledger?.session(sessionKey);
     if (!ledger || !session) return;
     const now = Date.now();
@@ -279,11 +279,11 @@ export class OwnerHub {
     const send = () => {
       const entry = this.streams.get(id); if (!entry) return;
       entry.at = Date.now(); delete entry.timer;
-      const data = { chatId, turnId, agentId, state: "delta", text: entry.text, afterSeq: ledger.session(sessionKey)?.lastSeq ?? session.lastSeq };
+      const data = { chatId, turnId, agentId, state: "delta", text: entry.text, ...(entry.segments?.length ? { segments: entry.segments } : {}), afterSeq: ledger.session(sessionKey)?.lastSeq ?? session.lastSeq };
       for (const socket of this.sockets) if (socket.subscriptions.has(chatId)) socket.send({ type: "event", event: "chat.stream", data });
     };
     const entry = this.streams.get(id) ?? { at: 0, text };
-    entry.text = text; this.streams.set(id, entry);
+    entry.text = text; entry.segments = segments; this.streams.set(id, entry);
     if (entry.timer) return;
     const wait = entry.at + 250 - Date.now();
     if (wait <= 0) send(); else { entry.timer = setTimeout(send, wait); entry.timer.unref?.(); }
@@ -354,8 +354,8 @@ export class OwnerHub {
     return runBindings(ledger, { phase: "running" })
       .filter((run) => run.runId && (ledger.sessionForContext(run.contextId) ?? run.contextId) === sessionKey)
       .flatMap((run) => {
-        const cached = ledger.store.get<{ text: string }>("communication_run_events", run.runId!);
-        return cached?.text ? [{ turnId: run.taskId, agentId, text: cached.text, updatedAt: iso(Date.now()), afterSeq }] : [];
+        const cached = ledger.store.get<Pick<Inflight, "text" | "segments">>("communication_run_events", run.runId!);
+        return cached?.text ? [{ turnId: run.taskId, agentId, text: cached.text, ...(cached.segments?.length ? { segments: cached.segments } : {}), updatedAt: iso(Date.now()), afterSeq }] : [];
       });
   }
   private mark(chatId: string, personId: string, seq: number, ledger: AgentLedger, sessionKey: string): ReadReceipt {

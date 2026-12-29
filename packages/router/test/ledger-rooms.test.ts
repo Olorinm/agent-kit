@@ -201,6 +201,38 @@ describe("native groups (ADR 0005 phase 5)", () => {
     expect(order).toEqual([`${roomId}:2`, `${roomId}:4`]);
   }, 20_000);
 
+  it("stops only the selected active room turn and rejects a different room or owner", async () => {
+    const t = await setup(), chatId = await group(t);
+    const otherRoom = (await t.create({ idempotencyKey: key("second"), title: "其他群", agentIds: t.agents.map(a => a.id) })).data.chatId;
+    const stopped: string[] = [];
+    for (const { id } of t.agents) {
+      const host = t.host(id), start = host.start.bind(host);
+      host.start = async input => Object.assign(await start(input), { status: "running" as const, answer: "" });
+      host.cancel = async runId => { stopped.push(id); host.runs.get(runId)!.status = "cancelled"; };
+    }
+    await t.send(chatId, { idempotencyKey: key("both"), text: "检查", mentions: { agentIds: [], all: true } });
+    const events = await until(() => t.events(chatId), rows => new Set(rows.filter(e => e.kind === "turn" && e.state === "running").map(e => e.turnId)).size === 2);
+    const selected = events.find(e => e.kind === "turn" && e.state === "running")!;
+    const cancel = (room: string, owner = "alice") => t.api(root + "/web/chats/" + enc(room) + "/turns/" + enc(selected.turnId) + "/cancel", owner, "POST", {});
+    expect((await cancel(otherRoom)).status).toBe(404);
+    expect((await cancel(chatId, "bob")).status).toBe(404);
+    expect(stopped).toEqual([]);
+    expect((await cancel(chatId)).data.status).toBe("accepted");
+    await until(() => stopped.length, n => n > 0);
+    expect(stopped).toEqual([selected.agentId]);
+  }, 25_000);
+  it("keeps one grouped room reply, a selected excerpt and a single redaction", async () => {
+    const t = await setup(), writer = t.agents[0]!, roomId = (await group(t)).slice(5), rooms = t.rooms();
+    const segments = [{ id: "first", text: "第一批" }, { id: "second", text: "第二批" }];
+    const eventId = rooms.reply(writer.id, roomId, "grouped", { kind: "message", text: "第一批\n\n第二批", segments, final: true });
+    expect(rooms.render(roomId, rooms.event(roomId, eventId)!, true)).toMatchObject({ segments });
+    const sent = rooms.send(roomId, personId(owner), { idempotencyKey: key("segment"), text: "展开", replyTo: eventId, replySegmentId: "second" });
+    expect(sent.event).toMatchObject({ replySegment: segments[1] });
+    expect(rooms.deleteReply(roomId, eventId, personId(owner)).duplicate).toBe(false);
+    expect(rooms.deleteReply(roomId, eventId, personId(owner)).duplicate).toBe(true);
+    expect(rooms.event(roomId, eventId)?.body.segments).toBeUndefined();
+  });
+
   it("caps a backlog over 1 MiB, preserving references, recent text and the exact accepted cursor", async () => {
     const t = await setup(), [helper, writer] = t.agents, roomId = (await group(t)).slice(5), rooms = t.rooms();
     await t.service.fanout!.stop();

@@ -79,6 +79,7 @@ test("streams only final text and handles completion before start acknowledgemen
   const agent = await agentTest(t);
   const events = await Array.fromAsync(agent.run(base));
   assert.equal(response(events), "hello");
+  assert.deepEqual(events.find(e => e.type === "model.response").segments, [{ id: "answer", phase: "final_answer", text: "hello" }]);
   assert.deepEqual(
     events.filter((e) => e.type === "assistant.delta").map((e) => e.text),
     ["hello"],

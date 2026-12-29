@@ -545,13 +545,16 @@ test("AGY replays isolate background completions, message boundaries and tools p
   ];
   try {
     for (const [name, updates, answer, resets = 0, stopReason] of [
+      ["background-report", [start("bg"), say("report", "结果\n\n|项目|实测|\n|---|---|\n"), start("check"), update("check"),
+        say("report", "|运行|通过|"), say("status", "还在运行"), update("bg"), say("final", "已完成")],
+        "结果\n\n|项目|实测|\n|---|---|\n|运行|通过|\n\n还在运行\n\n已完成"],
       ["task-114", replay("task-114", 123, 6), "正文\n\n尾注"],
       ["task-130", replay("task-130", 136, 3), "正文\n\n尾注"],
-      ["progress", [say("a", "进度"), start("1"), update("1"), say("b", "答")], "答", 1],
+      ["progress", [say("a", "进度"), start("1"), update("1"), say("b", "答")], "进度\n\n答"],
       ["chunks", [say("a", "多"), start("1"), say("a", "块"), update("1"), say("a", "。")], "多块。"],
-      ["unidentified", [say(undefined, "进度"), start("1"), update("1"), say(undefined, "答")], "答", 1],
-      ["empty-suffix", [say("a", "答"), start("1"), update("1"), say("b", "\n")], "答\n"],
-      ["update-only", [say("a", "进度"), update("1", "in_progress"), say("b", "答"), update("1")], "答", 1],
+      ["unidentified", [say(undefined, "进度"), start("1"), update("1"), say(undefined, "答")], "进度\n\n答"],
+      ["empty-suffix", [say("a", "答"), start("1"), update("1"), say("b", "\n")], "答"],
+      ["update-only", [say("a", "进度"), update("1", "in_progress"), say("b", "答"), update("1")], "进度\n\n答"],
       ["orphan", [say("a", "答"), update("1"), start("1"), say("b", "尾")], "答\n\n尾"],
       ["reordered", [start("1"), start("2"), say("a", "答"), update("2"), update("1"), update("2"), say("b", "尾")], "答\n\n尾"],
       ["duplicate-start", [start("1"), say("a", "答"), start("1"), say("b", "尾")], "答\n\n尾"],
@@ -570,12 +573,15 @@ test("AGY replays isolate background completions, message boundaries and tools p
       })) events.push(event);
       assert.equal(events.find(event => event.type === "model.response")?.text, answer, name);
       assert.equal(events.filter(e => e.type === "message.phase" && e.phase === "commentary").length, resets, name);
-      let streamed = "";
-      for (const event of events) {
-        if (event.type === "assistant.delta") streamed += event.text;
-        if (event.type === "message.phase" && event.phase === "commentary" && event.source === "inferred") streamed = "";
+      assert.ok(!events.some(e => e.type === "message.phase" && e.source === "inferred"));
+      const streamed = new Map();
+      for (const event of events) if (event.type === "assistant.delta") {
+        assert.ok(event.itemId);
+        streamed.set(event.itemId, (streamed.get(event.itemId) ?? "") + event.text);
       }
-      assert.equal(streamed, answer, name);
+      const segments = events.find(e => e.type === "model.response").segments;
+      assert.deepEqual(segments.map(s => [s.id, s.text]), [...streamed].filter(([, text]) => text.trim()), name);
+      if (name === "background-report") assert.deepEqual(segments.map(s => s.id), ["report", "status", "final"]);
       if (stopReason) assert.equal(events.at(-1).outcome.status, "cancelled");
     }
   } finally { await cleanup(root, runtime); }

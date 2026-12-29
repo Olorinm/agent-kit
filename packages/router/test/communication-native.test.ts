@@ -93,6 +93,37 @@ describe("native communication round trips", () => {
     await h.tick(); expect(h.starts[0]!.attachments![0]!.data).toBe(Buffer.from("image-bytes").toString("base64"));
     await h.tick(); expect(h.adapter.readAttachment).toHaveBeenCalledTimes(1);
   });
+  it("keeps one ordered ledger reply and separate Feishu messages across a background wake", async () => {
+    const h = fixture(); await h.core.start(); h.receive("wake", "开始");
+    const segments = [{ id: "report", text: "|项目|结果|\n|---|---|\n|测试|通过|" }, { id: "progress", text: "正在运行" }, { id: "end", text: "已完成" }];
+    const stream = vi.spyOn(h.adapter, "progress");
+    h.events([{ events: segments.slice(0, 2).map(({ id, text }, i) => ({ sequence: i+1, event: { type: "assistant.delta", itemId: id, text } })),
+      cursor: 2, hasMore: false }]); await h.tick();
+    Object.assign(h.runs[0]!, { status: "completed", segments, answer: segments.map(s => s.text).join("\n\n") });
+    await h.tick(); await h.tick();
+    const keys = stream.mock.calls.map(c => c[2]);
+    expect(new Set(keys).size).toBe(2);
+    expect(keys.slice(2)).toEqual(keys.slice(0, 2));
+    expect(h.streamed.filter(s => s.final).map(s => s.text)).toEqual(segments.slice(0, 2).map(s => s.text));
+    expect(h.sent).toEqual([{ text: "已完成" }]);
+    const replies = h.core.ledger.recentDeliveries().filter(d => d.purpose === "reply");
+    expect(replies.map(d => d.text)).toEqual(segments.map(s => s.text));
+    expect(new Set(replies.map(d => d.eventId)).size).toBe(1);
+    expect(h.core.ledger.event(replies[0]!.eventId!)!.body.segments).toEqual(segments);
+  });
+  it("keeps partial replies on failure and never replaces them with the failure notice", async () => {
+    const h = fixture(); await h.core.start(); h.receive("wake", "开始");
+    const segments = [{id: "report", text: "表格已生成"}, {id: "note", text: "复核中"}];
+    h.events([{ events: segments.map(({id, text}, i) => ({sequence: i + 1, event: {type: "assistant.delta", itemId: id, text}})),
+      cursor: 2, hasMore: false }]);
+    await h.tick();
+    Object.assign(h.runs[0]!, { status: "failed", segments, answer: "表格已生成\n\n复核中", outcome: { status: "failed", error: "job_failed" } });
+    await h.tick(); await h.tick();
+    expect(h.streamed.filter(s => s.final).map(s => s.text)).toEqual(segments.map(s => s.text));
+    const replies = h.core.ledger.recentDeliveries().filter(d => d.purpose === "reply");
+    expect(replies).toHaveLength(3);
+    expect(h.core.ledger.event(replies[0]!.eventId!)!.body).toMatchObject({ segments, text: "表格已生成\n\n复核中" });
+  });
   it("streams event deltas and updates the same stream with the complete final result", async () => {
     const h = fixture(); await h.core.start(); h.receive("one", "开始");
     h.events([{ events: [{ sequence: 1, event: { type: "assistant.delta", text: "你" } }], cursor: 1, hasMore: false, historyTruncated: false, liveGap: false }]); await h.tick();

@@ -433,3 +433,26 @@ test("converts HEIC, BMP and TIFF attachments locally into PNG image blocks", as
     assert.equal(image.readUInt32BE(20), 16);
   }
 });
+
+test("Claude keeps root message boundaries across streamed deltas and blocks without a stream", async t => {
+  const query = (args) => {
+    const native = createClaudeQueryFixture()(args);
+    const events = native[Symbol.asyncIterator]();
+    return { ...native, async *[Symbol.asyncIterator]() {
+      yield (await events.next()).value;
+      const session_id = args.options.sessionId;
+      const block = (id, text) => ({ type: "assistant", session_id, message: { id, content: [{ type: "text", text }] } });
+      yield { type: "stream_event", session_id, event: { type: "message_start", message: { id: "first" } } };
+      yield (await events.next()).value;
+      yield block("first", "hello");
+      yield { ...block("child", "hidden"), parent_tool_use_id: "parent" };
+      yield block("next", "two");
+      yield block("next", "!");
+      yield { ...(await events.next()).value, result: "two!" };
+    } };
+  };
+  const events = await run(agent(t, { query }));
+  assert.equal(terminal(events).status, "completed");
+  assert.deepEqual(events.find(e => e.type === "model.response").segments, [{ id: "first", text: "hello" }, { id: "next", text: "two!" }]);
+  assert.deepEqual(events.filter(e => e.type === "assistant.delta").map(e => e.itemId), ["first", "next", "next"]);
+});

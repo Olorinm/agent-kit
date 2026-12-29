@@ -107,7 +107,7 @@ export class AgentLedger {
   /** The last error of a guarded write (`guarded`). */
   lastError = "";
   private readonly listeners = new Set<(sessionKey: string) => void>();
-  private readonly streams = new Set<(sessionKey: string, turnId: string, text: string) => void>();
+  private readonly streams = new Set<(sessionKey: string, turnId: string, text: string, segments?: import("../execution/host.js").AnswerSegment[]) => void>();
   private dirty = new Set<string>();
   private scheduled = false;
   private constructor(readonly store: DurableStore) {
@@ -138,8 +138,8 @@ export class AgentLedger {
 
   /** Publication signal (ADR 6.6). Fired after the writing call stack, so the commit is visible. */
   listen(listener: (sessionKey: string) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
-  listenStream(listener: (sessionKey: string, turnId: string, text: string) => void): () => void { this.streams.add(listener); return () => { this.streams.delete(listener); }; }
-  stream(sessionKey: string, turnId: string, text: string): void { for (const listener of this.streams) try { listener(sessionKey, turnId, text); } catch { /* Streams are best effort. */ } }
+  listenStream(listener: (sessionKey: string, turnId: string, text: string, segments?: import("../execution/host.js").AnswerSegment[]) => void): () => void { this.streams.add(listener); return () => { this.streams.delete(listener); }; }
+  stream(sessionKey: string, turnId: string, text: string, segments?: import("../execution/host.js").AnswerSegment[]): void { for (const listener of this.streams) try { listener(sessionKey, turnId, text, segments); } catch { /* Streams are best effort. */ } }
   private touch(sessionKey: string) {
     this.dirty.add(sessionKey);
     if (this.scheduled || !this.listeners.size) return;

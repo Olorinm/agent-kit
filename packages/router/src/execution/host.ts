@@ -5,8 +5,10 @@ import type { HostTool } from "./tools.js";
 import type { AttachmentMeta } from "../ledger/blobs-hub.js";
 import type { MediaContent } from "../communication/types.js";
 
+const segment = z.object({ id: z.string().min(1), text: z.string(), phase: z.literal("final_answer").optional() });
+export type AnswerSegment = z.infer<typeof segment>;
 const run = z.object({ id: z.string().min(1), sessionId: z.string().min(1), runtimeId: z.string().min(1),
-  status: z.enum(["running", "completed", "cancelled", "failed"]), answer: z.string(),
+  status: z.enum(["running", "completed", "cancelled", "failed"]), answer: z.string(), segments: z.array(segment).optional(),
   outputAttachmentIds: z.array(z.string().regex(/^at_[0-9A-Z]{26}$/)).max(16).optional(),
   outcome: z.object({ status: z.string(), error: z.string().optional(), outcomeUnknown: z.boolean().optional() }).optional() }).passthrough();
 export type HostRun = z.infer<typeof run>;

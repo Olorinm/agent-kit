@@ -1,6 +1,8 @@
 import type { JsonObject, JsonValue } from "./types.js";
 /** A notification with an explicit native session identity. */
 export type SessionNotificationHandler = (threadId: string, method: string, params: JsonObject) => void;
+/** Ordered, root-thread text. IDs are scoped to a single run. */
+export interface AnswerSegment { id: string; text: string; phase?: "final_answer" }
 export interface ProductToolResult {
   success: boolean;
   /** Optional native JSON result. Keep contentItems for runtimes without structured output. */
@@ -97,7 +99,7 @@ export type AgentEvent =
       turnId: string;
     }
   /** `transient`: superseded by a completed native item; not kept after the run. */
-  | { type: "assistant.delta"; runId: string; text: string; transient?: true }
+  | { type: "assistant.delta"; runId: string; text: string; itemId?: string; transient?: true }
   | {
       type: "tool.started";
       runId: string;
@@ -116,5 +118,5 @@ export type AgentEvent =
       tool: string;
       result: ProductToolResult;
     }
-  | { type: "model.response"; runId: string; text: string }
+  | { type: "model.response"; runId: string; text: string; segments?: AnswerSegment[] }
   | { type: "turn.finished"; runId: string; outcome: TurnOutcome };

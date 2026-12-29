@@ -11,7 +11,7 @@ import { digest } from "../execution/protocol.js";
 import { WorkError } from "../execution/work.js";
 import { LIMITS, type HubSocket, type OwnerHubs } from "./hub.js";
 import { personId, type PersonRegistry } from "./registry.js";
-import type { WebIngress } from "./surfaces.js";
+import { quoteSegment, type WebIngress } from "./surfaces.js";
 import type { LedgerControl } from "./control.js";
 import { isRoomChat } from "./rooms.js";
 import { mountRoomRoutes } from "./rooms-web.js";
@@ -58,12 +58,13 @@ export const sendRequest = z.object({
   attachments: z.array(z.string().min(1).max(128)).max(ATTACHMENT_LIMITS.perMessage).optional(),
   mentions: z.object({ agentIds: z.array(z.string().min(1).max(128)).max(50), all: z.boolean().optional() }).strict().optional(),
   replyTo: z.string().min(1).max(64).optional(),
+  replySegmentId: z.string().min(1).optional(),
 }).strict();
 const seq = z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const key = sendRequest.shape.idempotencyKey;
 export const dmRequest = z.object({ agentId: z.string().min(1).max(128) }).strict();
 export const readRequest = z.object({ seq }).strict();
-export const redactRequest = z.object({ idempotencyKey: key }).strict();
+export const redactRequest = z.object({ idempotencyKey: key, deleteReply: z.literal(true).optional() }).strict();
 export const answerRequest = z.object({ idempotencyKey: key, choiceId: z.string().min(1).max(16).optional(), text: z.string().min(1).max(baseLimits.textBytes).optional(),
   result: z.json().optional() }).strict().refine((body) => [body.choiceId !== undefined, body.text !== undefined, "result" in body].filter(Boolean).length <= 1, "one_answer_form");
 export const steerRequest = z.object({ idempotencyKey: key, text: z.string().min(1).max(baseLimits.textBytes) }).strict();
@@ -201,16 +202,19 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
     const attachmentIds = body.attachments ?? [];
     if (body.mentions && body.mentions.agentIds.some((id) => id !== resolved.agentId)) throw new WorkError("mention_not_member", 422);
     if (!body.text.trim() && !attachmentIds.length) throw new WorkError("message_empty", 422);
-    if (body.replyTo && resolved.ledger.event(body.replyTo)?.sessionKey !== resolved.sessionKey) throw new WorkError("reply_target_not_found", 422);
+    const quoted = body.replyTo ? resolved.ledger.event(body.replyTo) : undefined;
+    if (body.replyTo && quoted?.sessionKey !== resolved.sessionKey) throw new WorkError("reply_target_not_found", 422);
+    const replySegment = quoteSegment(quoted?.body, body.replySegmentId);
     if (work) {
       work.validate(body.text);
-      if (body.replyTo || body.mentions) throw new WorkError("work_reply_unsupported", 422);
+      if ((body.replyTo && !replySegment) || body.mentions) throw new WorkError("work_reply_unsupported", 422);
       const agentId = resolved.agentId, sessionId = resolved.sessionKey, owner = principal(res).ownerId;
       const sessions = await dependencies.sessions?.(agentId);
       if (!sessions) throw new WorkError("host_sessions_unavailable", 409);
       const eventId = "po-" + digest([owner, agentId, sessionId, body.idempotencyKey]).slice(0, 32);
       const prior = sessions.lookup(eventId);
       const result = await sessions.submit({ eventId, sessionId, input: body.text, clientKey: body.idempotencyKey,
+        ...(replySegment ? { replySegment, replyTo: body.replyTo, context: { quoted: replySegment.text } } : {}),
         ...(attachmentIds.length ? { attachments: attachmentIds } : {}), admission: { kind: "owner", owner, agentId, reference: eventId } });
       const event = resolved.ledger.eventByKey(sessionId, "work:" + eventId);
       if (!event) throw new WorkError("work_event_unavailable", 503);
@@ -220,14 +224,40 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
       return;
     }
     const channel = await ingress(resolved.agentId);
-    const result = channel.submit({ personId: principal(res).personId, idempotencyKey: body.idempotencyKey, text: body.text, replyTo: body.replyTo,
+    const result = channel.submit({ personId: principal(res).personId, idempotencyKey: body.idempotencyKey, text: body.text, replyTo: body.replyTo, replySegment,
       ...(attachmentIds.length ? { attachments: attachmentIds } : {}) });
     res.json({ status: result.duplicate ? "duplicate" : "accepted", event: rendered(target, chatId, resolved, result.event),
       addressed: [{ agentId: resolved.agentId, state: result.inputState === "control" ? "control" : "queued" }] });
   });
   router.post("/chats/:chatId/events/:eventId/redact", sends, async (req, res) => {
     const body = redactRequest.parse(req.body ?? {});
-    const chatId = req.params.chatId as string, { target, resolved, work } = await writable(res, chatId);
+    const chatId = req.params.chatId as string, eventId = req.params.eventId as string;
+    if (body.deleteReply && isRoomChat(chatId)) {
+      const { rooms } = await chat(res, chatId);
+      const result = rooms.deleteReply(rooms.roomOf(chatId), eventId, principal(res).personId);
+      res.json({ status: result.duplicate ? "duplicate" : "accepted", event: result.event, dropped: false });
+      return;
+    }
+    const { target, resolved, work } = await writable(res, chatId);
+    if (body.deleteReply) {
+      const { ledger, sessionKey } = resolved;
+      const original = ledger.event(eventId);
+      if (!original || original.sessionKey !== sessionKey) throw new WorkError("event_not_found", 404);
+      const idempotencyKey = "delete-reply:" + eventId;
+      const prior = ledger.eventByKey(sessionKey, idempotencyKey);
+      const released: string[] = [];
+      const event = prior ?? ledger.atomic(() => {
+        if (original.kind !== "message" || original.role !== "assistant" || !original.body.final)
+          throw new WorkError("redaction_not_allowed", 403);
+        released.push(...ledger.detachAttachments(eventId));
+        ledger.redactBody(eventId);
+        return ledger.append(sessionKey, { kind: "redaction", role: "system", senderType: "person",
+          senderId: principal(res).personId, refEventId: eventId, idempotencyKey, body: { targetEventId: eventId } }).event;
+      });
+      if (released.length) dependencies.attachments.releaseAgent(principal(res).ownerId, resolved.agentId, released);
+      res.json({ status: prior ? "duplicate" : "accepted", event: rendered(target, chatId, resolved, event), dropped: false });
+      return;
+    }
     if (work) {
       const control = await dependencies.control(resolved.agentId);
       if (!control) throw new WorkError("host_sessions_unavailable", 409);
@@ -303,8 +333,19 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
   });
   router.post("/chats/:chatId/turns/:turnId/cancel", commands, async (req, res) => {
     emptyRequest.parse(req.body ?? {});
-    const { resolved, control } = await controlled(res, req.params.chatId as string, true, true);
-    res.json(await control.cancel(resolved.sessionKey, req.params.turnId as string));
+    const chatId = req.params.chatId as string, turnId = req.params.turnId as string;
+    if (isRoomChat(chatId)) {
+      const { rooms } = await chat(res, chatId);
+      const { agentId, turn } = rooms.resolveTurn(chatId, turnId);
+      if (!dependencies.owned(principal(res).ownerId).some(agent => agent.id === agentId) ||
+          !rooms.agentIds(rooms.roomOf(chatId)).includes(agentId)) throw new WorkError("turn_not_found", 404);
+      const control = await dependencies.control(agentId);
+      if (!control) throw new WorkError("agent_channels_not_configured", 409);
+      res.json(await control.cancel(turn.sessionKey, turnId));
+      return;
+    }
+    const { resolved, control } = await controlled(res, chatId, true, true);
+    res.json(await control.cancel(resolved.sessionKey, turnId));
   });
   router.post("/chats/:chatId/turns/:turnId/steer", commands, async (req, res) => {
     const body = steerRequest.parse(req.body ?? {});

@@ -52,7 +52,7 @@ export class RoomChannel implements ChannelAdapter, RoomDelivery {
     const roomId = route.data.roomId ?? route.target;
     if (!this.hub().room(roomId)) throw new ChannelSendError("failed", "room_not_found");
     const eventId = this.hub().reply(this.agentId, roomId, sendKey, { kind: event?.kind === "notice" ? "notice" : "message", text: content.text, html: content.html,
-      turnId: event?.turnId, final: event?.body.final === true, replyTo: route.messageId || undefined, createdAt: event?.createdAt });
+      turnId: event?.turnId, final: event?.body.final === true, segments: event?.body.segments, replyTo: route.messageId || undefined, createdAt: event?.createdAt });
     return { externalId: eventId };
   }
   async send(route: ReplyRoute, text: string, sendKey: string) { return this.post(route, { text }, sendKey); }

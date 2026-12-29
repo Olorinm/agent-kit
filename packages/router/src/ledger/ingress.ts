@@ -84,6 +84,7 @@ export function recordReceipt(ledger: AgentLedger, ctx: ChannelFacts, record: Ch
     const replyTo = quotedId ? ledger.platformEvent(connectionId, quotedId) ??
       (ledger.event(quotedId)?.sessionKey === record.conversationId ? quotedId : undefined) : undefined;
     input = { kind: "message", body: { text: source.text,
+      ...(source.quoted?.segmentId ? { replySegment: { id: source.quoted.segmentId, text: source.quoted.text } } : {}),
       ...(replyTo ? { replyTo } : source.quoted ? { quoted: { ...(source.quoted.messageId ? { externalId: source.quoted.messageId } : {}), ...(source.quoted.text ? { text: source.quoted.text } : {}) } } : {}),
       ...(source.event ? { event: { type: source.event.type, data: source.event.data } } : {}),
       ...(source.mentions ? { mentions: source.mentions } : {}), ...(source.privateGroup ? { privateGroup: true } : {}) } };

@@ -37,7 +37,7 @@ export interface ChannelMessage {
   text: string;
   reply: Omit<ReplyRoute, "connectionId">;
   attachments?: AttachmentReference[] | undefined;
-  quoted?: { messageId?: string | undefined; text?: string | undefined } | undefined;
+  quoted?: { segmentId?: string | undefined; messageId?: string | undefined; text?: string | undefined } | undefined;
   action?: { token: string } | undefined;
   event?: { type: string; data: Record<string, unknown> } | undefined;
   native?: Record<string, unknown> | undefined;

@@ -7,6 +7,11 @@ section in the version-bump commit before tagging. Changes up to the versions li
 
 ## [Unreleased]
 
+## [0.11.0-alpha.43] - 2026-12-29
+
+- Host preserves ordered assistant messages across tool calls and background completions. Streams and saved results retain native item IDs, with provider-labelled commentary kept in the execution history.
+- Router stores segmented replies in direct chats and rooms, resolves quoted excerpts from the transcript, and delivers separate messages to external channels. Owners can stop a specific room turn and remove an entire assistant reply from the chat.
+
 ## [0.11.0-alpha.42] - 2026-12-24
 
 - Host runs and human decisions wait without a default deadline. Per-turn tools, instructions and permission settings retain native storage identity.

@@ -153,6 +153,27 @@ describe("owner send via Router (web channel)", () => {
     // Both turns ran in the one owner-main execution context.
     expect(new Set(t.host.starts.map((start) => start.sessionId)).size).toBe(1);
   }, 20_000);
+  it("reloads the full reply, quotes only a stored segment and deletes the whole reply", async () => {
+    const t = await setup();
+    await t.send({ idempotencyKey: key, text: "开始" });
+    const reply = (await until(t.events, list => list.some(e => e.text === "回答-1"))).find(e => e.text === "回答-1");
+    const segments = [{ id: "report", text: "正文".repeat(1250) }, { id: "note", text: "尾注" }];
+    t.ledger.annotate(reply.eventId, { body: { segments, text: segments.map(s => s.text).join("\n\n") } });
+    expect((await t.events()).find(e => e.eventId === reply.eventId).segments).toEqual(segments);
+    const input = { idempotencyKey: key + "q", text: "请展开", replyTo: reply.eventId, replySegmentId: "note" };
+    expect((await t.send({ ...input, replySegmentId: "missing" })).status).toBe(422);
+    expect((await t.send(input)).data.event.replySegment).toEqual(segments[1]);
+    await until(t.events, list => list.some(e => e.text === "回答-2"));
+    expect(t.host.starts.at(-1)!.input).toContain("尾注");
+    expect(t.host.starts.at(-1)!.input).not.toContain("正文");
+    const path = root + "/web/chats/" + enc(t.chatId) + "/events/" + reply.eventId + "/redact";
+    const remove = () => t.api(path, "alice", "POST", { idempotencyKey: key + "r", deleteReply: true });
+    expect((await remove()).data.status).toBe("accepted");
+    expect((await remove()).data.status).toBe("duplicate");
+    const deleted = (await t.events()).find(e => e.eventId === reply.eventId);
+    expect(deleted.redacted).toBe(true);
+    expect(deleted.segments).toBeUndefined();
+  });
   it("lets the owner redact own web messages only, idempotently", async () => {
     const t = await setup();
     const sent = await t.send({ idempotencyKey: key, text: "撤回我" });

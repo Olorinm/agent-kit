@@ -303,7 +303,7 @@ export class ManagedService {
     try { ledger = AgentLedger.open(store); } catch (error) { store.close(); throw error; }
     this.ledgers.set(agent.id, ledger);
     ledger.listen((sessionKey) => { if (this.ledgers.get(agent.id) === ledger) this.hubs.hub(agent.owner).publish(agent.id, sessionKey); });
-    ledger.listenStream((sessionKey, turnId, text) => { if (this.ledgers.get(agent.id) === ledger) this.hubs.hub(agent.owner).stream(agent.id, sessionKey, turnId, text); });
+    ledger.listenStream((sessionKey, turnId, text, segments) => { if (this.ledgers.get(agent.id) === ledger) this.hubs.hub(agent.owner).stream(agent.id, sessionKey, turnId, text, segments); });
     try {
       this.persons.ensurePerson(agent.owner, agent.owner.slice(1, agent.owner.indexOf(":")));
       // The owner's account id is an identity of the owner; the provider keeps the name it has in stored records.

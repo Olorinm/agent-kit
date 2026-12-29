@@ -1,4 +1,5 @@
 import type { SQLInputValue } from "node:sqlite";
+import { quoteSegment } from "./surfaces.js";
 import { digest } from "../execution/protocol.js";
 import { WorkError } from "../execution/work.js";
 import type { ChannelMessage } from "../communication/types.js";
@@ -20,7 +21,7 @@ export const isRoomChat = (chatId: string) => chatId.startsWith("room:");
 export const roomChatId = (roomId: string) => `room:${roomId}`;
 const roomIdPattern = /^rm_[0-9A-Za-z]{10,40}$/;
 const fields: Record<string, string[]> = {
-  message: ["text", "html", "attachments", "mentions", "replyTo", "final", "agentId", "notice", "redacted", "truncated"],
+  message: ["text", "segments", "replySegment", "html", "attachments", "mentions", "replyTo", "final", "agentId", "notice", "redacted", "truncated"],
   notice: ["text", "level", "agentId"], card: ["card", "agentId"], "card.update": ["cardId", "status", "answeredBy", "summary", "agentId"],
   turn: ["agentId", "state", "inputEventIds", "error", "phase"], redaction: ["targetEventId"], edit: ["targetEventId", "text"],
   reaction: ["targetEventId", "key", "removed"], window: ["window", "reason"], member: ["action", "member", "title"],
@@ -44,7 +45,7 @@ export interface RoomAppend {
   turnId?: string | null | undefined; refEventId?: string | null | undefined; idempotencyKey: string; createdAt?: number | undefined; body: Record<string, unknown>;
 }
 export interface Addressed { agentId: string; state: "queued" | "delivered" | "failed" | "not_addressed" }
-export interface RoomSendInput { idempotencyKey: string; text: string; mentions?: { agentIds: string[]; all?: boolean | undefined } | undefined; replyTo?: string | undefined }
+export interface RoomSendInput { replySegmentId?: string | undefined; idempotencyKey: string; text: string; mentions?: { agentIds: string[]; all?: boolean | undefined } | undefined; replyTo?: string | undefined }
 /** What the fan-out worker hands to an agent's `RoomChannel`. */
 export interface RoomDelivery { deliver(message: ChannelMessage): void }
 function eventRow(row: Row): RoomEventRow {
@@ -128,6 +129,23 @@ export class HubRooms {
       return { event: this.event(roomId, eventId)!, duplicate: false };
     });
   }
+  deleteReply(roomId: string, eventId: string, personId: string) {
+    return this.atomic(() => {
+      if (this.room(roomId)?.archived) throw new WorkError("chat_read_only", 403);
+      const key = "delete-reply:" + eventId;
+      const prior = this.eventByKey(roomId, key);
+      if (prior) return { event: this.render(roomId, prior, true), duplicate: true };
+      const target = this.event(roomId, eventId);
+      if (!target) throw new WorkError("event_not_found", 404);
+      if (target.kind !== "message" || target.role !== "assistant" || !target.body.final) throw new WorkError("redaction_not_allowed", 403);
+      this.run("UPDATE hub_room_events SET body=? WHERE room_id=? AND event_id=?",
+        JSON.stringify({ text: "", redacted: true, agentId: target.senderId }), roomId, eventId);
+      const { event } = this.append(roomId, { kind: "redaction", role: "system", senderType: "person", senderId: personId,
+        refEventId: eventId, idempotencyKey: key, body: { targetEventId: eventId } });
+      return { event: this.render(roomId, event, true), duplicate: false };
+    });
+  }
+
   private cardStatus(roomId: string, cardId: string): string {
     const row = this.row(`SELECT json_extract(body,'$.status') AS status FROM hub_room_events WHERE room_id=? AND kind='card.update'
       AND json_extract(body,'$.cardId')=? ORDER BY seq DESC LIMIT 1`, roomId, cardId);
@@ -242,12 +260,16 @@ export class HubRooms {
       newerCursor: query.before !== undefined && end < lastSeq ? end : null, inflight: query.before === undefined ? this.inflight(roomId, lastSeq) : [] };
   }
   /** `GET /chats/room:<id>/turns/:turnId` resolves through the turn's agent (17.4). */
-  turn(chatId: string, turnId: string) {
+  resolveTurn(chatId: string, turnId: string) {
     const roomId = this.roomOf(chatId);
     const row = this.row("SELECT sender_type, sender_id, body FROM hub_room_events WHERE room_id=? AND turn_id=? ORDER BY seq LIMIT 1", roomId, turnId);
     const agentId = row ? (row.sender_type === "agent" ? row.sender_id as string : String((JSON.parse(row.body as string) as { agentId?: unknown }).agentId ?? "")) : "";
     const ledger = agentId ? this.directory.ledger(agentId) : undefined, turn = ledger?.turn(turnId);
     if (!ledger || !turn || ledger.session(turn.sessionKey)?.roomId !== roomId) throw new WorkError("turn_not_found", 404);
+    return { roomId, agentId, ledger, turn };
+  }
+  turn(chatId: string, turnId: string) {
+    const { roomId, agentId, ledger, turn } = this.resolveTurn(chatId, turnId);
     // Room event ids, not the agent's own transcript ids.
     const origin = (turn.replyRoute as { messageId?: string } | null)?.messageId;
     const final = this.row("SELECT event_id FROM hub_room_events WHERE room_id=? AND turn_id=? AND kind='message' AND json_extract(body,'$.final')=1 ORDER BY seq DESC LIMIT 1", roomId, turnId);
@@ -399,7 +421,7 @@ export class HubRooms {
    */
   send(roomId: string, personId: string, input: RoomSendInput, at = Date.now()): { duplicate: boolean; event: ChatEvent; addressed: Addressed[] } {
     const mentions = { agentIds: [...new Set(input.mentions?.agentIds ?? [])].sort(), all: Boolean(input.mentions?.all) };
-    const key = `web:${personId}:${input.idempotencyKey}`, requestHash = digest(["room-send", input.text, mentions, input.replyTo ?? null]);
+    const key = `web:${personId}:${input.idempotencyKey}`, requestHash = digest(["room-send", input.text, mentions, input.replyTo ?? null, ...(input.replySegmentId ? [input.replySegmentId] : [])]);
     const result = this.atomic(() => {
       const prior = this.eventByKey(roomId, key);
       if (prior) {
@@ -408,10 +430,12 @@ export class HubRooms {
       }
       const members = this.agentIds(roomId);
       if (mentions.agentIds.some((id) => !members.includes(id))) throw new WorkError("mention_not_member", 422);
-      if (input.replyTo && !this.event(roomId, input.replyTo)) throw new WorkError("reply_target_not_found", 422);
+      const target = input.replyTo && this.event(roomId, input.replyTo);
+      const replySegment = quoteSegment(target ? target.body : undefined, input.replySegmentId);
+      if (input.replyTo && !target) throw new WorkError("reply_target_not_found", 422);
       const { event } = this.append(roomId, { kind: "message", role: "user", senderType: "person", senderId: personId, idempotencyKey: key,
         refEventId: input.replyTo ?? null, createdAt: at,
-        body: { text: input.text, mentions, ...(input.replyTo ? { replyTo: input.replyTo } : {}), channel: "web", requestHash } });
+        body: { text: input.text, mentions, ...(replySegment ? { replySegment } : {}), ...(input.replyTo ? { replyTo: input.replyTo } : {}), channel: "web", requestHash } });
       // Only the owner's messages fan out (decision 4d); agent messages never reach this path.
       const targets = mentions.all ? members : mentions.agentIds;
       for (const agentId of targets) this.run("INSERT OR IGNORE INTO hub_fanout(room_id,seq,agent_id,status,attempts,next_at) VALUES(?,?,?,'queued',0,?)", roomId, event.seq, agentId, at);
@@ -422,11 +446,12 @@ export class HubRooms {
   /** The agent ingress message for one fan-out row (17.2). */
   private message(roomId: string, event: RoomEventRow): ChannelMessage {
     const room = this.room(roomId)!, mentions = event.body.mentions as { all?: boolean } | undefined;
+    const segment = event.body.replySegment as { id: string; text: string } | undefined;
     const replyTo = typeof event.body.replyTo === "string" ? this.event(roomId, event.body.replyTo) : undefined;
     return { externalId: `${roomId}:${event.seq}`, sender: this.hub.ownerId, scope: "group", groupId: roomChatId(roomId),
       threadId: roomChatId(roomId), text: String(event.body.text ?? ""),
       mentions: { self: true, all: Boolean(mentions?.all) }, privateGroup: true,
-      ...(replyTo ? { quoted: { messageId: replyTo.eventId, ...(typeof replyTo.body.text === "string" && replyTo.body.text ? { text: replyTo.body.text } : {}) } } : {}),
+      ...(replyTo ? { quoted: { messageId: replyTo.eventId, ...(segment ? { segmentId: segment.id, text: segment.text } : typeof replyTo.body.text === "string" && replyTo.body.text ? { text: replyTo.body.text } : {}) } } : {}),
       reply: { target: roomId, messageId: event.eventId, data: { roomId } } };
   }
   /** Due fan-out rows in `(room, agent, seq)` order. */
@@ -522,12 +547,12 @@ export class HubRooms {
    * The returned room event id is the platform message id.
    */
   reply(agentId: string, roomId: string, deliveryId: string, input: { kind: "message" | "notice"; text: string; html?: string | undefined;
-    turnId?: string | null | undefined; final?: boolean | undefined; replyTo?: string | undefined; createdAt?: number | undefined }): string {
+    turnId?: string | null | undefined; segments?: unknown; final?: boolean | undefined; replyTo?: string | undefined; createdAt?: number | undefined }): string {
     if (!this.room(roomId)) throw new Error("room_not_found");
     const replyTo = input.replyTo && this.event(roomId, input.replyTo) ? input.replyTo : undefined;
     return this.append(roomId, { kind: input.kind, role: input.kind === "message" ? "assistant" : "system", senderType: "agent", senderId: agentId,
       turnId: input.turnId ?? null, refEventId: replyTo ?? null, idempotencyKey: `delivery:${agentId}:${deliveryId}`, createdAt: input.createdAt,
-      body: input.kind === "message" ? { text: input.text, ...(input.html ? { html: input.html } : {}), ...(replyTo ? { replyTo } : {}), ...(input.final ? { final: true } : {}), agentId }
+      body: input.kind === "message" ? { text: input.text, ...(input.segments ? { segments: input.segments } : {}), ...(input.html ? { html: input.html } : {}), ...(replyTo ? { replyTo } : {}), ...(input.final ? { final: true } : {}), agentId }
         : { text: input.text, level: "info", agentId } }).event.eventId;
   }
   /**
@@ -560,7 +585,7 @@ export class HubRooms {
             const delivery = ledger.deliveriesFor(event.eventId).find((item) => item.connectionId === "room");
             const route = delivery?.route as { target?: string; messageId?: string } | undefined;
             if (delivery && route?.target === roomId) this.reply(agentId, roomId, delivery.deliveryId, { kind: event.kind, text: String(body.text ?? ""),
-              html: typeof body.html === "string" ? body.html : undefined, turnId: event.turnId, final: body.final === true, replyTo: route.messageId, createdAt: event.createdAt });
+              html: typeof body.html === "string" ? body.html : undefined, turnId: event.turnId, final: body.final === true, segments: body.segments, replyTo: route.messageId, createdAt: event.createdAt });
           }
         }
       });

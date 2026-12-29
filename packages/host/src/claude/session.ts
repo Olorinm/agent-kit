@@ -1,3 +1,4 @@
+import { AssistantMessages } from "../assistant-messages.js";
 import { storageIdentity } from "../storage.js";
 import { convertibleImage, convertImage } from "./convert-image.js";
 import { diagnosticObserver } from "../diagnostic.js";
@@ -284,7 +285,9 @@ export class ClaudeAgent {
     };
     const emit = (event: AgentEvent) => queue.push(event);
     emit({ type: "turn.started", runId });
-    let text = "";
+    const messages = new AssistantMessages();
+    const streamed = new Set<string>();
+    let itemId = "claude:0";
     let registered = false;
     let started = false;
     let resultSeen = false;
@@ -601,23 +604,35 @@ export class ClaudeAgent {
           turnId: "",
           notification: { method: "claude.message", params: json(message) },
         });
+        if (message.type === "stream_event" && !message.parent_tool_use_id && message.event.type === "message_start")
+          itemId = message.event.message.id;
+        if (message.type === "assistant" && !message.parent_tool_use_id) {
+          itemId = message.message.id;
+          const content = message.message.content.filter(block => block.type === "text").map(block => block.text).join("");
+          // SDK assistant snapshots can be partial (one per content block).
+          if (content && !streamed.has(itemId)) {
+            messages.append(itemId, content);
+            emit({ type: "assistant.delta", runId, itemId, text: content });
+          }
+        }
         if (
           message.type === "stream_event" && !message.parent_tool_use_id &&
           message.event.type === "content_block_delta" &&
           message.event.delta.type === "text_delta"
         ) {
-          text += message.event.delta.text;
+          streamed.add(itemId);
+          messages.append(itemId, message.event.delta.text);
           emit({
             type: "assistant.delta",
             runId,
-            text: message.event.delta.text,
+            itemId, text: message.event.delta.text,
           });
         }
         if (message.type === "system" && message.subtype === "compact_boundary")
           compacted = true;
         if (message.type === "result") {
           resultSeen = true;
-          if (message.subtype === "success") text = message.result || text;
+          if (message.subtype === "success" && message.result && !messages.segments.length) messages.set(itemId, message.result);
           outcome = message.is_error
             ? {
                 status: "failed",
@@ -652,7 +667,7 @@ export class ClaudeAgent {
       if (registered) this.inputs.delete(request.sessionId);
       controller.abort();
       if (registered) this.active.delete(request.sessionId);
-      emit({ type: "model.response", runId, text });
+      emit(messages.response(runId));
       emit({ type: "turn.finished", runId, outcome });
     }
   }

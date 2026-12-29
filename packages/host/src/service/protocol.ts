@@ -125,6 +125,7 @@ export const runSchema = z
     status: z.enum(["running", "completed", "cancelled", "failed"]),
     outcome: outcomeSchema.optional(),
     answer: z.string(),
+    segments: z.array(z.object({ id: z.string(), text: z.string(), phase: z.literal("final_answer").optional() })).optional(),
     outputAttachmentIds: outputIdsSchema.optional(),
     outputAvailable: z.boolean(),
     sequence: z.number().int().nonnegative(),

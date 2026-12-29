@@ -82,7 +82,7 @@ export class WebChannel implements ChannelAdapter, WebIngress {
       references = reserved.map((item) => ({ id: item.attachmentId, name: item.name, mediaType: item.contentType, kind: kindOf(item.contentType),
         data: { sha256: item.sha256, size: item.size } }));
     }
-    const message = this.message(input.personId, externalId, { text: input.text, ...(input.replyTo ? { quoted: { messageId: input.replyTo } } : {}),
+    const message = this.message(input.personId, externalId, { text: input.text, ...(input.replyTo ? { quoted: { messageId: input.replyTo, ...(input.replySegment ? { segmentId: input.replySegment.id, text: input.replySegment.text } : {}) } } : {}),
       ...(references.length ? { attachments: references } : {}) });
     let record: ChannelInput;
     try {
