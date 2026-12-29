@@ -5,14 +5,14 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
-## [Unreleased]
+## [0.11.0-alpha.44] - 2026-12-29
 
-- Add durable steering receipts, sequenced delivery updates, cancellation fallback and support for older Hosts.
+- Host and Router add durable steering receipts, sequenced delivery updates, cancellation fallback and support for older Hosts.
   Retry receipt transport failures on later ticks and surface terminal queue rejections.
 - **Breaking change for CLI integrations.** `agent-host-relay <tool>` accepts JSON on stdin. Products that
   used the built-in `gws` and `lark-cli` argument handlers must now install their own command clients.
-- Allow trusted products to register relay clients by path. Keep Pi commands intact when supplying turn context.
-- Add managed IMAP and remote MCP connections, verified bearer enrollment, local account snapshots and one-time binary file transfers.
+- Host allows trusted products to register relay clients by path and keeps Pi commands intact when supplying turn context.
+- Connectors add managed IMAP and remote MCP connections, verified bearer enrollment, local account snapshots and one-time binary file transfers.
 
 ## [0.11.0-alpha.43] - 2026-12-29
 
