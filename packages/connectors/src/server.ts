@@ -23,6 +23,8 @@ const MAX_MCP_BODY = 15_000_000;
  *   POST /mcp                          Agent tools (caller token)
  *   GET  /v1/operations                pending operations (service token)
  *   GET  /v1/operations/:id            one operation, for the approval screen (service token)
+ *   POST /v1/connections               enroll or replace a managed connection (service token)
+ *   POST /v1/connections/:id/revoke    expire pending requests for one assignment (service token)
  *   GET  /v1/connections[/:id]         account status (service token)
  *   POST /v1/connections/:id/connect|disconnect|complete   (service token); connect may carry {scopes} to add
  *   GET|PUT /v1/connections/:id/policy, POST /v1/connections/:id/policy/reset   owner operation settings (service token)
@@ -62,7 +64,15 @@ async function handle(options: HttpOptions, request: IncomingMessage, response: 
   if (path[0] === "v1" && path[1] === "connections") {
     await options.tokens.service(bearer(request));
     const signal = AbortSignal.timeout(60_000);
-    if (path.length === 2 && request.method === "GET") return reply(response, 200, { connections: await options.service.connections(signal) });
+    if (path.length === 2 && request.method === "GET") return reply(response, 200, { connections: await options.service.connections(signal),
+      ...(options.service.managedKinds.length && { managedKinds: options.service.managedKinds }) });
+    if (path.length === 2 && request.method === "POST") return reply(response,200,await options.service.enroll(await body(request),signal));
+    if (path.length === 4 && path[3] === "revoke" && request.method === "POST") {
+      const data = await body(request) as { owner?: string; agentId?: string };
+      if (typeof data.owner !== "string" || typeof data.agentId !== "string" || !data.agentId) throw new HttpError(400,"invalid_principal");
+      options.service.revokePending(path[2]!, data.owner, data.agentId);
+      return reply(response,200,{ ok: true });
+    }
     if (path.length === 3 && request.method === "GET") return reply(response, 200, await options.service.account(path[2]!, "status", signal));
     if (path.length === 4 && path[3] === "policy" && request.method === "GET") return reply(response, 200, await options.service.policy(path[2]!, signal));
     if (path.length === 4 && path[3] === "policy" && request.method === "PUT")

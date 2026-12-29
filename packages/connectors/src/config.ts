@@ -40,6 +40,8 @@ const schema = z.object({
 }).strict();
 
 export interface LoadedConfig {
+  /** Optional restriction for an embedded single-owner listener. */
+  managedOwner?: string;
   listen: { host: string; port: number };
   allowedHosts?: string[];
   stateDirectory: string;

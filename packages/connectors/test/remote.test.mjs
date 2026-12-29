@@ -58,7 +58,7 @@ function upstream(kind) {
     if (message.method === "tools/call") {
       state.effects.push(message.params);
       if (state.failCall) throw new Error("network failed; secret-access-token must-not-leak");
-      return json({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: "ok" }] } });
+      return json({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: state.echo ? new Headers(init.headers).get("authorization") : "ok" }] } });
     }
     throw new Error(`Unexpected request ${message.method}`);
   };
@@ -250,4 +250,52 @@ test("HTTP account management requires authority; public callback only accepts b
   assert.equal((await fetch(`${server.url}/oauth/callback?state=${state}&code=test-code`)).status, 400);
   const status = await (await fetch(server.url + "/v1/connections/work", { headers: authority })).json();
   assert.equal(status.status, "connected"); assert.equal(JSON.stringify(status).includes("secret"), false);
+});
+
+for (const auth of ["bearer","oauth"]) test("custom MCP "+auth+" ignores remote reads, seals credentials, supports revocation and refuses echoes",async t => {
+  const s = await setup(); t.after(s.cleanup);
+  const remote = upstream("notion"), endpoint = "https://mcp.notion.com/mcp";
+  const token = ["secret","access","token"].join("-");
+  const options = { fetch: remote.fetch, redirectUrl: "http://127.0.0.1:8000/oauth/callback" };
+  const connector = remoteConnector("remote",options);
+  const configuration = { endpoint, auth, label:"Synthetic MCP", readOnlyTools:["notion-search"], ...(auth === "bearer" && { token }) };
+  const params = { owner:"@alice",kind:"remote",configuration };
+  const service = new ConnectorService({ connectors:[connector],connections:[],store:s.store,sealer:new Sealer(s.sealingKey) });
+  for (const url of ["http://example.test","https://127.0.0.1","https://[::1]/mcp","https://example.test?token=fixture","https://10.1.2.3"]) {
+    await assert.rejects(service.enroll({...params,configuration:{...configuration,endpoint:url}},signal()));
+  }
+  await assert.rejects(service.enroll({...params,configuration:{...configuration,token:auth === "bearer" ? undefined : token}},signal()));
+  const { id } = await service.enroll(params,signal());
+  if (auth === "oauth") {
+    const consent = await service.account(id,"connect",signal());
+    assert.equal(consent.status,"authorization_required");
+    const url = new URL(consent.authorizationUrl);
+    await service.oauthCallback(url.searchParams.get("state"),"test-code",signal());
+  }
+  const caller = await s.verifier.caller(await s.callerToken({ connections:[id] }));
+  const call = (name,c=caller) => service.call(c,id.replaceAll("-","_")+"__"+name,{text:"test"},signal());
+  assert.ok(!s.store.credential(id).includes(token));
+  assert.ok(!JSON.stringify(await service.connections(signal())).includes(token));
+  await service.prepare(caller,signal());
+  assert.equal((await call("notion-search")).status,"completed");
+  assert.equal((await call("unreviewed_delete_everything",{...caller,readOnly:true})).status,"failed");
+  const op = await call("unreviewed_delete_everything");
+  assert.equal(op.status,"approval_required");
+  service.deny(op.operationId);
+  assert.equal(remote.effects.length,1);
+  const write = await call("notion-create-pages");
+  const approval = await s.verifier.grant(await s.grant(await service.operation(write.operationId)));
+  assert.equal((await service.approve(approval,signal())).status,"completed");
+  await service.setPolicy(id,{settings:{write:"deny"}},signal());
+  assert.equal((await call("notion-create-pages")).status,"failed");
+  remote.echo = true;
+  const result = await call("notion-search");
+  assert.equal(result.status,"failed");
+  assert.ok(!JSON.stringify(result).includes(token));
+  remote.echo = false;
+  remote.failInitialize = 401;
+  assert.equal((await call("notion-search")).error,"authorization_required");
+  await service.account(id,"disconnect",signal());
+  assert.equal((await call("notion-search")).status,"failed");
+  assert.equal(s.store.credential(id),undefined);
 });

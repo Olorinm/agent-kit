@@ -26,14 +26,17 @@ export async function start(config: LoadedConfig, connectors: Connector[]): Prom
   }
   const store = new Store(config.stateDirectory);
   const service = new ConnectorService({
-    connectors, connections: config.connections, store, sealer,
+    connectors, connections: config.connections, store, sealer, managedOwner: config.managedOwner,
   });
-  const server = createHttpServer({ service, tokens: new TokenVerifier(config.trust), ...(config.allowedHosts ? { allowedHosts: config.allowedHosts } : {}) });
+  try { await service.restoreManaged(); } catch (error) { store.close(); throw error; }
+  const hosts = config.allowedHosts ?? (config.managedOwner ? [] : undefined);
+  const server = createHttpServer({ service, tokens: new TokenVerifier(config.trust), ...(hosts ? { allowedHosts: hosts } : {}) });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(config.listen.port, config.listen.host, () => resolve());
   });
   const address = server.address() as AddressInfo;
+  if (config.managedOwner && !config.allowedHosts) hosts!.push("127.0.0.1:" + address.port);
   return {
     url: `http://${address.family === "IPv6" ? `[${address.address}]` : address.address}:${address.port}`,
     service,

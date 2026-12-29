@@ -35,6 +35,7 @@ export class Store {
       PRAGMA synchronous = FULL;
       PRAGMA busy_timeout = 5000;
       PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS managed_connections (id TEXT PRIMARY KEY, sealed TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS credentials (connection_id TEXT PRIMARY KEY, sealed TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS operations (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, agent_id TEXT NOT NULL, connection_id TEXT NOT NULL, tool TEXT NOT NULL,

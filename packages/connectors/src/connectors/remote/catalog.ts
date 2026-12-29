@@ -1,3 +1,4 @@
+import { publicUrl } from "../public-host.js";
 import { z } from "zod";
 import type { OAuthDiscoveryState } from "@modelcontextprotocol/sdk/client/auth.js";
 import { ConnectorError, type ConnectionConfig, type Risk } from "../../connector.js";
@@ -7,7 +8,16 @@ export const remoteSettings = z.object({
   scopes: z.array(z.string().min(1).max(200)).min(1).max(30).optional(),
 }).strict();
 
+export const customSettings = z.strictObject({
+  endpoint: z.string().min(1).max(2048), auth: z.enum(["oauth","bearer"]),
+  readOnlyTools: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/)).max(200),
+  authorizationOrigin: z.string().max(512).optional(), scopes: z.array(z.string().regex(/^[!-~]{1,200}$/)).max(30).optional(),
+});
+export const remoteInput = customSettings.extend({ label: z.string().trim().min(1).max(80).regex(/^[^\p{C}]+$/u),
+  token: z.string().regex(/^[a-zA-Z0-9._~+\/-]+=*$/).min(8).max(8192).optional() });
 export interface RemoteSpec {
+  custom?: boolean;
+  bearer?: boolean;
   endpoint: string;
   authOrigins: string[];
   authorizationOrigins: string[];
@@ -24,6 +34,17 @@ const risks = (read: string[], write: string[]): Record<string, Risk> => Object.
 
 /** Code-reviewed capability list. Upstream annotations cannot promote a write into a read. */
 export function remoteSpec(connection: ConnectionConfig): RemoteSpec {
+  if (connection.kind === "remote") {
+    const settings = customSettings.safeParse(connection.settings);
+    if (!settings.success) throw new ConnectorError("connection_settings_invalid");
+    const { endpoint, auth, readOnlyTools, authorizationOrigin, scopes } = settings.data;
+    const url = publicUrl(endpoint), origin = authorizationOrigin ? publicUrl(authorizationOrigin) : undefined;
+    if (url.search || origin && (origin.search || origin.pathname !== "/") ||
+      auth === "bearer" && (authorizationOrigin || scopes?.length)) throw new ConnectorError("connection_settings_invalid");
+    const authOrigins = [...new Set([url.origin, origin?.origin ?? url.origin])];
+    return { endpoint: url.href, authOrigins, authorizationOrigins: authOrigins, scopes: scopes ?? [], requiresClient: false,
+      risks: risks(readOnlyTools, []), custom: true, bearer: auth === "bearer" };
+  }
   const parsed = remoteSettings.safeParse(connection.settings ?? {});
   if (!parsed.success) throw new ConnectorError("connection_settings_invalid");
   const settings = parsed.data;

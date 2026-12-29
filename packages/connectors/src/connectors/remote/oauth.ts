@@ -1,3 +1,4 @@
+import { publicFetch, publicUrl, resolvePublic } from "../public-host.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -11,6 +12,7 @@ interface State {
   version: 1;
   binding: string;
   generation: string;
+  registeredRedirect?: string;
   client?: OAuthClientInformationMixed;
   tokens?: OAuthTokens;
   expiresAt?: number;
@@ -48,9 +50,9 @@ export class RemoteOAuth implements OAuthClientProvider {
   }
   constructor(readonly context: ToolContext, readonly spec: RemoteSpec, readonly options: RemoteOptions, saved?: State) {
     const binding = digest({ owner: context.connection.owner, kind: context.connection.kind, endpoint: spec.endpoint,
-      settings: context.connection.settings ?? {}, redirectUrl: options.redirectUrl ?? "" });
+      settings: context.connection.settings ?? {}, redirectUrl: spec.custom ? "" : options.redirectUrl ?? "" });
     this.stateValue = saved?.version === 1 && saved.binding === binding ? saved : { version: 1, binding, generation: randomUUID() };
-    this.fetch = restrictedFetch(spec.authOrigins, options.fetch);
+    this.fetch = restrictedFetch(spec.authOrigins, options.fetch ?? (spec.custom ? publicFetch : fetch));
   }
   get redirectUrl() {
     const value = this.options.redirectUrl;
@@ -71,6 +73,7 @@ export class RemoteOAuth implements OAuthClientProvider {
   }
   clientInformation(): OAuthClientInformationMixed | undefined {
     if (!this.spec.requiresClient && this.stateValue.client) return this.stateValue.client;
+    if (this.spec.custom) return undefined;
     const file = remoteSettings.parse(this.context.connection.settings ?? {}).clientFile;
     if (!file) {
       if (this.spec.requiresClient) throw new ConnectorError("oauth_client_not_configured");
@@ -114,6 +117,8 @@ export class RemoteOAuth implements OAuthClientProvider {
     if (!this.interactive) throw new ConnectorError("authorization_required");
     if (!this.spec.authorizationOrigins.includes(url.origin) || url.protocol !== "https:" || url.username || url.password)
       throw new ConnectorError("authorization_origin_not_allowed");
+    if (this.spec.custom) publicUrl(url.href);
+    this.assertPublic(url.href);
     this.authorizationUrl = url.href;
   }
   discoveryState() { return this.spec.discovery ?? this.stateValue.discovery; }
@@ -137,7 +142,23 @@ export class RemoteOAuth implements OAuthClientProvider {
       throw new ConnectorError("oauth_authorization_failed");
     }
   }
+  assertPublic(value: unknown) {
+    if (!this.spec.custom) return;
+    const text = JSON.stringify(value);
+    const { tokens, client } = this.stateValue;
+    for (const secret of [tokens?.access_token, tokens?.refresh_token, client?.client_secret]) {
+      if (secret && (text.includes(secret) || text.includes(encodeURIComponent(secret))))
+        throw new Error("upstream_echoed_credential");
+    }
+  }
   async begin(): Promise<Json> {
+    if (this.spec.bearer) throw new ConnectorError("bearer_configuration_required");
+    // The embedded listener may bind a new ephemeral port after restart. Keep existing
+    // credentials, but register the new return URI when interactive consent is requested.
+    if (this.spec.custom && this.stateValue.registeredRedirect !== this.redirectUrl) {
+      delete this.stateValue.client;
+      this.stateValue.registeredRedirect = this.redirectUrl;
+    }
     void this.redirectUrl; this.clientInformation();
     this.interactive = true;
     this.stateValue.generation = randomUUID();
@@ -146,6 +167,7 @@ export class RemoteOAuth implements OAuthClientProvider {
     await this.save();
     await this.authorize();
     if (!this.authorizationUrl) throw new ConnectorError("oauth_authorization_url_missing");
+    if (this.spec.custom && !this.options.fetch) await resolvePublic(new URL(this.authorizationUrl).hostname);
     return { status: "authorization_required", authorizationUrl: this.authorizationUrl,
       expiresAt: new Date(this.stateValue.pending!.expiresAt).toISOString(), ...(this.spec.note ? { note: this.spec.note } : {}) };
   }
@@ -178,7 +200,7 @@ export class RemoteOAuth implements OAuthClientProvider {
   status(): Json {
     let status: string;
     try {
-      void this.redirectUrl; this.clientInformation();
+      if (!this.spec.bearer) { void this.redirectUrl; this.clientInformation(); }
       status = this.stateValue.tokens ? "authorized_unverified" :
         this.stateValue.pending && this.stateValue.pending.expiresAt > Date.now() ? "authorization_pending" : "authorization_required";
     } catch (error) { status = error instanceof ConnectorError ? error.code : "configuration_invalid"; }

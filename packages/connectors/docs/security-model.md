@@ -186,17 +186,23 @@ The master wrapping key resides in Worker Secrets. The connector sends only rand
 
 Requests require the private caller token, reject browser Origins, enforce exact key/context and bounded bodies, and do not follow redirects or automatically retry. Startup verifies wrapping and unwrapping. Production application files still require a private Linux tmpfs runtime directory. Keep the master key in independent recovery storage: replacing it without rewrapping existing data makes that data unreadable. Rotate the caller token separately. This option does not provision a Worker or Google application automatically.
 
+## Managed connections
+
+The built-in catalog advertises `managedKinds` on `GET /v1/connections`. A trusted application using a service token may `POST /v1/connections` with `owner`, `kind`, `configuration` and an optional `replace` connection ID. The application must authenticate the owner and derive that identity itself. Keep the service token out of browsers and partner processes. New connections use `owner_private`. A replacement must retain owner, kind and mailbox address or MCP endpoint. Enrollment stages credentials before atomically replacing the sealed configuration and credentials. Rotation and disconnect expire pending approvals. Removing a partner assignment should also call `POST /v1/connections/:id/revoke` with the owner and agent ID.
+
+- `mail` takes `provider` (`gmail`, `netease` or `custom`), `email` and `password`. Custom providers require `imap` and `smtp` with a host and port each. Connections require verified TLS, using mandatory STARTTLS for IMAP 143 and SMTP 587. DNS results must all be public. The transport dials a validated address with the original TLS server name. Reads use PEEK. Message and decoded attachment limits are 5 MiB and 512 KiB. Draft, send, flag, move and archive are separate write operations.
+- `remote` takes a label, a public HTTPS `endpoint` without user information, query or fragment, `auth` and `readOnlyTools`. Use `bearer` with a `token` or `oauth` with optional `authorizationOrigin` and `scopes`. The OAuth server must support dynamic client registration. Check the endpoint and every name in the read-only list carefully. Every other discovered tool is a write even if the server claims otherwise. Custom HTTPS requests validate public addresses at socket creation and reject redirects. Treat server text, tool results and mail content as untrusted.
+
 ## Remote MCP tools
 
 Only exact reviewed tool names are imported from GitHub and Notion. Input is validated against the discovered
-schema without coercion. Upstream annotations cannot weaken the locally assigned risk. Unknown tools and schemas that
-cannot be validated are not exposed. Remote tools cannot be broadly auto-approved.
+schema without coercion. Upstream annotations cannot weaken the locally assigned risk. For those two providers, unknown tools are excluded. All providers exclude schemas that cannot be validated. Remote tools cannot be broadly auto-approved.
 
 Pending operations retain an encrypted tool/account fingerprint. Schema or account changes invalidate execution.
 Connect/disconnect deny pending operations. Credentials are bound to the configured owner, provider, endpoint, settings
 and callback; changing that binding requires new authorization. Already dispatched writes may still complete.
 
-The SDK handles OAuth/PKCE and MCP. Credential-bearing requests use a fixed provider origin allow-list and refuse
+The SDK handles OAuth/PKCE and MCP. Credential-bearing requests use a provider-specific origin allowlist and refuse
 HTTP redirects. Provider errors are reduced to safe codes. The MCP transport does not automatically refresh and replay
 business calls; tokens are refreshed beforehand, and any failure after a tool dispatch is conservatively uncertain.
 

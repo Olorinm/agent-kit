@@ -1,3 +1,5 @@
+import { mailboxInput, normalizeMailbox } from "./connectors/mail/schema.js";
+import { remoteInput, remoteSpec } from "./connectors/remote/catalog.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { canonical, digest, type Json } from "./canonical.js";
@@ -12,6 +14,7 @@ export interface ServiceOptions {
   connections: ConnectionConfig[];
   store: Store;
   sealer: ValueSealer;
+  managedOwner?: string;
   /** How long a write waits for the owner's decision. */
   now?: () => Date;
 }
@@ -70,40 +73,138 @@ const connectionId = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const reservedKeys = new Set(["__proto__", "constructor", "prototype"]);
 
 export class ConnectorService {
+  readonly #managed = new Set<string>();
   readonly #tools = new Map<string, Entry>();
   readonly #connections = new Map<string, ConnectionConfig>();
   readonly #connectors = new Map<string, Connector>();
   readonly #now: () => Date;
   constructor(private readonly options: ServiceOptions) {
     this.#now = options.now ?? (() => new Date());
-    const kinds = new Map(options.connectors.map((c) => [c.kind, c]));
-    for (const connection of options.connections) {
-      if (!connectionId.test(connection.id) || this.#connections.has(connection.id)) throw new Error(`connection_id_invalid:${connection.id}`);
-      const connector = kinds.get(connection.kind);
-      if (!connector) throw new Error(`connector_kind_unknown:${connection.kind}`);
-      for (const rule of connection.autoApprove ?? []) {
-        const tool = connector.tools.find((t) => t.name === rule.tool);
-        const keys = Object.keys(rule.match);
-        if (tool?.risk !== "write" || !tool.targets?.length || keys.some((key) => reservedKeys.has(key)) ||
-          !tool.targets.every((key) => Object.hasOwn(rule.match, key)))
-          throw new Error(`auto_approve_rule_invalid:${connection.id}:${rule.tool}`);
+    for (const connection of options.connections) this.#register(connection);
+    for (const row of options.store.operations("executing")) options.store.transition(row.id, "executing", "uncertain", this.#now());
+  }
+
+  #register(connection: ConnectionConfig) {
+    if (!connectionId.test(connection.id) || this.#connections.has(connection.id)) throw new Error(`connection_id_invalid:${connection.id}`);
+    const connector = this.options.connectors.find(item => item.kind === connection.kind);
+    if (!connector) throw new Error(`connector_kind_unknown:${connection.kind}`);
+    for (const rule of connection.autoApprove ?? []) {
+      const tool = connector.tools.find((t) => t.name === rule.tool);
+      const keys = Object.keys(rule.match);
+      if (tool?.risk !== "write" || !tool.targets?.length || keys.some((key) => reservedKeys.has(key)) ||
+        !tool.targets.every((key) => Object.hasOwn(rule.match, key)))
+        throw new Error(`auto_approve_rule_invalid:${connection.id}:${rule.tool}`);
+    }
+    this.#connections.set(connection.id, connection);
+    this.#connectors.set(connection.id, connector);
+    for (const tool of connector.tools) {
+      let schema: Record<string, unknown>;
+      try {
+        // Arguments must be plain JSON end to end; schemas that cannot describe that are refused here.
+        schema = tool.inputSchema ?? z.toJSONSchema(tool.input, { io: "input" }) as Record<string, unknown>;
+      } catch {
+        throw new Error(`tool_schema_invalid:${connector.kind}:${tool.name}`);
       }
-      this.#connections.set(connection.id, connection);
-      this.#connectors.set(connection.id, connector);
-      for (const tool of connector.tools) {
-        let schema: Record<string, unknown>;
-        try {
-          // Arguments must be plain JSON end to end; schemas that cannot describe that are refused here.
-          schema = tool.inputSchema ?? z.toJSONSchema(tool.input, { io: "input" }) as Record<string, unknown>;
-        } catch {
-          throw new Error(`tool_schema_invalid:${connector.kind}:${tool.name}`);
-        }
-        this.#tools.set(toolName(connection, tool), { connection, tool, schema });
-      }
+      this.#tools.set(toolName(connection, tool), { connection, tool, schema });
     }
     for (const name of this.#tools.keys()) if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) throw new Error(`tool_name_invalid:${name}`);
-    // A write interrupted by a crash may have taken effect.
-    for (const row of options.store.operations("executing")) options.store.transition(row.id, "executing", "uncertain", this.#now());
+  }
+  get managedKinds() {
+    return this.options.connectors.filter(c => ["mail","remote"].includes(c.kind) && c.account?.configure).map(c => c.kind);
+  }
+  /** Restore sealed account metadata before opening a listener, including on KMS-backed deployments. */
+  async restoreManaged() {
+    for (const row of this.options.store.db.prepare("SELECT id,sealed FROM managed_connections ORDER BY rowid").all()) {
+      const config: ConnectionConfig = JSON.parse(await this.options.sealer.open("managed:" + row.id, String(row.sealed)));
+      if (config.id !== row.id || !this.managedKinds.includes(config.kind) ||
+        this.options.managedOwner && config.owner !== this.options.managedOwner) throw new Error("managed_connection_invalid");
+      this.#register(config);
+      this.#managed.add(config.id);
+    }
+  }
+  #forget(id: string) {
+    for (const [name, entry] of this.#tools) if (entry.connection.id === id) this.#tools.delete(name);
+    this.#connections.delete(id);
+    this.#connectors.delete(id);
+    this.#managed.delete(id);
+  }
+  revokePending(id: string, owner: string, agentId?: string) {
+    if (!owner || this.#connections.get(id)?.owner !== owner) throw new ServiceError("connection_not_found",404);
+    for (const row of this.options.store.operations("pending"))
+      if (row.connectionId === id && (!agentId || row.agentId === agentId)) this.deny(row.id,"expired");
+  }
+  #save(id: string, previous?: ConnectionConfig, next?: { config: ConnectionConfig; sealed: string; credential: string }) {
+    const { store } = this.options;
+    if (this.#connections.get(id) !== previous || store.operations("executing").some(r => r.connectionId === id))
+      throw new ServiceError("connection_busy",409);
+    store.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (previous) this.revokePending(id, previous.owner);
+      if (next) {
+        store.db.prepare("INSERT INTO managed_connections VALUES(?,?) ON CONFLICT(id) DO UPDATE SET sealed=excluded.sealed").run(id,next.sealed);
+        store.putCredential(id,next.credential,this.#now());
+      } else {
+        store.db.prepare("DELETE FROM managed_connections WHERE id=?").run(id);
+        store.db.prepare("DELETE FROM credentials WHERE connection_id=?").run(id);
+        store.putPolicy(id,{},this.#now());
+      }
+      store.db.exec("COMMIT");
+    } catch (error) { store.db.exec("ROLLBACK"); throw error; }
+    this.#forget(id);
+    if (next) { this.#register(next.config); this.#managed.add(id); }
+  }
+  /** Verify against staged credentials before replacing a working connection. Only trusted service callers can enroll. */
+  async enroll(raw: unknown, signal: AbortSignal) {
+    const parsed = z.strictObject({ owner: z.string().min(1).max(256), kind: z.enum(["mail","remote"]),
+      replace: z.string().regex(connectionId).optional(), configuration: z.record(z.string(),z.unknown()) }).safeParse(raw);
+    if (!parsed.success) throw new ServiceError("connection_input_invalid",400);
+    const { owner, kind, replace, configuration } = parsed.data;
+    if (this.options.managedOwner && owner !== this.options.managedOwner) throw new ServiceError("owner_sign_in_required",403);
+    const connector = this.options.connectors.find(c => c.kind === kind);
+    if (!connector?.account?.configure) throw new ServiceError("connection_kind_not_supported",400);
+    const id = replace ?? kind + "-" + randomUUID().replaceAll("-","").slice(0,18);
+    const previous = this.#connections.get(id);
+    if (replace && (!this.#managed.has(id) || previous?.owner !== owner || previous.kind !== kind))
+      throw new ServiceError("connector_account_not_found",404);
+    if (!replace && previous) throw new ServiceError("connection_busy",409);
+    let config: ConnectionConfig, secret: unknown;
+    if (kind === "mail") {
+      const box = mailboxInput.safeParse(configuration);
+      if (!box.success) throw new ServiceError("mail_configuration_invalid",400);
+      const normalized = normalizeMailbox(box.data);
+      if (previous && previous.label !== normalized.email) throw new ServiceError("mail_address_mismatch",409);
+      config = { id, kind, owner, label: normalized.email, usage: "owner_private" };
+      secret = normalized;
+    } else {
+      const remote = remoteInput.safeParse(configuration);
+      if (!remote.success) throw new ServiceError("remote_configuration_invalid",400);
+      const { label, token, ...settings } = remote.data;
+      config = { id, kind, owner, label, settings, usage: "owner_private" };
+      if (token && JSON.stringify(config).includes(token)) throw new ServiceError("remote_credentials_invalid",400);
+      const spec = remoteSpec(config);
+      if (previous && remoteSpec(previous).endpoint !== spec.endpoint) throw new ServiceError("remote_endpoint_mismatch",409);
+      secret = token ? { token } : {};
+    }
+    const check = () => {
+      const owned = [...this.#connections.values()].filter(c => c.owner === owner);
+      if (kind === "mail" && owned.some(c => c.kind === kind && c.id !== id && c.label === config.label))
+        throw new ServiceError("mail_already_connected",409);
+      if (!replace && owned.length >= 1000) throw new ServiceError("connection_limit",409);
+    };
+    check();
+    let staged: Json = null;
+    const credentials = { get: () => staged, put: (value: Json) => { staged = value; } };
+    try { await connector.account.configure({ connection: config, credentials, signal }, secret); }
+    catch (error) {
+      if (error instanceof ConnectorError) throw error;
+      throw new ServiceError("connection_verification_failed",400);
+    }
+    const sealed = await this.options.sealer.seal("managed:" + id,JSON.stringify(config));
+    const credential = await this.options.sealer.seal("credential:" + id,JSON.stringify(staged));
+    signal.throwIfAborted();
+    check();
+    this.#save(id,previous,{ config, sealed, credential });
+    return { id };
   }
 
   /** Discover only the caller's connections. Missing authorization leaves status tools available. */
@@ -122,6 +223,10 @@ export class ConnectorService {
   async connections(signal: AbortSignal): Promise<Json[]> {
     return Promise.all([...this.#connections.values()].map(async (c) => ({
       id: c.id, kind: c.kind, owner: c.owner, label: c.label ?? c.id,
+      ...(this.#managed.has(c.id) && { managed: true }),
+      ...(c.kind === "remote" && { remote: { endpoint: c.settings?.endpoint ?? "", auth: c.settings?.auth ?? "",
+        readOnlyTools: c.settings?.readOnlyTools ?? [], ...(c.settings?.authorizationOrigin && { authorizationOrigin: c.settings.authorizationOrigin }),
+        ...(c.settings?.scopes && { scopes: c.settings.scopes }) } }),
       ...((c.usage ?? this.#connectors.get(c.id)?.usage) ? { usage: "owner_private" } : {}),
       account: this.#connectors.get(c.id)?.account ? await this.account(c.id, "status", signal) : { status: "account_management_unavailable" },
     })));
@@ -131,6 +236,10 @@ export class ConnectorService {
   async account(id: string, action: "status" | "connect" | "disconnect" | "complete" | "configure", signal: AbortSignal, input?: unknown): Promise<Json> {
     const connection = this.#connections.get(id), connector = this.#connectors.get(id);
     if (!connection || !connector?.account) throw new ServiceError("connection_account_unavailable", 404);
+    if (this.#managed.has(id)) {
+      if (action === "disconnect") { this.#save(id,connection); return { status: "disconnected", removed: true }; }
+      if (action === "configure") throw new ServiceError("managed_enrollment_required",409);
+    }
     const account = connector.account;
     if ((action === "complete" && !account.complete) || (action === "configure" && !account.configure))
       throw new ServiceError("connection_action_unsupported", 404);
@@ -272,6 +381,7 @@ export class ConnectorService {
     });
     if (new Set(entries.map(([name]) => name)).size !== entries.length) throw new Error("discovered_tool_duplicate");
     signal.throwIfAborted();
+    if (this.#connections.get(connection.id) !== connection) throw new ConnectorError("connection_changed");
     this.#clearDiscovered(connection);
     for (const [name, entry] of entries) this.#tools.set(name, entry);
   }
@@ -362,6 +472,7 @@ export class ConnectorService {
     };
     const payload: Payload = { input, summary, ...(entry.tool.version ? { definition: entry.tool.version } : {}), ...(operation ? { operation: operation.id } : {}) };
     row.payload = await this.#seal(row, payload);
+    if (this.#connections.get(entry.connection.id) !== entry.connection) return { status: "failed", error: "connection_changed" };
     this.options.store.insertOperation(row);
     if (auto) return this.#finish(row, entry, payload, signal);
     return { status: "approval_required", operationId: id, summary, expiresAt: row.expiresAt };
@@ -437,6 +548,7 @@ export class ConnectorService {
   }
 
   async #execute({ connection, tool }: Entry, input: Json, signal: AbortSignal): Promise<CallOutcome> {
+    if (this.#connections.get(connection.id) !== connection) return { status: "failed", error: "connection_changed" };
     try {
       return { status: "completed", result: await tool.execute({ connection, credentials: this.#credentials(connection.id), signal }, input) };
     } catch (error) {
@@ -447,13 +559,18 @@ export class ConnectorService {
   }
 
   #credentials(id: string): Credentials {
-    const { store, sealer } = this.options;
+    const { store, sealer } = this.options, generation = this.#connections.get(id);
     return {
       get: async () => {
+        if (generation !== this.#connections.get(id)) throw new ConnectorError("connection_changed");
         const sealed = store.credential(id);
         return sealed === undefined ? undefined : (JSON.parse(await sealer.open(`credential:${id}`, sealed)) as Json);
       },
-      put: async (value) => store.putCredential(id, await sealer.seal(`credential:${id}`, JSON.stringify(value)), this.#now()),
+      put: async (value) => {
+        const sealed = await sealer.seal(`credential:${id}`, JSON.stringify(value));
+        if (generation !== this.#connections.get(id)) throw new ConnectorError("connection_changed");
+        store.putCredential(id, sealed, this.#now());
+      },
     };
   }
 

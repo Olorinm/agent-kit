@@ -1,3 +1,4 @@
+import { mailConnector } from "./mail/index.js";
 import type { Connector } from "../connector.js";
 import { feishuConnector } from "./feishu/index.js";
 import { remoteConnector } from "./remote/index.js";
@@ -8,7 +9,8 @@ import { browserConnector } from "./browser/index.js";
 export function builtinConnectors(options: { baseDirectory: string; stateDirectory: string; redirectUrl?: string;
   withSecretFiles?: <T>(operation: () => Promise<T>) => Promise<T> }): Connector[] {
   return [
-    ...(["github", "notion"] as const).map((kind) => remoteConnector(kind, options)),
+    mailConnector(),
+    ...(["github", "notion", "remote"] as const).map((kind) => remoteConnector(kind, options)),
     googleConnector(options),
     feishuConnector({ baseDirectory: options.baseDirectory, withSecretFiles: options.withSecretFiles }),
     browserConnector({ baseDirectory: options.baseDirectory }),

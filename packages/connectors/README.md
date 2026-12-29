@@ -1,6 +1,6 @@
 # Agent Connectors
 
-Business connectors for Agents — GitHub, Google Workspace, Feishu and Notion — exposed as MCP tools,
+Business connectors for Agents — GitHub, Google Workspace, Feishu, Notion, IMAP/SMTP mail and remote MCP — exposed as MCP tools,
 with credentials and authorization kept outside the Agent's environment.
 
 ```text
@@ -79,6 +79,7 @@ An explicit `cloudflare-worker-secrets` encryption option is also available; see
 - [Feishu](docs/feishu.md): the official lark-cli as the owner; the CLI's own risk declaration decides read vs write.
 - [Google](docs/accounts.md): formal Google APIs through official Node SDKs, for personal and Workspace accounts. Gmail tools match the names, inputs and result fields of Google's Gmail MCP server and return shaped messages, not raw API payloads.
   No MCP preview eligibility is needed; the local Agent interface remains MCP.
+- [Mail and custom MCP enrollment](docs/security-model.md#managed-connections) via the same service API, encrypted store and operation policies.
 - [GitHub and Notion](docs/accounts.md): official remote MCP, operator-owned OAuth configuration or
   dynamic registration, typed tool discovery and locally reviewed read/write policy.
 

@@ -10,3 +10,7 @@ export { TokenVerifier, type Caller, type Grant, type Trust } from "./tokens.js"
 export { start, type Started } from "./start.js";
 export { startConfigured } from "./start-configured.js";
 export { builtinConnectors, feishuConnector, remoteConnector, googleConnector, browserConnector, type FeishuOptions, type GoogleOptions, type AgentBrowserRunner, type BrowserOptions, type BrowserRun } from "./connectors/index.js";
+export { mailConnector } from "./connectors/mail/index.js";
+export { mailboxInput, normalizeMailbox, type Mailbox } from "./connectors/mail/schema.js";
+export { mailTransport, type MailTransport } from "./connectors/mail/transport.js";
+export { remoteInput } from "./connectors/remote/catalog.js";
