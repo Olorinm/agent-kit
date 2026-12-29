@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { WorkError } from "../src/execution/work.js";
 import { HostWorker } from "../src/execution/host-worker.js";
 import { harness, admission, AGENT, OWNER, type Harness } from "./fixtures/work-harness.js";
 import { personId } from "../src/ledger/registry.js";
@@ -174,4 +175,63 @@ it("uses the original text protocol for a Host without steer receipts", async ()
   expect(request).toHaveBeenLastCalledWith("/v1/runs/run/steer", { body: { input: "text" } });
   expect(await host.steerReceipt("run", "one")).toBe("unknown");
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("retries a failed receipt transport on another tick without replaying a consumed follow-up", async () => {
+  const { taskId, sessionId } = await setup(); await h.round();
+  const lookup = vi.fn().mockRejectedValueOnce(new Error("ECONNRESET")).mockResolvedValue("accepted");
+  Object.assign(h.host, { steer: async () => { throw new Error("timeout"); }, steerReceipt: lookup });
+  const { event } = await h.control.steer(sessionId, taskId, { personId: owner, text: "once", idempotencyKey: "once" });
+  h.host.finish(1, "done");
+  for (let n = 0; n < 8 && !lookup.mock.calls.length; n++) await h.round(1);
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(h.store.entries("steer_pending")).toHaveLength(1);
+  expect(h.ledger.event(event.eventId)?.body.possibleDuplicate).toBeUndefined();
+  await h.round(6);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(h.host.starts).toHaveLength(1);
+  expect(h.ledger.event(event.eventId)?.body.steerStatus).toBe("accepted");
+  expect(h.store.entries("steer_pending")).toHaveLength(0);
+});
+
+it("falls back once after bounded receipt failures and discloses the uncertain delivery", async () => {
+  const { taskId, sessionId } = await setup(); await h.round();
+  const lookup = vi.fn().mockRejectedValue(new Error("offline"));
+  Object.assign(h.host, { steer: async () => { throw new Error("timeout"); }, steerReceipt: lookup });
+  const { event } = await h.control.steer(sessionId, taskId, { personId: owner, text: "uncertain", idempotencyKey: "once" });
+  h.host.finish(1, "done"); await h.round(10);
+  expect(lookup).toHaveBeenCalledTimes(3);
+  expect(h.host.starts).toHaveLength(2);
+  expect(h.ledger.event(event.eventId)?.body).toMatchObject({ steerStatus: "queued", possibleDuplicate: true });
+  expect(h.store.entries("steer_pending")).toHaveLength(0);
+});
+
+it.each([["too_many_attachments", 422], ["attachments_too_large", 413], ["session_not_found", 404],
+  ["work_admission_scope_mismatch", 403]] as const)("publishes terminal fallback rejection %s once", async (code, status) => {
+  const { taskId, sessionId, stop } = await setup(); await stop();
+  const queue = vi.fn().mockRejectedValue(new WorkError(code, status));
+  h.control.deps.queueSteer = queue;
+  const send = () => h.control.steer(sessionId, taskId, { personId: owner, text: "follow", idempotencyKey: "follow" });
+  await expect(send()).rejects.toThrow(code);
+  await h.control.reconcileSteers();
+  await expect(send()).rejects.toThrow(code);
+  expect(queue).toHaveBeenCalledOnce();
+  expect(h.store.entries("steer_pending")).toHaveLength(0);
+  expect(h.ledger.events(sessionId).filter(e => e.kind === "steer.update").at(-1)?.body)
+    .toMatchObject({ steerStatus: "failed", steerError: code });
+});
+
+it.each([429, 503])("bounds retryable queue failures (%i) and publishes a stable failure", async status => {
+  const { taskId, sessionId, stop } = await setup(); await stop();
+  const queue = vi.fn().mockRejectedValue(new ChannelHttpError(status, "temporary"));
+  h.control.deps.queueSteer = queue;
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await expect(h.control.steer(sessionId, taskId, { personId: owner, text: "follow", idempotencyKey: "follow" })).rejects.toThrow("temporary");
+    for (let n = 0; n < 6; n++) await h.control.reconcileSteers();
+    expect(queue).toHaveBeenCalledTimes(3);
+    expect(h.store.entries("steer_pending")).toHaveLength(0);
+    expect(h.ledger.events(sessionId).filter(e => e.kind === "steer.update").at(-1)?.body)
+      .toMatchObject({ steerStatus: "failed", steerError: "steer_queue_failed" });
+  } finally { warning.mockRestore(); }
 });

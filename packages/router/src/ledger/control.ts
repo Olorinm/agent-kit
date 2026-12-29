@@ -479,6 +479,8 @@ export class LedgerControl {
       this.deps.store.delete("steer_pending", id);
     });
   }
+  // Count attempts independently across ticks and restarts. A failed lookup says nothing about delivery.
+  private readonly maxSteerAttempts = 3;
   private readonly reconciling = new Set<string>();
   /** Unknown delivery never reserves the next turn. A lost HTTP response may have a durable Host receipt. */
   async reconcileSteers() {
@@ -498,30 +500,58 @@ export class LedgerControl {
     const intent = store.get<Dispatch>("steer_pending", id);
     if (!intent || this.reconciling.has(id)) return;
     this.reconciling.add(id);
+    let fallback = intent.fallback;
     try {
-      const status = intent.status === "not-applied" || !intent.runId ? "not-applied"
-        : await host?.steerReceipt?.(intent.runId, id).catch(() => "unknown") ?? "unknown";
+      let receipt: "accepted" | "not-applied" | "unknown" | undefined = fallback;
+      if (!receipt) {
+        try {
+          receipt = intent.status === "not-applied" || !intent.runId ? "not-applied"
+            : await host?.steerReceipt?.(intent.runId, id) ?? "unknown";
+        } catch {
+          const receiptFailures = (intent.receiptFailures ?? 0) + 1;
+          if (receiptFailures < this.maxSteerAttempts) {
+            store.set("steer_pending", id, { ...intent, receiptFailures });
+            return;
+          }
+          receipt = "unknown";
+        }
+      }
       const event = ledger.event(intent.eventId);
       if (!event || event.body.redacted || ledger.session(event.sessionKey)?.window !== event.window)
         throw new WorkError("steer_expired", 409);
-      if (status === "accepted") return this.settle(id, event.eventId, "accepted");
-      if (status === "unknown") ledger.updateSteer(event.eventId, status, { duplicate: true });
+      if (receipt === "accepted") return this.settle(id, event.eventId, "accepted");
+      fallback = receipt;
+      if (fallback === "unknown") ledger.updateSteer(event.eventId, "unknown", { duplicate: true });
       if (intent.channelInput) {
         const state = ledger.input(intent.channelInput)?.state;
         if (state === "control" || state === "starting") ledger.updateInput(intent.channelInput, "queued",
-          { reason: status === "unknown" ? "steer_duplicate" : "steer_queue" });
+          { reason: fallback === "unknown" ? "steer_duplicate" : "steer_queue" });
       } else {
         if (!this.deps.queueSteer) throw new WorkError("steer_queue_unavailable", 409);
-        await this.deps.queueSteer(event, status === "unknown");
+        await this.deps.queueSteer(event, fallback === "unknown");
       }
       this.settle(id, event.eventId, "queued");
       this.deps.onWake?.();
     } catch (error) {
-      if (error instanceof OutboundBlockedError) this.settle(id, intent.eventId, "blocked");
-      else if (error instanceof Error && ["steer_expired", "attachment_not_found", "session_archived", "steer_queue_unavailable"].includes(error.message)) {
-        this.settle(id, intent.eventId, "failed", error.message);
-        throw new WorkError(error.message, 409);
+      if (error instanceof OutboundBlockedError) {
+        this.settle(id, intent.eventId, "blocked");
+        throw error;
       }
+      const status = error instanceof WorkError || error instanceof ChannelHttpError ? error.status : 0;
+      const code = error instanceof Error ? error.message : "";
+      const terminal = (status >= 400 && status < 500 && ![408, 425, 429].includes(status)
+        && !["session_busy", "work_session_busy"].includes(code))
+        || ["steer_expired", "attachment_not_found", "session_archived", "session_not_found",
+          "too_many_attachments", "attachments_too_large", "steer_queue_unavailable"].includes(code);
+      const queueFailures = (intent.queueFailures ?? 0) + 1;
+      if (terminal || queueFailures >= this.maxSteerAttempts) {
+        // Never expose a transport error or upstream response in the ledger.
+        const reason = terminal && /^[a-z][a-z0-9_]{0,80}$/.test(code) ? code : "steer_queue_failed";
+        this.settle(id, intent.eventId, "failed", reason);
+        throw new WorkError(reason, 409);
+      }
+      // Keep the fallback decision stable: the queue uses a deterministic id and payload fingerprint.
+      store.set("steer_pending", id, { ...intent, fallback, queueFailures });
       throw error;
     } finally { this.reconciling.delete(id); }
   }

@@ -619,7 +619,7 @@ Folding rules for clients:
 | `POST /chats/:chatId/read` | `{ seq }` | `{ readSeq, unread, linked?: ReadReceipt[] }`. Monotonic: a lower seq is ignored. |
 | `GET /chats/:chatId/turns/:turnId` | — | `TurnDetail` |
 | `POST /chats/:chatId/turns/:turnId/cancel` | `{}` | `{ status:"accepted" \| "already_finished" }` |
-| `POST /chats/:chatId/turns/:turnId/steer` | `{ idempotencyKey, text }` | `{ status:"accepted" \| "unsupported" }` |
+| `POST /chats/:chatId/turns/:turnId/steer` | `{ idempotencyKey, text, attachments? }` | `{ status:"accepted", event }` acknowledges storage. See [delivery states](../../guides/native-sessions.md#follow-up-delivery). |
 | `POST /chats/:chatId/cards/:cardId/answer` | `AnswerRequest` | `{ status:"accepted" \| "duplicate" \| "stale", card: Card }` |
 | `POST /attachments` | raw body | `AttachmentRef` |
 | `GET /attachments/:attachmentId` | — | bytes |

@@ -17,6 +17,9 @@ const refusal = new Map<string, "unsupported" | "not-running" | "busy" | "not-ap
 export interface Dispatch {
   eventId: string; turnId: string; runId?: string | undefined; hash: string;
   channelInput?: string; status: "sending" | "unknown" | "not-applied";
+  receiptFailures?: number;
+  fallback?: "not-applied" | "unknown";
+  queueFailures?: number;
 }
 
 export async function steerRun(host: HostPort | undefined, runId: string | undefined, dispatchId: string,

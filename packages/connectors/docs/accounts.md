@@ -204,7 +204,14 @@ waits for the owner, whose card shows the exact command. The access token reache
 
 `@olorinm/agent-connectors/guides` exports a guide per connector (`guides/*.md`): name, one-line description, the CLI
 command it exposes and the usage text. Products install the guides of an Agent's assigned connections, for example as
-skills next to a shell command that relays to `gws_*`, `cli_*` or `agent_browser_*` (see Agent Host's `agent-host-relay`). Feishu retains `cli_read` and `cli_write`.
+skills alongside product-provided clients that translate CLI arguments into `gws_*`, `cli_*` or `agent_browser_*`
+calls. Feishu retains `cli_read` and `cli_write`. Host's generic `agent-host-relay <tool>` accepts JSON on
+stdin. Products provide their own `gws` and `lark-cli` command parsers.
+
+Mau allows 64 assigned connections per partner. ConnectorService checks the owner's 1,000-connection
+limit when adding a managed account. Updating an existing account does not consume another slot.
+Each service holds up to 256 MiB of pending attachment transfers in aggregate. A one-time file claim
+releases its bytes on redemption or expires after two minutes. A full transfer buffer returns `file_transfer_busy`.
 
 The `browser` connection (settings `{ "accountId": "<32 hex>", "tokenFile": "browser-token" }`) runs the pinned
 agent-browser CLI inside this service, attached to the connection's Browser Run session:

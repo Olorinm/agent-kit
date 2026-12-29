@@ -261,6 +261,32 @@ not for compaction (`compaction_reply_unsupported`). The turn queues behind a ru
 the conversation like every other turn. It does not get the channel tool: that needs a
 received message.
 
+### Follow-up delivery
+
+`POST /web/chats/:chatId/turns/:turnId/steer` accepts `{ idempotencyKey, text, attachments? }`.
+Use uploaded attachment IDs and supply text or at least one attachment. Reuse the same key
+and payload when retrying the request. A different payload under the same key conflicts.
+
+The response `{ status: "accepted", event }` acknowledges that Router stored the message.
+For native delivery inspect `event.body.steerStatus` on the ledger event, exposed as
+`event.steerStatus` in the web projection. The response is a snapshot. Apply subsequent
+`steer.update` events in sequence to `targetEventId` and use `targetTurnId` if the message moves.
+
+| Status | Meaning |
+| --- | --- |
+| `sending` | Dispatch is in progress. |
+| `accepted` | Host confirmed the input. |
+| `unknown` | The dispatch is unresolved. Wait for reconciliation. |
+| `not-applied` | The input needs a normal turn. |
+| `queued` | A normal turn now owns this message. `possibleDuplicate` flags an uncertain prior delivery. |
+| `blocked` or `failed` | Delivery stopped. Show the failure and any `steerError` code to the sender. |
+
+A lost reply can precede a native receipt. After turn end, a failed receipt request is retried on
+later worker ticks, up to three attempts across restarts. A Host reply of `unknown` or exhaustion
+of the lookup attempts allows one fallback with `possibleDuplicate`. Queue attempts reuse the
+event identity. A permanent rejection ends the attempt immediately. Transient queue failures
+have their own three-attempt limit. A terminal error can also reach the submitting client as HTTP 409.
+
 ### Approvals and questions of a work turn
 
 An approval or question that a work turn's run asks is a card in the turn's session, like one a

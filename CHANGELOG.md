@@ -8,6 +8,9 @@ section in the version-bump commit before tagging. Changes up to the versions li
 ## [Unreleased]
 
 - Add durable steering receipts, sequenced delivery updates, cancellation fallback and support for older Hosts.
+  Retry receipt transport failures on later ticks and surface terminal queue rejections.
+- **Breaking change for CLI integrations.** `agent-host-relay <tool>` accepts JSON on stdin. Products that
+  used the built-in `gws` and `lark-cli` argument handlers must now install their own command clients.
 - Allow trusted products to register relay clients by path. Keep Pi commands intact when supplying turn context.
 - Add managed IMAP and remote MCP connections, verified bearer enrollment, local account snapshots and one-time binary file transfers.
 
