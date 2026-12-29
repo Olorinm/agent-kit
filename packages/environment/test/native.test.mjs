@@ -197,3 +197,12 @@ test("a configuration file names the native provider's directory relative to its
   await writeFile(file, JSON.stringify({ providers: [{ id: "here", kind: "native" }] }));
   await assert.rejects(loadConfiguration(file), { code: "invalid_argument" });
 });
+
+test("an asynchronous endpoint lookup cannot restart the workload across a pause", async t => {
+  const { provider, create } = await fixture(t);
+  const id = await create();
+  const lookup = code(provider.httpEndpoint(id, 37420));
+  await provider.pause(id);
+  assert.equal(await lookup, "environment_not_running");
+  assert.equal((await provider.info(id)).state, "paused");
+});

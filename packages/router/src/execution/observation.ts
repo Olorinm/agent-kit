@@ -92,7 +92,6 @@ export class RunObservation {
     const ledger = AgentLedger.open(this.store), limit = filter.limit ?? 50;
     const origins = ledger.turnOrigins({ connectionId: filter.connectionId, sessionKey: filter.conversationId, target: filter.target, before: filter.before, limit: limit + 1 });
     if (!origins) throw new WorkError("task_cursor_not_found", 404);
-    const bindings = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value);
     const ids = (value: string | null | undefined) => value ? value.split(",") : [];
     const data = origins.slice(0, limit).flatMap(({ turnId, claim }): CommunicationTask[] => {
       const source = claim.source as ChannelMessage | null; if (!source) return [];
@@ -104,7 +103,7 @@ export class RunObservation {
       return [{ id: turnId, conversationId: claim.sessionKey ?? "", receivedAt: new Date(claim.receivedAt).toISOString(),
         source: { connectionId: claim.connectionId, messageId: source.externalId, target: source.reply.target, sender: source.sender, scope: source.scope },
         status: task.status, cancelRequested: task.cancelRequested,
-        runs: bindings.filter((binding) => binding.taskId === turnId).map((binding) => this.reference(binding)),
+        runs: this.store.runs.byTask(turnId).map(({ value }) => this.reference(value)),
         replyMessageIds: [...new Set([...(this.store.get<string[]>("communication_progress_messages", turnId) ?? []),
           ...sent.flatMap((item) => ids(item.platformMessageId)), ...recorded])],
         interactionMessageIds: sent.filter(item => item.purpose === "card").flatMap(item => ids(item.platformMessageId)) }];

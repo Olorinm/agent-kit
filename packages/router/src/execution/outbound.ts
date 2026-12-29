@@ -1,4 +1,3 @@
-import type { RunBinding } from "./host-worker.js";
 import type { HostPort, HostAdmission } from "./host.js";
 import { AgentLedger } from "../ledger/ledger.js";
 import { WorkError, type CliWork } from "./work.js";
@@ -57,7 +56,7 @@ export async function guardedResolve(work: CliWork, host: HostPort, runId: strin
   try { await host.resolve(runId, callId, result); }
   catch (error) {
     if (error instanceof OutboundBlockedError) {
-      const row = work.store.entries<RunBinding>("communication_runs")
+      const row = work.store.runs.byRun(runId)
         .find(({ value }) => value.runId === runId && value.phase === "running");
       if (row) {
         const ledger = AgentLedger.open(work.store);

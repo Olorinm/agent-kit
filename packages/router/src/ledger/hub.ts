@@ -1,7 +1,6 @@
 import { join } from "node:path";
 import { DurableStore } from "../communication/store.js";
 import { digest } from "../execution/protocol.js";
-import type { RunBinding } from "../execution/host-worker.js";
 import { WorkError } from "../execution/work.js";
 import { cardSource, conversationKey, legacySession, ulid, type AgentLedger, type LedgerEvent, type LedgerSession } from "./ledger.js";
 import { WEB_CONNECTION, webAccount, webTarget } from "./surfaces.js";
@@ -49,14 +48,6 @@ const fields: Record<string, string[]> = {
   redaction: ["targetEventId"], reaction: ["targetEventId", "key", "removed"], window: ["window", "reason"], member: ["action", "member", "title"],
 };
 const iso = (ms: number) => new Date(ms).toISOString();
-/** Host run bindings filtered in SQLite, so history reads never parse the whole run collection in JS. */
-function runBindings(ledger: AgentLedger, filter: { taskId?: string; phase?: RunBinding["phase"] }): RunBinding[] {
-  const clauses = ["collection='communication_runs'"], args: string[] = [];
-  if (filter.taskId !== undefined) { clauses.push("json_extract(value,'$.taskId')=?"); args.push(filter.taskId); }
-  if (filter.phase !== undefined) { clauses.push("json_extract(value,'$.phase')=?"); args.push(filter.phase); }
-  return ledger.store.db.prepare(`SELECT value FROM documents WHERE ${clauses.join(" AND ")} ORDER BY rowid`).all(...args)
-    .map((row) => JSON.parse(String(row.value)) as RunBinding);
-}
 const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
 /**
@@ -352,7 +343,7 @@ export class OwnerHub {
   /** In-flight text of running turns comes from the Host run cache, never from stored partials. */
   inflight(agentId: string, sessionKey: string, ledger: AgentLedger, afterSeq: number): Inflight[] {
     if (!ledger.activeTurns(sessionKey)) return [];
-    return runBindings(ledger, { phase: "running" })
+    return ledger.store.runs.open().map(({ value }) => value).filter(run => run.phase === "running")
       .filter((run) => run.runId && (ledger.sessionForContext(run.contextId) ?? run.contextId) === sessionKey)
       .flatMap((run) => {
         const cached = ledger.store.get<Pick<Inflight, "text" | "segments">>("communication_run_events", run.runId!);
@@ -418,7 +409,7 @@ export class OwnerHub {
   }
   turnDetail(ledger: AgentLedger, turnId: string) {
     return { inputEventIds: ledger.turnInputs(turnId), finalEventId: ledger.turn(turnId)?.finalEventId ?? null, cardIds: ledger.cardsForTurn(turnId),
-      runs: runBindings(ledger, { taskId: turnId }).map((run) => ({ claimId: run.claimId, runId: run.runId ?? null, phase: run.phase, error: run.error ?? null,
+      runs: ledger.store.runs.byTask(turnId).map(({ value: run }) => ({ claimId: run.claimId, runId: run.runId ?? null, phase: run.phase, error: run.error ?? null,
         ...(run.summary ? {summary:run.summary} : {}), ...(run.toolCount ? { toolCount: run.toolCount } : {}) })) };
   }
 

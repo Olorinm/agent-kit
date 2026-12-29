@@ -174,17 +174,40 @@ export class WorkSessions {
 
   list() {
     this.validate();
-    return this.store.entries<ExecutionSession>("execution_sessions").map(({ id }) => this.getSession(id));
+    const grouped = new Map<string, ReturnType<WorkSessions["runSummary"]>[]>();
+    for (const { value } of this.store.runs.summaries()) {
+      const runs = grouped.get(value.contextId) ?? [];
+      runs.push(this.runSummary(value));
+      grouped.set(value.contextId, runs);
+    }
+    return this.store.documents<ExecutionSession>("execution_sessions", "list",
+      "SELECT id,value FROM documents WHERE collection='execution_sessions' ORDER BY rowid")
+      .map(({ id, value }) => this.describe(id, value, grouped.get(id) ?? []));
+  }
+  private runSummary(run: Pick<RunBinding, "taskId" | "runId" | "phase" | "error">) {
+    return { taskId: run.taskId, runId: run.runId ?? null, phase: run.phase, error: run.error ?? null };
+  }
+  private describe(sessionId: string, binding: ExecutionSession, runs: ReturnType<WorkSessions["runSummary"]>[]) {
+    const metadata = this.store.get<SessionMetadata>("work_sessions", sessionId);
+    return { sessionId, runtimeId: binding.runtimeId, ...metadata, ownerConversation: Boolean(this.ownerInput(sessionId)), runs };
   }
   getSession(sessionId: string) {
-    this.validate(); identifier.parse(sessionId);
-    const binding = this.store.get<ExecutionSession>("execution_sessions", sessionId);
-    if (!binding) throw new WorkError("session_not_found", 404);
-    const metadata = this.store.get<SessionMetadata>("work_sessions", sessionId);
-    return { sessionId, runtimeId: binding.runtimeId, ...metadata,
-      ownerConversation: Boolean(this.ownerInput(sessionId)),
-      runs: this.store.entries<RunBinding>("communication_runs").map(({ value }) => value)
-        .filter(run => run.contextId === sessionId).map(run => ({ taskId: run.taskId, runId: run.runId ?? null, phase: run.phase, error: run.error ?? null })) };
+    return this.describe(sessionId, this.binding(sessionId), this.store.runs.byContext(sessionId).map(({ value }) => this.runSummary(value)));
+  }
+  sessionForRun(runId: string) {
+    this.validate();
+    for (const { value } of this.store.runs.byRun(runId)) {
+      if (this.store.get("execution_sessions", value.contextId))
+        return { sessionId: value.contextId, taskId: value.taskId, ownerConversation: Boolean(this.ownerInput(value.contextId)) };
+    }
+  }
+  hasSession(sessionId: string) {
+    this.validate();
+    return Boolean(this.store.get("execution_sessions", sessionId));
+  }
+  hasActiveRuns() {
+    this.validate();
+    return this.store.runs.active();
   }
   private ownerInput(sessionId: string): ChannelInput | undefined { return this.ownerInputs(sessionId)[0]; }
   /** The session's owner messages that became turns, newest first. */
@@ -261,13 +284,15 @@ export class WorkSessions {
     return input ? input.state === "done" : turnEnded(this.work.inspect(taskId).status);
   }
   validateTarget(sessionId: string) {
-    this.getSession(sessionId);
+    this.binding(sessionId);
     if (!this.ownerInput(sessionId)) throw new WorkError("notification_requires_owner_conversation", 403);
     return { sessionId, ownerConversation: true as const };
   }
   private binding(sessionId: string) {
-    this.getSession(sessionId);
-    return this.store.get<ExecutionSession>("execution_sessions", sessionId)!;
+    this.validate(); identifier.parse(sessionId);
+    const binding = this.store.get<ExecutionSession>("execution_sessions", sessionId);
+    if (!binding) throw new WorkError("session_not_found", 404);
+    return binding;
   }
   private reserve(sessionId: string) {
     identifier.parse(sessionId);
@@ -304,7 +329,7 @@ export class WorkSessions {
   /** Re-delegate a live event attachment visible to this exact running conversation. */
   shareAttachment(runId: string, attachmentId: string, target: WorkSessions, reference: string) {
     const { service, recipient } = this.destination(target, reference);
-    const binding = this.store.entries<RunBinding>("communication_runs")
+    const binding = this.store.runs.byRun(runId)
       .find(({ value }) => value.phase === "running" && value.runId === runId)?.value;
     if (!binding || this.work.inspect(binding.claimId).cancelRequested)
       throw new WorkError("attachment_export_denied", 403);
@@ -322,7 +347,7 @@ export class WorkSessions {
     const {service,recipient} = this.destination(target,reference);
     if (!(this.host instanceof HttpAgentHost) || !/^[a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,96}$/.test(contentType))
       throw new WorkError("attachment_export_denied",403);
-    const binding = this.store.entries<RunBinding>("communication_runs").find(({value}) => value.phase === "running" && value.runId === runId);
+    const binding = this.store.runs.byRun(runId).find(({value}) => value.phase === "running" && value.runId === runId);
     if (!binding || this.work.inspect(binding.value.claimId).cancelRequested) throw new WorkError("attachment_export_denied",403);
     const name = fileName(path.split("/").at(-1) ?? "");
     await target.host.preflightFiles?.([]);
@@ -542,7 +567,7 @@ export class WorkSessions {
     const event = this.store.get<WorkEvent>("work_session_events", eventId);
     if (!event) throw new WorkError("work_event_not_found", 404);
     const task = this.work.inspect(event.taskId), native = this.store.get<HostRun>("execution_results", event.taskId);
-    const run = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value).reverse().find(value => value.taskId === event.taskId);
+    const run = this.store.runs.latestForTask(event.taskId);
     const ledger = this.communication.ledger, chatId = ledger.session(event.sessionId)?.kind === "owner_main" ? `dm:${this.agentId}` : `obs:${this.agentId}:${event.sessionId}`;
     const pendingCards = ledger.openCards({ turnId: event.taskId }).filter(card => card.source !== "router" && !card.answerKey).map((card): WorkPendingCard => {
       const body = (ledger.event(card.eventId)?.body.card ?? {}) as Partial<CardView>;
@@ -569,7 +594,7 @@ export class WorkSessions {
   async steer(sessionId: string, input: string, idempotencyKey: string = randomUUID(), attachments?: string[]) {
     const ledger = this.communication.ledger, control = this.steering;
     const binding = this.binding(sessionId);
-    const run = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value)
+    const run = this.store.runs.open().map(({ value }) => value)
       .find(run => run.sessionId === binding.sessionId && run.phase === "running" && run.runId);
     const person = personId(this.owner);
     const prior = ledger.eventByKey(sessionId, `web:${person}:${idempotencyKey}`);

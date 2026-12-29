@@ -361,7 +361,7 @@ export class ManagedService {
     await this.dependencies.afterDelete?.(agent);
   }
   private activeRun(runtime: AgentRuntime) {
-    return runtime.store.entries<{ phase: string }>("communication_runs").some(({ value }) => ACTIVE_RUN.includes(value.phase));
+    return runtime.store.runs.active(ACTIVE_RUN);
   }
   /** Drop the agent's ledger and hub index; a hub error never blocks deletion. */
   private forgetLedger(agent: ManagedAgent) {

@@ -65,6 +65,8 @@ class NativeProvider implements EnvironmentProvider {
   private readonly command: string[];
   private readonly ports: number[];
   private readonly stopTimeout: number;
+  private metadataGeneration = 0;
+  private readonly destroying = new Set<string>();
   private readonly workloads = new Map<string, Workload>();
   private readonly starting = new Map<string, Promise<Workload>>();
   /** Workloads that ended without being asked to. They are started again by a resume only. */
@@ -103,6 +105,7 @@ class NativeProvider implements EnvironmentProvider {
     const file = join(this.home(id), "environment.json"), temporary = `${file}.${randomUUID()}`;
     writeFileSync(temporary, JSON.stringify(stored), { mode: 0o600, flag: "wx" });
     renameSync(temporary, file);
+    this.metadataGeneration++;
   }
   /** A read-only probe. Never signal a reused PID or treat a failed process inspection as proof of exit. */
   private async leftover(id: string) {
@@ -233,17 +236,35 @@ class NativeProvider implements EnvironmentProvider {
   }
   async destroy(id: string) {
     if (!this.read(id)) return;
-    await this.stop(id);
-    await this.stopLeftover(id);
-    rmSync(this.home(id), { recursive: true, force: true });
-    this.ended.delete(id);
-    this.uncertain.delete(id);
+    this.destroying.add(id);
+    try {
+      await this.stop(id);
+      await this.stopLeftover(id);
+      rmSync(this.home(id), { recursive: true, force: true });
+      this.ended.delete(id);
+      this.uncertain.delete(id);
+    } finally { this.metadataGeneration++; this.destroying.delete(id); }
   }
   async setTimeout(id: string) { this.existing(id); }
   async httpEndpoint(id: string, target: number): Promise<HttpEndpoint> {
     if (!this.ports.includes(target)) throw new EnvironmentError("port_not_published", "Add this port to the provider's ports to reach it.");
-    // The port is chosen at every start, so the address is read each time.
-    return { url: `http://127.0.0.1:${(await this.running(id, this.existing(id))).port}`, headers: {} };
+    // Do not restart a workload with a descriptor opened before a pause or destroy.
+    for (;;) {
+      const generation = this.metadataGeneration;
+      const file = await open(join(this.home(id), "environment.json"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        .catch(error => {
+          if (error.code === "ENOENT") throw new EnvironmentError("environment_missing", "Environment does not exist.");
+          throw error;
+        });
+      let stored: Stored;
+      try {
+        if (!(await file.stat()).isFile()) throw new EnvironmentError("environment_missing", "Environment does not exist.");
+        stored = JSON.parse(await file.readFile("utf8")) as Stored;
+      } finally { await file.close(); }
+      if (this.destroying.has(id)) throw new EnvironmentError("environment_not_running", "Environment is not running.");
+      if (generation !== this.metadataGeneration) continue;
+      return { url: `http://127.0.0.1:${(await this.running(id, stored)).port}`, headers: {} };
+    }
   }
   /** Runs a command on this machine, in the environment's directory unless `cwd` names another. `node` is the provider's own. */
   async *exec(id: string, argv: string[], options: ExecOptions = {}): AsyncIterable<OutputChunk> {

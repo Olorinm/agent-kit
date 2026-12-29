@@ -64,7 +64,7 @@ export class HostWorker {
     store.transaction(() => {
       if (prior && prior !== scope) {
         // Reconcile outstanding work against its original binding. Rotate only on its next safe dispatch.
-        const retained = new Set(store.entries<RunBinding>("communication_runs")
+        const retained = new Set(store.runs.open()
           .filter(({ value }) => value.phase !== "finished" && value.phase !== "checking")
           .map(({ value }) => value.contextId));
         for (const { id, value } of store.entries<ExecutionSession>("execution_sessions"))
@@ -80,7 +80,7 @@ export class HostWorker {
         this.finishWork(claim.id, "canceled");
       } else this.release(claim.claimId, claim.id);
     }
-    for (const { id, value } of store.entries<RunBinding>("communication_runs")) {
+    for (const { id, value } of store.runs.open()) {
       // No transport call can occur before the synchronous dispatch marker.
       if (value.phase === "checking") {
         const claim = work.inspect(value.claimId);
@@ -105,13 +105,13 @@ export class HostWorker {
     if (this.busy) return;
     this.busy = true;
     try {
-      const bindings = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value);
+      let bindings = this.store.runs.open().map(({ value }) => value);
       if (this.toolStarts.size) {
         const active = new Set(bindings.filter(run => run.phase === "running").map(run => run.runId));
         for (const id of this.toolStarts.keys()) if (!active.has(id)) this.toolStarts.delete(id);
       }
-      const uncertain = bindings.filter(binding => binding.phase === "unknown");
-      const blockedContexts = new Set(uncertain.map(binding => binding.contextId));
+      let uncertain = bindings.filter(binding => binding.phase === "unknown");
+      let blockedContexts = new Set(uncertain.map(binding => binding.contextId));
       // A restart between the dispatch marker and the Host acknowledgement has no
       // transport error handler. Restore its decision card even while Host is offline.
       for (const binding of uncertain) if (binding.error === "host_submission_interrupted" && this.control) {
@@ -127,10 +127,16 @@ export class HostWorker {
       }
       // A Host that connects by itself is asked again after every absence; nothing is claimed while it is away.
       if (this.host.online?.() === false) { this.connected = false; throw new ChannelHttpError(503, HOST_OFFLINE); }
+      const refresh = !this.connected || !!this.control;
       if (!this.connected) { await this.host.connect(); this.connected = true; }
       // Planned card answers whose Host call did not complete (ADR 16.1 step 6) are resolved again.
-      await this.control?.reresolve().catch(() => undefined);
+      if (this.control) await this.control.reresolve().catch(() => undefined);
       await this.control?.reconcileSteers();
+      if (refresh) {
+        bindings = this.store.runs.open().map(({ value }) => value);
+        uncertain = bindings.filter(binding => binding.phase === "unknown");
+        blockedContexts = new Set(uncertain.map(binding => binding.contextId));
+      }
       for (const binding of uncertain) if (binding.error !== "host_outcome_unknown" && binding.requestKey && this.host.findRun && this.host.supportsRunLookup !== false && !this.observing.has(binding.claimId)) {
         this.launch(binding.claimId, async () => {
           const found = await this.host.findRun!(this.session(binding.contextId).runtimeId, binding.requestKey!);
@@ -142,7 +148,7 @@ export class HostWorker {
         const claim = this.work.inspect(binding.claimId);
         if (claim.claimId === binding.claimId) this.launch(binding.claimId, () => this.processClaim(claim));
       }
-      const slots = this.concurrency - this.occupied().size;
+      const slots = this.concurrency - this.occupied(bindings).size;
       for (let slot = 0; slot < slots + 1; slot++) {
         const claim = this.work.claim(this.instanceId, undefined, true, true, blockedContexts,
           slot === slots ? (context, task) => {
@@ -160,7 +166,7 @@ export class HostWorker {
       // awaited tasks qualify; unrelated queued work never consumes this reserve.
       const waiting = this.activeDependencyWaits();
       const ceiling = Math.min(this.hardConcurrency, this.concurrency + new Set(waiting.map(wait => wait.runId)).size);
-      let reserve = ceiling - this.occupied().size;
+      let reserve = waiting.length ? ceiling - this.occupied().size : 0;
       for (const taskId of new Set(waiting.flatMap(wait => wait.taskIds))) {
         if (reserve <= 0) break;
         const claim = this.work.claim(this.instanceId, taskId, true, true, blockedContexts);
@@ -202,15 +208,14 @@ export class HostWorker {
   private static card(call: HostCall) { return `cd_${digest(key(call.runId, call.id)).slice(0, 40)}`; }
   private get concurrency() { return this.options.maxConcurrentRuns ?? 4; }
   private get hardConcurrency() { return this.concurrency + (this.options.maxDependencyRuns ?? this.concurrency); }
-  private occupied() {
-    const bindings = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value);
+  private occupied(bindings = this.store.runs.open().map(({ value }) => value)) {
     // A lost response may still have started native work. Keep its reservation until
     // a trusted reconciliation or explicit owner closure confirms the outcome.
     return new Set([...this.observing.keys()]
       .concat(bindings.filter(value => value.phase === "running" || value.phase === "checking" || value.phase === "submitting" || (value.phase === "unknown" && value.error !== "host_outcome_unknown")).map(value => value.claimId)));
   }
   private dependencyParent(input: WorkDependencyWait) {
-    const binding = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value)
+    const binding = this.store.runs.byRun(input.runId).map(({ value }) => value)
       .find(value => value.runId === input.runId && value.phase === "running");
     if (!binding) throw new WorkError("work_dependency_run_not_active", 409);
     const claim = this.work.inspect(binding.claimId);
@@ -297,7 +302,7 @@ export class HostWorker {
         const claimedAt = Date.now();
         this.ledger((ledger) => ledger.turnPhase(claim.id, "starting", { claimId, agentId: this.agentId, at: claimedAt }));
         // A revised A2A task may supersede an active turn. Stop it before using the session again.
-        for (const { id, value } of this.store.entries<RunBinding>("communication_runs")) {
+        for (const { id, value } of this.store.runs.open()) {
           if (value.contextId !== claim.contextId || value.phase !== "running" || !value.runId) continue;
           await this.host.cancel(value.runId);
           if ((await this.host.get(value.runId)).status === "running") return;
@@ -315,7 +320,7 @@ export class HostWorker {
         const authored = this.store.get<WorkInput>("work_session_inputs", claim.id);
         const input = Message.fromJSON(claim.input).parts.filter((part) => part.content?.$case === "text").map((part) => part.content!.value).join("\n");
         if (!input.trim() && !files?.length && !attachments?.length && !authored?.inputItems?.length && authored?.mode !== "compact") { this.work.update(claim.claimId, "fail", "此执行入口目前需要文字输入。", undefined, this.instanceId); return; }
-        const blocked = this.store.entries<RunBinding>("communication_runs").some(({ value }) => value.contextId === claim.contextId && value.phase === "unknown");
+        const blocked = this.store.runs.open().some(({ value }) => value.contextId === claim.contextId && value.phase === "unknown");
         if (blocked) { this.work.update(claim.claimId, "fail", "上一轮执行结果尚未确认，请先检查运行状态。", undefined, this.instanceId); return; }
         const prior = this.store.get<ExecutionSession>("execution_sessions", claim.contextId);
         if (prior?.renewOnDispatch) this.store.set("execution_sessions", claim.contextId, this.renew(prior));
@@ -443,7 +448,7 @@ export class HostWorker {
       if (result.id !== binding.runId || result.sessionId !== binding.sessionId || result.runtimeId !== this.session(binding.contextId).runtimeId) throw new Error("host_run_scope_mismatch");
       if (result.status === "failed" && result.outcome?.error === "session_storage_changed" &&
           !result.outcome.outcomeUnknown && !result.answer && this.freshSession(binding)) return;
-      this.store.set("execution_results", binding.taskId, result);
+      this.store.setIfChanged("execution_results", binding.taskId, result);
       try {
         const count = await this.observe(binding, result.answer, result.status !== "running");
         if (result.status !== "running") {
@@ -562,7 +567,7 @@ export class HostWorker {
       this.lastError = error instanceof Error && /^[a-z0-9_]+$/.test(error.message) ? error.message : "host_observation_failed";
       if (error instanceof WorkError && error.status === 401 && error.message === "instance_unauthorized") {
         // Revocation cancels already known runs; losing the store lease must never cancel a new owner's run.
-        for (const { id, value } of this.store.entries<RunBinding>("communication_runs")) {
+        for (const { id, value } of this.store.runs.open()) {
           if (value.phase !== "running" || !value.runId) continue;
           try {
             if ((await this.host.get(value.runId)).status === "running") await this.host.cancel(value.runId);
@@ -639,7 +644,8 @@ export class HostWorker {
           await this.communication.progress(binding.taskId, item.text, index);
       }
     }
-    this.store.set("communication_run_events", binding.runId, { cursor, text, ...(segments.length ? { segments } : {}) });
+    if (cursor !== prior.cursor || text !== prior.text || JSON.stringify(segments) !== JSON.stringify(prior.segments ?? []))
+      this.store.set("communication_run_events", binding.runId, { cursor, text, ...(segments.length ? { segments } : {}) });
     if (starts) this.toolStarts.set(binding.runId, starts);
     else this.toolStarts.delete(binding.runId);
     if (caughtUp && starts) binding.summary = starts.summary;
@@ -718,7 +724,7 @@ export class HostWorker {
     const ledger = core.ledger, text = input.source.text.trim(), answerKey = `channel:${input.id}`;
     const receipt = ledger.cardByAnswer(answerKey);
     if (receipt && typeof receipt.route === "string") return this.deliverChannelAnswer(input, receipt);
-    const active = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value).reverse().find((item) => this.sessionOf(item.contextId) === input.conversationId && item.phase === "running");
+    const active = this.store.runs.open().map(({ value }) => value).reverse().find((item) => this.sessionOf(item.contextId) === input.conversationId && item.phase === "running");
     if (STOP_COMMAND.test(text)) {
       const task = active?.taskId ?? this.work.list().find((item) => this.sessionOf(item.contextId) === input.conversationId)?.id;
       const original = task ? core.input(task) : undefined;
@@ -784,10 +790,10 @@ export class HostWorker {
     return this.deliverChannelAnswer(input, ledger.cardRecord(card.cardId)!);
   }
   status() { return { instanceId: this.instanceId, runtimeId: this.runtimeId, error: this.lastError || null,
-    runs: this.store.entries<RunBinding>("communication_runs").slice(-100).map(({ value }) => ({ claimId: value.claimId, taskId: value.taskId,
+    runs: this.store.runs.recent(100).map(({ value }) => ({ claimId: value.claimId, taskId: value.taskId,
       conversationId: value.contextId, sessionId: value.sessionId, runId: value.runId ?? null, phase: value.phase, error: value.error ?? null })),
     calls: this.pending,
-    tools: this.store.entries<ToolReceipt>("communication_tools").slice(-100).map(({ id, value }) => ({ id, phase: value.phase })) }; }
+    tools: this.store.recent<ToolReceipt>("communication_tools", 100).map(({ id, value }) => ({ id, phase: value.phase })) }; }
   private async executeTool(call: HostCall, allowed: boolean): Promise<void> {
     this.validate();
     if (call.deadlineAt !== null && !(Date.parse(call.deadlineAt) > Date.now())) return;
@@ -818,7 +824,7 @@ export class HostWorker {
     this.validate();
     const call = this.pending.find((item) => item.id === callId);
     if (!call) throw new WorkError("pending_call_not_found", 404);
-    const binding = this.store.entries<RunBinding>("communication_runs").find(({ value }) => value.runId === call.runId && value.phase === "running")?.value;
+    const binding = this.store.runs.byRun(call.runId).find(({ value }) => value.runId === call.runId && value.phase === "running")?.value;
     if (!binding) throw new WorkError("call_run_not_active");
     await guardedResolve(this.work, this.host, call.runId, call.id, result);
   }

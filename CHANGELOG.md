@@ -5,6 +5,11 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.45] - 2026-12-29
+
+- Router adds partial SQLite indexes for open work, active runs and run lookups, reuses active run sets across ticks, skips unchanged live result and event snapshots, and adds direct session queries (`sessionForRun`, `hasSession`, `hasActiveRuns`).
+- Environment reads native workload metadata asynchronously with generation guards so endpoint lookups cannot race with pause or destroy.
+
 ## [0.11.0-alpha.44] - 2026-12-29
 
 - Host and Router add durable steering receipts, sequenced delivery updates, cancellation fallback and support for older Hosts.

@@ -16,7 +16,7 @@ export class ChannelTools {
   constructor(readonly core: CommunicationCore, readonly host: HostPort) {}
   async execute(call: HostCall): Promise<HostToolResult> {
     const input = argumentsSchema.parse(call.input);
-    const binding = this.core.store.entries<{ runId: string; taskId: string; sessionId: string; phase: string }>("communication_runs")
+    const binding = this.core.store.runs.byRun(call.runId)
       .find(({ value }) => value.runId === call.runId && value.phase === "running")?.value;
     if (!binding) throw new Error("channel_run_not_active");
     let result: unknown;

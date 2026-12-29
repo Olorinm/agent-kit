@@ -431,7 +431,7 @@ export class LedgerControl {
       return { status: "accepted", event: prior };
     }
     if (ledger.session(sessionKey)?.window !== turn.window) throw new WorkError("turn_not_running", 409);
-    const binding = store.entries<RunBinding>("communication_runs").map(({ value }) => value)
+    const binding = store.runs.byTask(turnId).map(({ value }) => value)
       .find(item => item.taskId === turnId && item.phase === "running");
     const busy = ledger.busy(sessionKey);
     const runId = busy.activeTurns.some(other => other !== turnId) || busy.queuedInputs.length ||
@@ -484,7 +484,8 @@ export class LedgerControl {
   private readonly reconciling = new Set<string>();
   /** Unknown delivery never reserves the next turn. A lost HTTP response may have a durable Host receipt. */
   async reconcileSteers() {
-    for (const { id, value } of this.deps.store.entries<Dispatch>("steer_pending")) {
+    for (const { id, value } of this.deps.store.documents<Dispatch>("steer_pending", "reconcile",
+      "SELECT id,value FROM documents WHERE collection='steer_pending' ORDER BY rowid")) {
       if (!value.eventId || this.steering.has(id)) continue;
       try {
         const turn = this.ledger.turn(value.turnId);
@@ -589,14 +590,17 @@ export class LedgerControl {
       // while the same transaction still fences new turns.
       const native = new Set<string>();
       const store = this.deps.store;
-      for (const {id,value} of store.entries<{sessionId:string}>("execution_sessions"))
-        if (this.ledger.sessionForContext(id)===sessionKey) native.add(value.sessionId);
-      for (const {id,value} of store.entries<import("../execution/host-worker.js").RunBinding>("communication_runs")) {
-        if (this.ledger.sessionForContext(value.contextId)!==sessionKey) continue;
-        native.add(value.sessionId);
-        store.delete("communication_run_archives",id);
-        store.delete("execution_results",value.taskId);
-        store.set("communication_runs",id,{...value,input:""});
+      const windows = store.db.prepare("SELECT context_id FROM ledger_session_windows WHERE session_key=?").all(sessionKey);
+      for (const window of windows) {
+        const context = String(window.context_id);
+        const session = store.get<{ sessionId: string }>("execution_sessions", context);
+        if (session) native.add(session.sessionId);
+        for (const { id, value } of store.runs.byContext(context)) {
+          native.add(value.sessionId);
+          store.delete("communication_run_archives", id);
+          store.delete("execution_results", value.taskId);
+          store.set("communication_runs", id, { ...value, input: "" });
+        }
       }
       options.beforeCommit?.(purged.window,[...native]);
       return { generation: purged.generation, purgedEvents: purged.purgedEvents, window: purged.window, attachmentIds: purged.attachmentIds };

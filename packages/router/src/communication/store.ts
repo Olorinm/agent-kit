@@ -1,6 +1,7 @@
 import { mkdirSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { executionIndexes, RunQueries, WorkQueries } from "../execution/queries.js";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { StoreLease } from "./store-lease.js";
 
 /**
@@ -9,6 +10,8 @@ import { StoreLease } from "./store-lease.js";
  * containers with no writable temp directory, where a spill fails with SQLITE_IOERR and SQLite rolls the transaction back.
  */
 export class DurableStore {
+  readonly runs = new RunQueries(this);
+  readonly work = new WorkQueries(this);
   readonly db: DatabaseSync;
   readonly lease: StoreLease;
   constructor(path: string, identity: string, leaseError = "connector_store_already_in_use") {
@@ -22,25 +25,60 @@ export class DurableStore {
     const previous = this.get<string>("meta", "identity");
     if (previous && previous !== identity) { this.db.close(); throw new Error("store_identity_mismatch"); }
     if (!previous) this.set("meta", "identity", identity);
+    this.db.exec(executionIndexes);
     this.lease = new StoreLease(this.db, path, leaseError);
   }
+  private measure<T>(collection: string, operation: string, query: () => T, count: (result: T) => number): T {
+    const start = performance.now();
+    let rows = 0;
+    try {
+      const result = query();
+      rows = count(result);
+      return result;
+    } finally {
+      const durationMs = Math.round(performance.now() - start);
+      if (durationMs >= 50) console.warn(JSON.stringify({ collection, operation, rows, durationMs }));
+    }
+  }
   get<T>(collection: string, id: string): T | undefined {
-    const row = this.db.prepare("SELECT value FROM documents WHERE collection=? AND id=?").get(collection, id);
-    return row ? JSON.parse(row.value as string) as T : undefined;
+    return this.measure(collection, "get", () => {
+      const row = this.db.prepare("SELECT value FROM documents WHERE collection=? AND id=?").get(collection, id);
+      return row ? JSON.parse(row.value as string) as T : undefined;
+    }, value => Number(value !== undefined));
   }
   set(collection: string, id: string, value: unknown): void {
-    this.db.prepare("INSERT INTO documents VALUES(?,?,?) ON CONFLICT(collection,id) DO UPDATE SET value=excluded.value")
-      .run(collection, id, JSON.stringify(value));
+    this.measure(collection, "set", () => this.db.prepare(
+      "INSERT INTO documents VALUES(?,?,?) ON CONFLICT(collection,id) DO UPDATE SET value=excluded.value")
+      .run(collection, id, JSON.stringify(value)), result => Number(result.changes));
+  }
+  /** Compare with durable state, including after restart. No write lock for repeated snapshots. */
+  setIfChanged(collection: string, id: string, value: unknown): void {
+    this.measure(collection, "compare", () => {
+      const same = this.db.prepare("SELECT 1 FROM documents WHERE collection=? AND id=? AND value=?")
+        .get(collection, id, JSON.stringify(value));
+      if (!same) this.set(collection, id, value);
+      return same;
+    }, row => Number(Boolean(row)));
   }
   insert(collection: string, id: string, value: unknown): boolean {
-    return this.db.prepare("INSERT OR IGNORE INTO documents VALUES(?,?,?)").run(collection, id, JSON.stringify(value)).changes === 1;
+    return this.measure(collection, "insert", () => this.db.prepare("INSERT OR IGNORE INTO documents VALUES(?,?,?)")
+      .run(collection, id, JSON.stringify(value)).changes === 1, Number);
   }
   delete(collection: string, id: string): void {
-    this.db.prepare("DELETE FROM documents WHERE collection=? AND id=?").run(collection, id);
+    this.measure(collection, "delete", () => this.db.prepare("DELETE FROM documents WHERE collection=? AND id=?")
+      .run(collection, id), result => Number(result.changes));
   }
-  entries<T>(collection: string): Array<{ id: string; value: T }> {
-    return this.db.prepare("SELECT id,value FROM documents WHERE collection=? ORDER BY rowid").all(collection)
-      .map((row) => ({ id: row.id as string, value: JSON.parse(row.value as string) as T }));
+  documents<T>(collection: string, operation: string, sql: string, ...args: SQLInputValue[]): Array<{ id: string; value: T }> {
+    return this.measure(collection, operation, () => this.db.prepare(sql).all(...args)
+      .map(row => ({ id: row.id as string, value: JSON.parse(row.value as string) as T })), rows => rows.length);
+  }
+  entries<T>(collection: string) {
+    return this.documents<T>(collection, "entries", "SELECT id,value FROM documents WHERE collection=? ORDER BY rowid", collection);
+  }
+  recent<T>(collection: string, limit: number) {
+    return this.documents<T>(collection, "recent",
+      `SELECT id,value FROM documents WHERE rowid IN
+       (SELECT rowid FROM documents WHERE collection=? ORDER BY rowid DESC LIMIT ?) ORDER BY rowid`, collection, limit);
   }
   transaction<T>(work: () => T): T {
     if (this.db.isTransaction) return work();

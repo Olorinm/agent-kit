@@ -8,7 +8,7 @@ import { digest, encodeResult, newTask, statusMessage, terminal } from "./protoc
 export const cancelReceiptId = (turnId: string) => `cancel:${turnId}`;
 
 interface Claim { id: string; worker: string; revision: number; deferred?: boolean; }
-interface Work { task: Task; input: Message; source: ExecutionSource; revision: number; claim?: Claim; cancelRequested?: boolean; }
+export interface Work { task: Task; input: Message; source: ExecutionSource; revision: number; claim?: Claim; cancelRequested?: boolean; }
 interface Receipt { workId: string; revision: number; worker: string; actions: Record<string, unknown>; }
 export type WorkAction = "progress" | "defer" | "reply" | "need-input" | "fail" | "cancelled";
 export class WorkError extends Error {
@@ -80,7 +80,7 @@ export class CliWork implements ExecutionBackend {
     return full ? { ...task, artifacts: full } : task;
   }
   list(all = false) {
-    return this.store.entries<Work>("cli_work").map((r) => r.value)
+    return (all ? this.store.entries<Work>("cli_work") : this.store.work.open()).map((r) => r.value)
       .filter((w) => all || !terminal(w.task)).map((w) => this.view(w));
   }
   inspect(id: string) {
@@ -89,7 +89,7 @@ export class CliWork implements ExecutionBackend {
   }
   has(id: string): boolean { return Boolean(this.store.get("cli_work", id)); }
   private select(worker: string, id: string | undefined, pinContext: boolean, hostCompatibleOnly: boolean, blockedContexts?: ReadonlySet<string>, eligible?: (context: string, task: string) => boolean) {
-    const rows = this.store.entries<Work>("cli_work").map((r) => r.value)
+    const rows = this.store.work.open().map((r) => r.value)
       .filter((work) => !blockedContexts?.has(work.task.contextId));
     // Retrying a lost claim response with the same worker returns the existing assignment.
     const owned = rows.find((w) => w.claim?.worker === worker && !w.claim.deferred && !terminal(w.task));
@@ -188,7 +188,10 @@ export class CliWork implements ExecutionBackend {
       return work.task;
     });
   }
-  events(): Array<{ id: string; value: Task }> { return this.store.entries<Task>("cli_work_events"); }
+  events(): Array<{ id: string; value: Task }> {
+    return this.store.documents<Task>("cli_work_events", "pendingEvents",
+      "SELECT id,value FROM documents WHERE collection='cli_work_events' ORDER BY rowid");
+  }
   ack(id: string): void { this.store.delete("cli_work_events", id); }
   private change(work: Work, state: TaskState, text?: string): void {
     const message = text ? statusMessage(work.task, text) : undefined;

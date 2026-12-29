@@ -206,7 +206,7 @@ export class ConnectionConfiguration {
             "scope",
           );
         let hasRuns =
-          runtime.store.entries("communication_runs").length > 0;
+          runtime.store.runs.recent(1).length > 0;
         const executionCollections = ["communication_host", "execution_sessions", "communication_runs",
           "communication_run_events", "communication_tools"];
         let savedExecution: Array<{ collection: string; rows: Array<{ id: string; value: unknown }> }> | undefined;
@@ -240,7 +240,7 @@ export class ConnectionConfiguration {
             async (agent, runtime) => {
               signal?.throwIfAborted();
               hasRuns =
-                runtime.store.entries("communication_runs").length > 0;
+                runtime.store.runs.recent(1).length > 0;
               if (resetExecution) runtime.store.transaction(() => {
                 savedExecution = executionCollections.map(collection => ({ collection, rows: runtime.store.entries(collection) }));
                 for (const { collection, rows } of savedExecution) for (const { id } of rows) runtime.store.delete(collection, id);

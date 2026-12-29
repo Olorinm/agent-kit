@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { Message, SendMessageResponse, Task, TaskState, type SendMessageResult } from "@a2a-js/sdk";
 
-export const terminal = (task: Task): boolean => [TaskState.TASK_STATE_COMPLETED, TaskState.TASK_STATE_FAILED,
-  TaskState.TASK_STATE_CANCELED, TaskState.TASK_STATE_REJECTED].includes(task.status?.state ?? 0);
+export const terminalStates = [TaskState.TASK_STATE_COMPLETED, TaskState.TASK_STATE_FAILED,
+  TaskState.TASK_STATE_CANCELED, TaskState.TASK_STATE_REJECTED];
+export const terminal = (task: Task): boolean => terminalStates.includes(task.status?.state ?? 0);
 export const key = (...parts: string[]): string => JSON.stringify(parts);
 export const digest = (value: unknown): string => createHash("sha256").update(JSON.stringify(value) ?? "undefined").digest("hex");
 export function encodeResult(result: SendMessageResult): Record<string, unknown> {
