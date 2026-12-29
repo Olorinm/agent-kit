@@ -14,4 +14,4 @@ Read `README.md`, `docs/scope.md` and `docs/kernel-support.md` before changing p
 
 Runtime changes: run `npm test` and `npm run test:package` from `packages/host`. `AGENT_HOST_NATIVE_PROBE=1 npm run test:package` additionally uses a real Codex login and is opt-in.
 
-CI (`.github/workflows/ci-host.yml`) runs both commands on Linux and Windows.
+CI (`.github/workflows/ci-host.yml`) runs both commands on Linux. Windows runs `npm test` on every CI run and `npm run test:package` on tags, manual runs and changes to Host packaging inputs.

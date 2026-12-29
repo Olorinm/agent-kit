@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -405,4 +405,31 @@ describe("owner requests through the web API", () => {
     expect((await t.api(`${t.chat}`)).data.pendingCards).toBe(0);
 
   }, 30_000);
+});
+
+
+it("past cards stay eligible for expiry but only future cards schedule the next dispatch", async () => {
+  const h = await setup();
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    h.sessions.request(approval("past", { expiresAt: soon(200) }));
+    h.sessions.request(approval("future", { expiresAt: soon(5000) }));
+    clock.mockReturnValue(now + 200);
+    expect(h.ledger.overdueCards()).toHaveLength(1);
+    expect(h.ledger.nextDeadline()).toBe(now + 5000);
+  } finally { clock.mockRestore(); }
+});
+
+it("an expiry that repeatedly throws cannot turn the dispatch loop into a 1 ms timer", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const fixture = await service(cleanup);
+    const core = fixture.extension().communication!;
+    const expiry = vi.spyOn(core.ledger, "overdueCards").mockImplementation(() => { throw Error("failed expiry"); });
+    vi.spyOn(core, "nextDeadline").mockImplementation(() => Date.now() - 1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(expiry.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(expiry.mock.calls.length).toBeLessThanOrEqual(5);
+  } finally { vi.restoreAllMocks(); vi.useRealTimers(); }
 });

@@ -250,10 +250,15 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
   let loops: Promise<void>[] = [];
   const loop = async (operation: () => Promise<void>, interval: number, wake: ReturnType<typeof createWake>, deadline?: () => number) => {
     while (!controller.signal.aborted) {
-      try { await operation(); } catch { /* Durable records remain pending; status exposes channel/Host failures. */ }
-      if (controller.signal.aborted) break;
       let ms = interval;
-      try { if (deadline) ms = Math.min(ms, Math.max(1, deadline() - Date.now())); } catch { /* Retry on the normal timer. */ }
+      try {
+        await operation();
+        if (!controller.signal.aborted && deadline) ms = Math.min(ms, Math.max(1, deadline() - Date.now()));
+      } catch {
+        // A failed expiry can leave the same overdue card pending. Retry on the normal
+        // timer or a new notification, never on that failed operation's stale deadline.
+      }
+      if (controller.signal.aborted) break;
       await wake.wait(ms);
     }
   };

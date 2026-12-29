@@ -154,9 +154,14 @@ Every environment's workload is that `command`, with `{port}` replaced by a free
 A native profile with a nonempty `hostVersion` opts into handoff on macOS and Linux. The command must
 serve Agent Host on loopback with `host.json` and `token` in the environment directory. On a managed
 restart, call `closeWorkloads("restart")` before exiting. A new provider uses `httpEndpoint()` to verify
-the saved PID, command, process start time if present, connected socket owner and authenticated health.
-It verifies the accepted socket before sending any bearer. An unverified survivor stays unavailable.
-An older receipt can be adopted if its command records the port and all applicable checks pass.
+the saved PID, command, port, process start, connected socket owner and authenticated health.
+Linux records the boot ID and process start ticks. macOS records the start time in UTC with the C locale.
+The provider verifies the accepted socket before sending any bearer. A pre-handoff receipt with only
+a PID and command supports stopping the matching workload and starting a fresh one, never adoption.
+A conflicting legacy wall-clock stamp blocks automatic adoption. Explicit resume or shutdown can
+migrate it only after verifying the private working directory and rechecking the command and process
+identity. A conflicting Linux boot ID or start tick cannot be overridden. Explicit resume may replace
+a verified unresponsive Host. Pass `repairUnhealthyHost: false` for automatic reconciliation.
 
 A changed version, command or configuration sets `hostUpdatePending` on `info()`. The caller should
 drain all users of that Host before pause and resume. Explicit shutdown uses `closeWorkloads("stop")`

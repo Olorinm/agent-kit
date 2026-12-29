@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { startTicks } from "../dist/native.js";
 import { createNativeProvider, loadConfiguration } from "../dist/index.js";
 
 // The workload: answers on the port it was given with its directory and one variable, and ends when asked to.
@@ -262,28 +263,78 @@ async function survivor(t) {
   return { next, id, pid, path, receipt };
 }
 
-test("Host birth time is UTC across time zones and ambiguous receipts are neither removed nor replaced", unixHost, async t => {
+test("Linux start ticks use field 22 even with parentheses, spaces and newlines in comm", () => {
+  const fields = Array.from({ length: 18 }, (_, i) => String(i + 4));
+  assert.equal(startTicks(`47 (worker ) (with\nspaces)) S ${fields.join(" ")} 99999999999999999 23`), "99999999999999999");
+  assert.throws(() => startTicks("47 (truncated) S 4"), /invalid_process_stat/);
+});
+
+test("Host birth identity survives time zones and ambiguous receipts require explicit proof", unixHost, async t => {
   const { execFileSync } = await import("node:child_process");
   const tz = process.env.TZ;
   try {
     process.env.TZ = "Asia/Shanghai";
     const { next, pid, id, path, receipt } = await survivor(t);
     process.env.TZ = "America/New_York";
-    const start = TZ => execFileSync("/bin/ps", ["-p", String(pid), "-o", "lstart="],
-      { env: { TZ, LC_ALL: "C" }, encoding: "utf8" }).trim();
-    assert.equal(receipt.started, start("UTC"));
+    const start = TZ => execFileSync(existsSync("/bin/ps") ? "/bin/ps" : "ps", ["-p", String(pid), "-o", "lstart="],
+      { env: { PATH: process.env.PATH, TZ, LC_ALL: "C" }, encoding: "utf8" }).trim();
+    if (process.platform === "linux") {
+      const ticks = startTicks(await readFile(`/proc/${pid}/stat`, "utf8"));
+      assert.ok(receipt.started.startsWith("linux:") && receipt.started.endsWith(":" + ticks));
+    } else assert.equal(receipt.started, start("UTC"));
     try {
-      for (const started of [start("Asia/Shanghai"), undefined]) {
+      for (const started of [start("Asia/Shanghai"), undefined, "linux:other-boot:1"]) {
         const text = JSON.stringify({ ...receipt, started });
         await writeFile(path, text);
         await assert.rejects(next.httpEndpoint(id, 37420), /Cannot verify/);
-        await assert.rejects(next.resume(id), /Cannot verify/);
+        await assert.rejects(next.resume(id, undefined, { repairUnhealthyHost: false }), /Cannot verify/);
+        if (started === "linux:other-boot:1") await assert.rejects(next.resume(id), /Cannot verify/);
+        assert.equal((await next.list())[0].state, "unknown");
         assert.equal(await readFile(path, "utf8"), text);
         assert.ok(alive(pid));
       }
     } finally { await writeFile(path, JSON.stringify(receipt)); }
     assert.equal((await answer(next, id)).pid, pid);
   } finally { if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz; }
+});
+
+test("a pre-handoff PID/command receipt can be stopped and upgraded without a duplicate Host", unixHost, async t => {
+  const { next, pid, id, path, receipt } = await survivor(t);
+  await writeFile(path, JSON.stringify({ pid, command: receipt.command }));
+  assert.equal((await next.list())[0].state, "unknown");
+  await next.resume(id);
+  assert.equal(await gone(pid), true);
+  const replacement = (await answer(next, id)).pid;
+  assert.notEqual(replacement, pid);
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  assert.ok(saved.started && saved.port);
+  await next.closeWorkloads("restart");
+  await writeFile(path, JSON.stringify({ pid: replacement, command: saved.command }));
+  await next.closeWorkloads("stop");
+  assert.equal(await gone(replacement), true);
+});
+
+test("explicit recovery checks the working directory and re-stamps a healthy legacy Host in place", unixHost, async t => {
+  const { next, pid, id, path, receipt } = await survivor(t);
+  const text = JSON.stringify({ ...receipt, started: "Mon Jan  1 00:00:00 2001" });
+  await writeFile(path, text);
+  await assert.rejects(next.httpEndpoint(id, 37420), /Cannot verify/);
+  assert.equal(await readFile(path, "utf8"), text);
+  assert.equal((await next.resume(id)).state, "running");
+  assert.equal((await answer(next, id)).pid, pid);
+  assert.equal(JSON.parse(await readFile(path, "utf8")).started, receipt.started);
+});
+
+test("recovery refuses a matching PID and command rooted in another environment", unixHost, async t => {
+  const own = await survivor(t), foreign = await survivor(t);
+  const text = JSON.stringify({ ...foreign.receipt, started: undefined });
+  await writeFile(own.path, text);
+  try {
+    await assert.rejects(own.next.resume(own.id), /Cannot verify/);
+    await assert.rejects(own.next.pause(own.id), /Cannot verify/);
+    assert.equal(await readFile(own.path, "utf8"), text);
+    assert.ok(alive(foreign.pid));
+  } finally { await writeFile(own.path, JSON.stringify(own.receipt)); }
 });
 
 test("a busy Host can accept the original connection after the first peer probe", unixHost, async t => {
@@ -314,4 +365,28 @@ test("adoption leaves a hung Host intact and explicit resume replaces only its v
     assert.equal(await gone(pid), true);
     assert.notEqual((await answer(next, id)).pid, pid);
   } finally { if (alive(pid)) process.kill(pid, "SIGCONT"); }
+});
+
+test("stop starts every Host shutdown before waiting and reports failures only after draining", async t => {
+  const { provider, create } = await fixture(t);
+  const ids = await Promise.all([create(), create()]);
+  const stopped = [], gate = Promise.withResolvers();
+  const stop = provider.stop.bind(provider);
+  const stub = t.mock.method(provider, "stop", async id => {
+    stopped.push(id);
+    if (stopped.length === 1) await gate.promise;
+    else throw new Error("host unavailable");
+    await stop(id);
+  });
+  let settled = false;
+  const result = assert.rejects(provider.closeWorkloads("stop"), /host unavailable/).finally(() => { settled = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  try {
+    assert.deepEqual(stopped.sort(), ids.sort());
+    assert.equal(settled, false);
+  } finally {
+    gate.resolve();
+    await result;
+    stub.mock.restore();
+  }
 });

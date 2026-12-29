@@ -4,7 +4,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { nativeHealth } from "./native-health.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -34,11 +34,20 @@ export function createNativeProvider(options: NativeProviderOptions): Environmen
 }
 
 interface Stored { template: string; metadata: Record<string, string>; env: Record<string, string>; paused: boolean }
-interface Receipt { pid: number; command: string; port: number; started?: string; version?: string; configHash?: string }
+interface Receipt { pid: number; command: string; port?: number; started?: string; version?: string; configHash?: string }
 interface Workload { pid: number; port: number; owned?: { child: ChildProcess; exited: Promise<void> }; update?: boolean }
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const FILE_LIMIT = 16 * 1024 * 1024;
 const run = promisify(execFile);
+const ps = existsSync("/bin/ps") ? "/bin/ps" : "ps";
+
+/** The comm field can itself contain spaces and closing parentheses. Field 3 is state. */
+export function startTicks(stat: string) {
+  const end = stat.lastIndexOf(")");
+  const ticks = stat.slice(end + 1).trim().split(/\s+/)[22 - 3];
+  if (end < 0 || !ticks || !/^\d+$/.test(ticks)) throw new Error("invalid_process_stat");
+  return ticks;
+}
 function strings(value: Record<string, string> = {}, code: string) {
   const entries = value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : undefined;
   if (!entries || entries.length > 64 || entries.some(([k, v]) => typeof v !== "string" || !k || k.length > 256 || v.length > 8192 || /[=\0]/.test(k) || v.includes("\0")))
@@ -127,30 +136,55 @@ class NativeProvider implements EnvironmentProvider {
     return existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : undefined;
   }
   private async started(pid: number) {
-    return (await run("/bin/ps", ["-p", String(pid), "-o", "lstart="], { env: { LC_ALL: "C", TZ: "UTC" } })).stdout.trim();
+    if (process.platform === "linux") {
+      const [boot, stat] = await Promise.all([readFile("/proc/sys/kernel/random/boot_id", "utf8"), readFile(`/proc/${pid}/stat`, "utf8")]);
+      return `linux:${boot.trim()}:${startTicks(stat)}`;
+    }
+    const result = await run(ps, ["-p", String(pid), "-o", "lstart="], { env: { PATH: process.env.PATH, LC_ALL: "C", TZ: "UTC" } });
+    const time = result.stdout.trim();
+    if (!time) throw Error("missing_process_start");
+    return time;
   }
-  /** A read-only probe. Never signal a reused PID or treat a failed process inspection as proof of exit. */
-  private async leftover(id: string) {
+  private async commandMatches(pid: number, command: string) {
+    return (await run(ps, ["-ww", "-p", String(pid), "-o", "command="])).stdout.trim() === command;
+  }
+  /** For old wall-clock receipts, require the private working directory and a stable
+   * new process identity before re-stamping. Never override a mismatched Linux tick. */
+  private async migrateStart(id: string, receipt: Receipt, observed: string) {
+    const { pid, command, started } = receipt;
+    if (started !== undefined && !/^[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(started)) return false;
+    const cwd = process.platform === "linux" ? await realpath(`/proc/${pid}/cwd`)
+      : (await run("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { timeout: 3000 }))
+        .stdout.split("\n").find(line => line.startsWith("n"))?.slice(1);
+    if (!cwd || await realpath(cwd) !== await realpath(this.directory(id)) ||
+        !await this.commandMatches(pid, command) || await this.started(pid) !== observed) return false;
+    const current = this.receipt(id);
+    if (current.pid !== pid || current.command !== command || current.started !== started) return false;
+    this.saveReceipt(id, { ...current, started: observed });
+    return true;
+  }
+  /** Never signal a reused PID or treat a failed process inspection as proof of exit. */
+  private async leftover(id: string, intent?: { repair: boolean }) {
     const file = join(this.home(id), "workload.json");
     if (!existsSync(file)) return;
-    const { pid, command, started } = this.receipt(id);
+    const receipt = this.receipt(id);
+    const { pid, command, started } = receipt;
     if (!Number.isInteger(pid) || pid <= 1 || !command) throw new EnvironmentError("workload_unavailable", "Invalid workload record.");
     if (!alive(pid)) return;
     try {
       if (process.platform !== "win32") {
-        const actual = await run(existsSync("/bin/ps") ? "/bin/ps" : "ps", ["-ww", "-p", String(pid), "-o", "command="]);
-        const matches = actual.stdout.trim() === command;
-        if (matches && !started && !this.hostVersion) return pid;
-        if (matches && started && started === await this.started(pid)) return pid;
-        // Only a different command with a different birth time proves PID reuse.
-        // A matching command with an old local-time receipt is ambiguous: keep it.
-        if (!matches && (!started || started !== await this.started(pid))) return;
+        const matches = await this.commandMatches(pid, command);
+        // Before handoff, receipts contained only PID and command. Preserve their stop semantics.
+        if (started === undefined && receipt.version === undefined) return matches ? pid : undefined;
+        const observed = await this.started(pid);
+        if (matches && (started === observed || (intent?.repair && await this.migrateStart(id, receipt, observed)))) return pid;
+        if (!matches && started !== observed) return;
       }
     } catch { if (!alive(pid)) return; }
     throw new EnvironmentError("workload_unavailable", "Cannot verify the previous workload.");
   }
   private async stopLeftover(id: string, expected?: number) {
-    const pid = await this.leftover(id);
+    const pid = await this.leftover(id, { repair: true });
     if (expected !== undefined && pid !== expected)
       throw new EnvironmentError("workload_unavailable", "Native Host changed before recovery.");
     if (pid) {
@@ -171,14 +205,19 @@ class NativeProvider implements EnvironmentProvider {
   }
   private async start(id: string, stored: Stored, intent: { repair: boolean }): Promise<Workload> {
     if (this.hostVersion) {
-      const pid = await this.leftover(id);
+      const pid = await this.leftover(id, intent);
       const known = this.workloads.get(id);
       if (known && known.pid !== pid && alive(known.pid))
         throw new EnvironmentError("workload_unavailable", "Cannot verify the current native Host.");
-      if (pid) {
+      if (pid && this.receipt(id).started === undefined) {
+        // A pre-handoff workload cannot be adopted or receive a bearer.
+        await this.stopLeftover(id, pid);
+        this.workloads.delete(id);
+        this.ended.delete(id);
+      } else if (pid) {
         const old = this.receipt(id);
-        const port = old.port ?? Number(/ --port (\d+) /.exec(old.command)?.[1]);
-        if (old.pid !== pid || !old.started || !Number.isInteger(port) || port < 1 || port > 65535)
+        const port = old.port;
+        if (old.pid !== pid || !old.started || port === undefined || !Number.isInteger(port) || port < 1 || port > 65535)
           throw new EnvironmentError("workload_unavailable", "Could not verify the existing native Host.");
         const healthy = await nativeHealth(pid, port, join(this.directory(id), "token"));
         if (await this.leftover(id) !== pid)
@@ -297,8 +336,8 @@ class NativeProvider implements EnvironmentProvider {
     const found = { provider: this.id, id, template: stored.template, metadata: stored.metadata, directory: this.directory(id) };
     if (stored.paused) return { ...found, state: "paused" };
     if (!this.workloads.has(id)) {
-      if (!this.starting.has(id) && !this.ended.has(id) && await this.leftover(id)) return { ...found, state: "unknown" };
-      return { ...found, state: this.workloads.has(id) ? "running" : "unknown" };
+      // Listing must remain possible even when a survivor needs explicit recovery.
+      return { ...found, state: "unknown" };
     }
     const workload = this.workloads.get(id)!;
     if (!workload.owned && !alive(workload.pid)) return { ...found, state: "unknown" };

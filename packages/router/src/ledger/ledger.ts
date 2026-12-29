@@ -574,8 +574,9 @@ export class AgentLedger {
     return this.rows(`SELECT * FROM ledger_cards WHERE ${column}=? AND status='pending' ORDER BY updated_at`, value).map(cardRow);
   }
   nextDeadline() {
-    const card = this.row("SELECT min(deadline_at) AS due FROM ledger_cards WHERE status='pending' AND source='product' AND answer_key IS NULL");
-    const delivery = this.row("SELECT min(next_at) AS due FROM ledger_deliveries WHERE status='queued' AND next_at>?", Date.now());
+    const now = Date.now();
+    const card = this.row("SELECT min(deadline_at) AS due FROM ledger_cards WHERE status='pending' AND source='product' AND answer_key IS NULL AND deadline_at>?", now);
+    const delivery = this.row("SELECT min(next_at) AS due FROM ledger_deliveries WHERE status='queued' AND next_at>?", now);
     return Math.min(Number(card?.due ?? Infinity), Number(delivery?.due ?? Infinity));
   }
   /** Unanswered product cards whose deadline has passed (ADR 20.3); cards of a run close with their call. */
