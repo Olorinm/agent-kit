@@ -253,7 +253,7 @@ export class TaskStore {
       .run(runtimeId, data, runtimeId);
     this.db.prepare("DELETE FROM native_events WHERE runtime_id=? AND sequence <= (SELECT MAX(sequence)-? FROM native_events WHERE runtime_id=?)")
       .run(runtimeId, this.eventLimit, runtimeId);
-    this.changes?.notify(runtimeId, true, true);
+    if (method === "chat" && params.state === "final") this.changes?.notify(runtimeId, true, true);
   }
   nativeEvents(runtimeId: string, after: number, limit: number, expectedEpoch?: string, sessionId?: string) {
     let epoch = this.db.prepare("SELECT epoch FROM native_event_logs WHERE runtime_id=?").get(runtimeId)?.epoch;

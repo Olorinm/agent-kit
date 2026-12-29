@@ -221,10 +221,10 @@ export async function createChannelRuntime(agent: ManagedAgent, runtime: AgentRu
         if (!ready) { unsubscribe?.(); unsubscribe = undefined; return; }
         if (controller.signal.aborted || !host.changeWait || unsubscribe) return;
         const group = config.host!.binding ?? key(host.identity, config.host!.tokenFile!);
-        unsubscribe = (options.changes ?? new HostChanges()).subscribe(group, { http: host.http, wake(native) {
-          worker!.changed();
-          if (native) notify("native");
-        } });
+        unsubscribe = (options.changes ?? new HostChanges()).subscribe(group, {
+          http: host.http, runtimeId: config.host!.runtimeId,
+          wake: () => worker!.changed(), native: () => notify("native"),
+        });
       };
     }
   }

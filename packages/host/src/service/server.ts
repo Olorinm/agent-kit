@@ -985,7 +985,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
     throw error;
   }
   for (const runtime of runtimes.values()) {
-    if (runtime.native) runtime.native.onAppend = () => changes.notify(runtime.id, true, true);
+    if (runtime.native) runtime.native.onRelayChange = () => changes.notify(runtime.id, true, true);
   }
   for (const record of store.recovering.splice(0)) activate(getRuntime(record.runtimeId), record);
   const address = server.address();
@@ -1010,7 +1010,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
       if (closed) return closed;
       closing = true;
       changes.close();
-      for (const runtime of runtimes.values()) if (runtime.native) delete runtime.native.onAppend;
+      for (const runtime of runtimes.values()) if (runtime.native) delete runtime.native.onRelayChange;
       link?.close();
       closed = (async () => {
         const stopped = new Promise<void>((resolve, reject) =>

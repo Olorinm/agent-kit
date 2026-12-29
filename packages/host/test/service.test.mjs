@@ -1106,15 +1106,21 @@ test("session notifications survive restart and stay with an unambiguous bound s
   publish("unbound", "session/update", { text: "unrelated" });
   publish("first", "session/update", { text: "late" });
   publish("second", "session/update", { text: "other" });
+  assert.deepEqual(await h.api("/changes"), baseline);
+  publish("first", "chat", { state: "delta" });
+  assert.deepEqual(await h.api("/changes"), baseline);
+  publish("first", "chat", { state: "final", runId: "background", message: { text: "complete" } });
   const cursor = await h.api(`/changes?epoch=${baseline.epoch}&after=${baseline.version}&waitMs=1000`);
-  assert.equal(cursor.nativeVersion, baseline.nativeVersion + 2);
+  assert.equal(cursor.nativeVersion, baseline.nativeVersion + 1);
+  assert.equal(cursor.workVersion, baseline.workVersion);
+  assert.equal(cursor.nativeVersions.acp, cursor.nativeVersion);
   assert.ok(cursor.version > baseline.version);
-  assert.deepEqual((await page("first")).events.map(row => row.event.params.text), ["late"]);
+  assert.deepEqual((await page("first")).events.map(row => row.event.params.state ?? row.event.params.text), ["late", "delta", "final"]);
   await h.restart();
   assert.equal((await page("second")).events[0].event.params.text, "other");
   await run("alias");
   publish("first", "session/update", { text: "ambiguous" });
-  assert.deepEqual((await page("first")).events.map(row => row.event.params.text), ["late"]);
+  assert.deepEqual((await page("first")).events.map(row => row.event.params.state ?? row.event.params.text), ["late", "delta", "final"]);
 });
 
 test("workspace image tool output, steer receipts, conflicts and native reconciliation survive restart", async t => {
@@ -1184,7 +1190,8 @@ test("Host changes are versioned, wake on terminal, cancel on close and reset on
   const changed = wait(cursor);
   done.resolve();
   const next = await changed;
-  assert.deepEqual(next, { ...cursor, version: cursor.version + 1 });
+  assert.ok(next.workVersion > cursor.workVersion);
+  assert.deepEqual(next, { ...cursor, version: cursor.version + 1, workVersion: next.workVersion });
   assert.equal((await wait(cursor)).version, next.version);
   const pending = wait(next);
   await api("/health");

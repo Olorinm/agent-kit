@@ -2,8 +2,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { HostTransport } from "./host.js";
 
-const cursor = z.object({ epoch: z.string().min(1), version: z.number().int().nonnegative(), nativeVersion: z.number().int().nonnegative().optional() });
-interface Member { http: HostTransport; wake(native: boolean): void }
+const version = z.number().int().nonnegative();
+const cursor = z.object({ epoch: z.string().min(1), version, workVersion: version.optional(),
+  nativeVersion: version.optional(), nativeVersions: z.record(z.string(), version).optional() });
+interface Member { http: HostTransport; runtimeId: string; wake(): void; native(): void }
 interface Group { members: Set<Member>; controller: AbortController; source: Member }
 
 /** One outstanding request per Host binding, within one Router. Never use a removed member's credentials. */
@@ -35,9 +37,18 @@ export class HostChanges {
         const next = cursor.parse(await source.http.request("/v1/changes?" + query, { signal }));
         if (signal.aborted) return;
         if (!last || next.epoch !== last.epoch || next.version !== last.version) {
-          for (const member of members) member.wake(!last || next.epoch !== last.epoch || next.nativeVersion !== last.nativeVersion);
+          // Older hosts only expose the aggregate cursor. Keep their conservative wakeups.
+          const reset = !last || next.epoch !== last.epoch;
+          const work = reset || next.workVersion === undefined || next.workVersion !== last?.workVersion;
+          for (const member of members) {
+            if (work) member.wake();
+            const native = next.nativeVersions && last?.nativeVersions
+              ? next.nativeVersions[member.runtimeId] !== last.nativeVersions[member.runtimeId]
+              : next.nativeVersion !== last?.nativeVersion;
+            if (reset || native) member.native();
+          }
+          last = next;
         } else if (Date.now() - start < 1000) throw new Error("change_wait_unsupported");
-        last = next;
       } catch {
         if (signal.aborted) return;
         last = undefined;

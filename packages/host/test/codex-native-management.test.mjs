@@ -288,7 +288,7 @@ test("Codex negotiates JSON and errors per call while older calls use content it
   assert.deepEqual(wire.find(m => m.method === "thread/start").params.dynamicTools[0].outputSchema, outputSchema);
 });
 
-test("Codex native log appends wake the owner without a foreground run or client polling", async t => {
+test("Codex keeps streamed deltas in the native log but only status and completion wake the relay", async t => {
   const { client, url } = await setup(t);
   const changes = async (query = "") => {
     const result = await fetch(url + "/v1/changes" + query, { headers: { authorization: "Bearer native-test-secret-token" } });
@@ -296,10 +296,16 @@ test("Codex native log appends wake the owner without a foreground run or client
     return result.json();
   };
   const before = await changes();
+  await client.nativeRequest("codex", "thread/read", { threadId: "relay-stream" });
+  const log = await client.nativeEvents("codex", 0, 500);
+  assert.equal(log.events.filter(({ event }) => event.method === "item/agentMessage/delta").length, 300);
+  assert.deepEqual(await changes(), before);
   const wait = changes(`?epoch=${before.epoch}&after=${before.version}&waitMs=2000`);
-  await client.nativeRequest("codex", "thread/read", { threadId: "existing-native" });
+  await client.nativeRequest("codex", "thread/read", { threadId: "relay-complete" });
   const after = await wait;
-  assert.ok(after.nativeVersion > before.nativeVersion);
+  assert.equal(after.nativeVersion, before.nativeVersion + 2);
+  assert.equal(after.workVersion, before.workVersion);
+  assert.equal(after.nativeVersions.codex, after.nativeVersion);
   assert.ok(after.version > before.version);
   assert.deepEqual(await client.runs(), []);
 });

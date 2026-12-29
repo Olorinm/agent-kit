@@ -49,7 +49,10 @@ export interface CreateEnvironment {
   codexAuthUsers?: string[];
 }
 /** What a resume may change; an omitted field keeps what the provider has stored. An empty `modelAccounts` or `modelCredentials` removes it. */
-export type ResumeOptions = Pick<CreateEnvironment, "modelAccounts" | "modelCredentials" | "codexAuthUsers">;
+export type ResumeOptions = Pick<CreateEnvironment, "modelAccounts" | "modelCredentials" | "codexAuthUsers"> & {
+  /** Automatic reconciliation must not replace a surviving unresponsive native Host. */
+  repairUnhealthyHost?: boolean;
+};
 export interface ExecOptions {
   cwd?: string;
   env?: Record<string, string>;
@@ -60,7 +63,7 @@ export interface ExecOptions {
 }
 export interface OutputChunk { stream: "stdout" | "stderr"; text: string; bytes?: Uint8Array }
 /** Ephemeral server-side connection details. Never return headers to end users. */
-export interface HttpEndpoint { url: string; headers: Record<string, string> }
+export interface HttpEndpoint { url: string; headers: Record<string, string>; hostUpdatePending?: boolean }
 export interface FileEntry { path: string; size: number; mtimeMs: number }
 export interface ProviderCapabilities {
   automaticPause: boolean;

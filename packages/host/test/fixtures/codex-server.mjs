@@ -62,6 +62,14 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
       data: [...threads].map((id) => ({ id })),
       nextCursor: null,
     });
+  if (m.method === "thread/read" && p.threadId === "relay-stream") {
+    for (let i = 0; i < 300; i++)
+      notify("item/agentMessage/delta", { threadId: p.threadId, delta: "a" });
+  }
+  if (m.method === "thread/read" && p.threadId === "relay-complete") {
+    notify("thread/status/changed", { threadId: p.threadId, status: { type: "active" } });
+    finish(p.threadId, "done");
+  }
   if (m.method === "thread/read")
     return reply(m.id, {
       thread: {

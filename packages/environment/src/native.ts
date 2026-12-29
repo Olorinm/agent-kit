@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { EnvironmentError, required } from "./errors.js";
 import type {
-  CreateEnvironment, EnvironmentInfo, EnvironmentProvider, EnvironmentRef, ExecOptions, FileEntry, HttpEndpoint, OutputChunk,
+  CreateEnvironment, EnvironmentInfo, EnvironmentProvider, EnvironmentRef, ExecOptions, FileEntry, HttpEndpoint, OutputChunk, ResumeOptions,
 } from "./types.js";
 
 export interface NativeProviderOptions {
@@ -74,7 +74,7 @@ class NativeProvider implements EnvironmentProvider {
   private metadataGeneration = 0;
   private readonly destroying = new Set<string>();
   private readonly workloads = new Map<string, Workload>();
-  private readonly starting = new Map<string, Promise<Workload>>();
+  private readonly starting = new Map<string, { intent: { repair: boolean }; promise: Promise<Workload> }>();
   /** Workloads that ended without being asked to. They are started again by a resume only. */
   private readonly ended = new Set<string>();
   private readonly uncertain: ExecutionUncertainty;
@@ -127,7 +127,7 @@ class NativeProvider implements EnvironmentProvider {
     return existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : undefined;
   }
   private async started(pid: number) {
-    return (await run("/bin/ps", ["-p", String(pid), "-o", "lstart="], { env: { LC_ALL: "C" } })).stdout.trim();
+    return (await run("/bin/ps", ["-p", String(pid), "-o", "lstart="], { env: { LC_ALL: "C", TZ: "UTC" } })).stdout.trim();
   }
   /** A read-only probe. Never signal a reused PID or treat a failed process inspection as proof of exit. */
   private async leftover(id: string) {
@@ -139,15 +139,20 @@ class NativeProvider implements EnvironmentProvider {
     try {
       if (process.platform !== "win32") {
         const actual = await run(existsSync("/bin/ps") ? "/bin/ps" : "ps", ["-ww", "-p", String(pid), "-o", "command="]);
-        if (started && started !== await this.started(pid)) return;
-        if (actual.stdout.trim() === command) return pid;
-        if (!started) return;
+        const matches = actual.stdout.trim() === command;
+        if (matches && !started && !this.hostVersion) return pid;
+        if (matches && started && started === await this.started(pid)) return pid;
+        // Only a different command with a different birth time proves PID reuse.
+        // A matching command with an old local-time receipt is ambiguous: keep it.
+        if (!matches && (!started || started !== await this.started(pid))) return;
       }
     } catch { if (!alive(pid)) return; }
     throw new EnvironmentError("workload_unavailable", "Cannot verify the previous workload.");
   }
-  private async stopLeftover(id: string) {
+  private async stopLeftover(id: string, expected?: number) {
     const pid = await this.leftover(id);
+    if (expected !== undefined && pid !== expected)
+      throw new EnvironmentError("workload_unavailable", "Native Host changed before recovery.");
     if (pid) {
       for (const signal of ["SIGTERM", "SIGKILL"] as const) {
         if (!alive(pid) || await this.leftover(id) !== pid) break;
@@ -164,23 +169,37 @@ class NativeProvider implements EnvironmentProvider {
     try { return readFileSync(join(this.home(id), "workload.log"), "utf8").trim().split("\n").at(-1)?.slice(0, 300) || "no output"; }
     catch { return "no output"; }
   }
-  private async start(id: string, stored: Stored): Promise<Workload> {
+  private async start(id: string, stored: Stored, intent: { repair: boolean }): Promise<Workload> {
     if (this.hostVersion) {
       const pid = await this.leftover(id);
+      const known = this.workloads.get(id);
+      if (known && known.pid !== pid && alive(known.pid))
+        throw new EnvironmentError("workload_unavailable", "Cannot verify the current native Host.");
       if (pid) {
         const old = this.receipt(id);
         const port = old.port ?? Number(/ --port (\d+) /.exec(old.command)?.[1]);
-        if (old.pid !== pid || !Number.isInteger(port) || port < 1 || port > 65535 ||
-            !await nativeHealth(pid, port, join(this.directory(id), "token")) || await this.leftover(id) !== pid)
+        if (old.pid !== pid || !old.started || !Number.isInteger(port) || port < 1 || port > 65535)
           throw new EnvironmentError("workload_unavailable", "Could not verify the existing native Host.");
-        const update = old.version !== this.hostVersion || old.configHash !== this.configHash(id) ||
-          old.command !== this.command.map(part => part.replaceAll("{port}", String(port))).join(" ");
-        const adopted = { pid, port, update };
-        this.workloads.set(id, adopted);
-        return adopted;
+        const healthy = await nativeHealth(pid, port, join(this.directory(id), "token"));
+        if (await this.leftover(id) !== pid)
+          throw new EnvironmentError("workload_unavailable", "Native Host changed during verification.");
+        if (healthy) {
+          if (known?.pid === pid) return known;
+          const update = old.version !== this.hostVersion || old.configHash !== this.configHash(id) ||
+            old.command !== this.command.map(part => part.replaceAll("{port}", String(port))).join(" ");
+          const adopted = { pid, port, update };
+          this.workloads.set(id, adopted);
+          return adopted;
+        }
+        // Endpoint acquisition is observational. Only an explicit resume may replace a
+        // verified survivor that failed health, including one adopted earlier by this provider.
+        if (!intent.repair) throw new EnvironmentError("workload_unavailable", "Existing native Host is not responding.");
+        await this.stopLeftover(id, pid);
+        this.workloads.delete(id);
+        this.ended.delete(id);
       }
     }
-    await this.stopLeftover(id);
+    if (!this.hostVersion) await this.stopLeftover(id);
     const port = await freePort(), [command, ...args] = this.command.map(part => part.replaceAll("{port}", String(port)));
     const log = openSync(join(this.home(id), "workload.log"), "w", 0o600);
     let child: ChildProcess;
@@ -209,24 +228,28 @@ class NativeProvider implements EnvironmentProvider {
     return workload;
   }
   /** The workload of an environment that is not paused: the one that runs, or a new one after the provider restarted. */
-  private async running(id: string, stored: Stored) {
+  private async running(id: string, stored: Stored, repair = false) {
     if (this.closing || stored.paused) throw new EnvironmentError("environment_not_running", "Environment is not running.");
+    const inFlight = this.starting.get(id);
+    if (inFlight) {
+      // An explicit resume may arrive while a worker is already probing the same survivor.
+      if (repair) inFlight.intent.repair = true;
+      return inFlight.promise;
+    }
     const workload = this.workloads.get(id);
-    if (workload) {
+    if (workload && !(repair && this.hostVersion)) {
       if (workload.owned || alive(workload.pid)) return workload;
       this.workloads.delete(id);
       this.ended.add(id);
     }
     if (this.ended.has(id)) throw new EnvironmentError("workload_ended", "The workload ended by itself: " + this.lastOutput(id));
-    let pending = this.starting.get(id);
-    if (!pending) {
-      pending = this.start(id, stored).finally(() => this.starting.delete(id));
-      this.starting.set(id, pending);
-    }
-    return pending;
+    const intent = { repair };
+    const promise = this.start(id, stored, intent).finally(() => this.starting.delete(id));
+    this.starting.set(id, { intent, promise });
+    return promise;
   }
   private async stop(id: string) {
-    await this.starting.get(id)?.catch(() => {});
+    await this.starting.get(id)?.promise.catch(() => {});
     const workload = this.workloads.get(id);
     if (!workload) return;
     this.workloads.delete(id);
@@ -240,7 +263,7 @@ class NativeProvider implements EnvironmentProvider {
   }
   async closeWorkloads(mode: "restart" | "stop") {
     this.closing = true;
-    await Promise.allSettled(this.starting.values());
+    await Promise.allSettled([...this.starting.values()].map(entry => entry.promise));
     if (mode === "restart" && this.hostVersion) {
       for (const { owned } of this.workloads.values()) if (owned) children.delete(owned.child);
       this.workloads.clear();
@@ -286,11 +309,11 @@ class NativeProvider implements EnvironmentProvider {
     return Promise.all(ids.filter(id => { const stored = this.read(id); return stored && Object.entries(metadata).every(([k, v]) => stored.metadata[k] === v); })
       .map(id => this.info(id)));
   }
-  async resume(id: string) {
+  async resume(id: string, _seconds?: number, options?: ResumeOptions) {
     const stored = { ...this.existing(id), paused: false };
     this.save(id, stored);
     this.ended.delete(id);
-    await this.running(id, stored);
+    await this.running(id, stored, options?.repairUnhealthyHost !== false);
     return this.info(id);
   }
   async pause(id: string) {
@@ -329,7 +352,9 @@ class NativeProvider implements EnvironmentProvider {
       } finally { await file.close(); }
       if (this.destroying.has(id)) throw new EnvironmentError("environment_not_running", "Environment is not running.");
       if (generation !== this.metadataGeneration) continue;
-      return { url: `http://127.0.0.1:${(await this.running(id, stored)).port}`, headers: {} };
+      const workload = await this.running(id, stored);
+      return { url: `http://127.0.0.1:${workload.port}`, headers: {},
+        ...(this.hostVersion && { hostUpdatePending: !!workload.update }) };
     }
   }
   /** Runs a command on this machine, in the environment's directory unless `cwd` names another. `node` is the provider's own. */

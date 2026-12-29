@@ -241,3 +241,77 @@ test("handoff proves the connected peer before sending a bearer and adopts a leg
   await next.closeWorkloads("stop");
   assert.equal(await gone(pid), true);
 });
+
+const unixHost = { skip: !["linux", "darwin"].includes(process.platform) };
+async function survivor(t) {
+  const f = await fixture(t, { hostVersion: "v1", stopTimeoutMs: 150 });
+  await writeFile(join(f.base, "workload.cjs"), `
+    require("node:http").createServer((req, res) => {
+      res.end(JSON.stringify({ ok: req.headers.authorization === "Bearer fixture", protocolVersion: 1, pid: process.pid }));
+    }).listen(Number(process.argv[2]), "127.0.0.1");
+  `);
+  const id = await f.create();
+  const { directory } = await f.provider.info(id);
+  await f.provider.writeFile(id, join(directory, "token"), "fixture");
+  const { pid } = await answer(f.provider, id);
+  const path = join(f.root, id, "workload.json");
+  const receipt = JSON.parse(await readFile(path, "utf8"));
+  await f.provider.closeWorkloads("restart");
+  const next = f.make();
+  t.after(async () => next.closeWorkloads("stop"));
+  return { next, id, pid, path, receipt };
+}
+
+test("Host birth time is UTC across time zones and ambiguous receipts are neither removed nor replaced", unixHost, async t => {
+  const { execFileSync } = await import("node:child_process");
+  const tz = process.env.TZ;
+  try {
+    process.env.TZ = "Asia/Shanghai";
+    const { next, pid, id, path, receipt } = await survivor(t);
+    process.env.TZ = "America/New_York";
+    const start = TZ => execFileSync("/bin/ps", ["-p", String(pid), "-o", "lstart="],
+      { env: { TZ, LC_ALL: "C" }, encoding: "utf8" }).trim();
+    assert.equal(receipt.started, start("UTC"));
+    try {
+      for (const started of [start("Asia/Shanghai"), undefined]) {
+        const text = JSON.stringify({ ...receipt, started });
+        await writeFile(path, text);
+        await assert.rejects(next.httpEndpoint(id, 37420), /Cannot verify/);
+        await assert.rejects(next.resume(id), /Cannot verify/);
+        assert.equal(await readFile(path, "utf8"), text);
+        assert.ok(alive(pid));
+      }
+    } finally { await writeFile(path, JSON.stringify(receipt)); }
+    assert.equal((await answer(next, id)).pid, pid);
+  } finally { if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz; }
+});
+
+test("a busy Host can accept the original connection after the first peer probe", unixHost, async t => {
+  const { next, id, pid } = await survivor(t);
+  process.kill(pid, "SIGSTOP");
+  const resume = setTimeout(() => process.kill(pid, "SIGCONT"), 300);
+  try {
+    const endpoint = await next.httpEndpoint(id, 37420);
+    assert.equal((await (await fetch(endpoint.url)).json()).pid, pid);
+  } finally {
+    clearTimeout(resume);
+    if (alive(pid)) process.kill(pid, "SIGCONT");
+  }
+});
+
+test("adoption leaves a hung Host intact and explicit resume replaces only its verified PID", unixHost, async t => {
+  const { next, id, pid, path, receipt } = await survivor(t);
+  process.kill(pid, "SIGSTOP");
+  try {
+    await assert.rejects(next.httpEndpoint(id, 37420), { code: "workload_unavailable" });
+    assert.ok(alive(pid));
+    assert.deepEqual(JSON.parse(await readFile(path, "utf8")), receipt);
+    // An automatic reconciliation already waiting for this same Host must not swallow
+    // the owner's explicit request, or launch a second replacement.
+    const automatic = next.resume(id, undefined, { repairUnhealthyHost: false });
+    const explicit = next.resume(id);
+    assert.deepEqual((await Promise.all([automatic, explicit])).map(info => info.state), ["running", "running"]);
+    assert.equal(await gone(pid), true);
+    assert.notEqual((await answer(next, id)).pid, pid);
+  } finally { if (alive(pid)) process.kill(pid, "SIGCONT"); }
+});

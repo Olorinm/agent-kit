@@ -3,14 +3,20 @@ import { randomUUID } from "node:crypto";
 class Scope {
   version = 0;
   nativeVersion = 0;
+  workVersion = 0;
+  readonly nativeVersions = new Map<string, number>();
   timer?: NodeJS.Timeout;
   readonly waiting = new Set<() => void>();
-  notify(stream = false, native = false) {
-    if (native) this.nativeVersion++;
+  notify(stream = false, nativeRuntime?: string) {
+    if (nativeRuntime) this.nativeVersions.set(nativeRuntime, ++this.nativeVersion);
+    else this.workVersion++;
     if (stream) {
-      this.timer ??= setTimeout(() => this.notify(), 100).unref();
+      this.timer ??= setTimeout(() => this.flush(), 100).unref();
       return;
     }
+    this.flush();
+  }
+  private flush() {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.version++;
@@ -32,7 +38,7 @@ export class HostChanges {
   }
   notify(runtime: string, stream = false, native = false) {
     if (this.closed) return;
-    this.owner.notify(stream, native);
+    this.owner.notify(stream, native ? runtime : undefined);
     if (!native) this.scope(runtime).notify(stream);
   }
   async wait(runtime: string | undefined, epoch: string | null, after: number, ms: number, signal?: AbortSignal) {
@@ -52,7 +58,9 @@ export class HostChanges {
         scope.waiting.add(finish);
       });
     }
-    return { epoch: this.epoch, version: scope.version, ...(!runtime && { nativeVersion: scope.nativeVersion }) };
+    return { epoch: this.epoch, version: scope.version, ...(!runtime && {
+      workVersion: scope.workVersion, nativeVersion: scope.nativeVersion, nativeVersions: Object.fromEntries(scope.nativeVersions),
+    }) };
   }
   close() {
     this.closed = true;

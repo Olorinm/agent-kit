@@ -28,11 +28,14 @@ export class CodexNativeBridge {
   private readonly records = new Map<string, NativeRequestRecord>();
   private readonly pending = new Map<string, (result?: JsonValue, error?: Error) => void>();
   constructor(private readonly connect: () => Promise<CodexAppServerClient>, readonly policy: CodexNativeAccess) {}
-  onAppend?: () => void;
+  onRelayChange?: () => void;
   private append(event: JsonValue) {
     this.log.push({ sequence: ++this.sequence, event: structuredClone(event) });
     while (this.log.length > (this.policy.eventLimit ?? 2000)) this.log.shift();
-    this.onAppend?.();
+    // Keep the lossless administrative log. The relay reads activity and completed
+    // turns, never text deltas, callbacks or individual tool updates.
+    if (event && typeof event === "object" && !Array.isArray(event) && event.type === "notification" &&
+        (event.method === "thread/status/changed" || event.method === "turn/completed")) this.onRelayChange?.();
   }
   get attached() { return Boolean(this.client && !this.client.isClosed()); }
   attach(client: CodexAppServerClient) {
