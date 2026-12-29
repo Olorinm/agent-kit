@@ -3,16 +3,27 @@ import type { HostCall, HostPort } from "../execution/host.js";
 import type { HostTool, HostToolResult } from "../execution/tools.js";
 import type { CommunicationCore } from "./core.js";
 import type { MediaContent } from "./types.js";
-const argumentsSchema = z.object({
-  operation: z.enum(["capabilities", "message", "send", "delivery", "native", "body"]), text: z.string().max(100_000).optional(), html: z.string().max(100_000).optional(), deliveryId: z.string().optional(),
-  bodyRef: z.string().optional(), offset: z.number().int().nonnegative().optional(),
-  files: z.array(z.object({ path: z.string(), name: z.string(), mediaType: z.string() }).strict()).max(30).optional(),
-  card: z.record(z.string(), z.unknown()).optional(), nativeOperation: z.string().optional(), args: z.record(z.string(), z.unknown()).optional(),
-}).strict();
+const argumentsSchema = z.strictObject({
+  operation: z.enum(["capabilities", "message", "send", "delivery", "native", "body"]),
+  text: z.string().max(100_000).optional().describe("Message text or fallback for rich content."),
+  html: z.string().max(100_000).optional().describe("HTML when supported."),
+  deliveryId: z.string().optional().describe("ID returned by send."),
+  bodyRef: z.string().optional().describe("Content reference from message."),
+  offset: z.int().nonnegative().optional().describe("Previous body page's nextOffset."),
+  files: z.array(z.strictObject({ path: z.string(), name: z.string(), mediaType: z.string() })).max(30).optional()
+    .describe("Workspace files, display names and MIME types. 30 MiB total."),
+  card: z.record(z.string(), z.unknown()).optional().describe("Interactive card supported by this channel."),
+  nativeOperation: z.string().optional().describe("Operation advertised by capabilities."),
+  args: z.record(z.string(), z.unknown()).optional().describe("Arguments for nativeOperation."),
+});
+const inputSchema = z.toJSONSchema(argumentsSchema, { io: "input", override({ jsonSchema }) {
+  if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) delete jsonSchema.maximum;
+} });
+delete inputSchema.$schema;
 export class ChannelTools {
   readonly definition: HostTool = { name: "channel", timeoutMs: 180_000,
     description: "Current conversation. Check capabilities and nativeArguments first. message reads the received message. body reads bodyRef with offset=nextOffset until null. send queues text, HTML, cards or workspace files. Check deliveryId with delivery. Only state=accepted confirms submission. native calls an advertised operation. Never automatically repeat an operation with an uncertain outcome.",
-    inputSchema: z.toJSONSchema(argumentsSchema) };
+    inputSchema };
   constructor(readonly core: CommunicationCore, readonly host: HostPort) {}
   async execute(call: HostCall): Promise<HostToolResult> {
     const parsed = argumentsSchema.safeParse(call.input);

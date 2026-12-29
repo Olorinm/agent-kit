@@ -837,7 +837,8 @@ export class HostWorker {
         const code = known ?? (read ? "channel_read_failed" : "tool_execution_unknown");
         receipt = { hash, phase: notRun ? "completed" : "uncertain", result: { success: false, contentItems: [{ type: "inputText",
           text: JSON.stringify({ error: code, outcome: notRun ? "not_run" : "unknown",
-            ...(!notRun && { instruction: "Inspect the outcome before attempting another write." }) }) }] } };
+            instruction: notRun ? "Check channel capabilities and the referenced resource before retrying."
+              : "Inspect the outcome before attempting another write." }) }] } };
       }
       this.store.set("communication_tools", id, receipt);
     } else if (receipt.phase === "executing") {
