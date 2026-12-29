@@ -126,6 +126,7 @@ export const runSchema = z
     outcome: outcomeSchema.optional(),
     answer: z.string(),
     segments: z.array(z.object({ id: z.string(), text: z.string(), phase: z.literal("final_answer").optional() })).optional(),
+    compacted: z.boolean().optional(),
     outputAttachmentIds: outputIdsSchema.optional(),
     outputAvailable: z.boolean(),
     sequence: z.number().int().nonnegative(),

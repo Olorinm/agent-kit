@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { steerChannel } from "./steer.js";
+import { steerRun, type Dispatch } from "./steer.js";
 import { RunSummaryBuilder, type RunSummary } from "./run-summary.js";
 import { APPROVAL_BY_BUTTON, APPROVAL_ELSEWHERE, interaction } from "../communication/interaction.js";
 import type { ChannelInput, CommunicationCore } from "../communication/core.js";
@@ -130,6 +130,7 @@ export class HostWorker {
       if (!this.connected) { await this.host.connect(); this.connected = true; }
       // Planned card answers whose Host call did not complete (ADR 16.1 step 6) are resolved again.
       await this.control?.reresolve().catch(() => undefined);
+      await this.control?.reconcileSteers().catch(() => undefined);
       for (const binding of uncertain) if (binding.error !== "host_outcome_unknown" && binding.requestKey && this.host.findRun && this.host.supportsRunLookup !== false && !this.observing.has(binding.claimId)) {
         this.launch(binding.claimId, async () => {
           const found = await this.host.findRun!(this.session(binding.contextId).runtimeId, binding.requestKey!);
@@ -335,9 +336,11 @@ export class HostWorker {
           if (savedSession.fresh) {
             this.ledger(ledger => {
               const turn = ledger.turn(claim.id);
-              if (turn) ledger.append(turn.sessionKey, { kind: "message", role: "assistant", senderType: "agent",
-                senderId: this.agentId, idempotencyKey: "fresh:" + sessionId,
-                body: { text: "已开启新的内核会话，聊天记录已保留。" } });
+              // Renewal changes the native session within this window. Resetting the ledger here
+              // would detach the already queued input and split the product's searchable history.
+              if (turn) ledger.append(turn.sessionKey, { kind: "window", role: "system", senderType: "system",
+                senderId: "router", turnId: claim.id, idempotencyKey: "fresh:" + sessionId,
+                body: { window: turn.window, reason: "migration" } });
             });
             delete savedSession.fresh;
             this.store.set("execution_sessions", claim.contextId, savedSession);
@@ -348,6 +351,8 @@ export class HostWorker {
           const withTools = !restricted && Boolean(this.tools) && savedSession.channelTools !== false && (authored ? savedSession.channelTools ?? channelAllowed : channelAllowed);
           if (savedSession.channelTools === undefined && (channelAllowed || authored))
             this.store.set("execution_sessions", claim.contextId, { ...savedSession, channelTools: withTools });
+          const origin = this.communication?.ledger.turn(claim.id)?.originEventId;
+          const duplicate = origin && this.communication?.ledger.event(origin)?.body.possibleDuplicate === true;
           const admission = authored?.admission ?? this.options.admission?.(claim.contextId, claim.id);
           const delivered = admission && admission.kind !== "owner" && authored?.mode !== "compact"
             ? await this.deliveryInput(runtimeId, input, admission, authored?.inputItems, authored?.sender, authored?.json) : undefined;
@@ -379,7 +384,7 @@ export class HostWorker {
               // The model sees the product's per-turn context only. Agent, conversation and source are routing facts,
               // recorded on the run and its ledger input; repeating them every turn is input the model cannot use.
               : authored?.context && typeof authored.context === "object" ? authored.context
-              : authored?.context !== undefined ? { data: authored.context } : undefined }, this.host.guarded ? beginDispatch : undefined);
+              : authored?.context !== undefined ? { data: authored.context } : duplicate ? { possibleDuplicate: true } : undefined }, this.host.guarded ? beginDispatch : undefined);
           if (started.sessionId !== sessionId || started.runtimeId !== runtimeId) throw new Error("host_run_scope_mismatch");
           binding = { ...binding, phase: "running", runId: started.id, submittedAt, runningAt: Date.now() };
           this.store.set("communication_runs", claim.claimId, binding);
@@ -724,11 +729,27 @@ export class HostWorker {
     if (STEER_COMMAND.test(text)) {
       const original = active ? core.input(active.taskId) : undefined;
       if (original && original.source.sender !== input.source.sender && !(core.isOwnerInput(input) && core.isOwnerInput(original))) { core.notice(input, "这轮任务属于另一位发送者。", "control-scope"); return true; }
-      const result = await steerChannel(this.store, this.host, active?.runId, input.id, text.replace(STEER_COMMAND, ""));
+      const id = "channel:" + input.id, hash = digest(input.source);
+      const eventId = ledger.claimByInput(input.id)?.eventId;
+      if (!eventId || this.store.get("steer_receipts", id) === hash || this.store.get("steer_pending", id)) return true;
+      const content = text.replace(STEER_COMMAND, "");
+      if (!active?.runId) { input.source.text = content; return false; }
+      const intent: Dispatch = { eventId, turnId: active.taskId, runId: active.runId, hash, status: "sending", channelInput: input.id };
+      this.store.set("steer_pending", id, intent);
+      const files = input.source.attachments?.length ? await core.eventFiles(eventId, true).catch(() => []) : [];
+      const result = files.length !== (input.source.attachments?.length ?? 0)
+        ? { status: "unsupported" as const } : await steerRun(this.host, active.runId, id, content, files);
+      if (result.status === "unknown") {
+        this.store.set("steer_pending", id, { ...intent, status: "unknown" });
+        return true;
+      }
+      this.store.transaction(() => {
+        this.store.delete("steer_pending", id);
+        if (result.status === "accepted" || result.status === "blocked") this.store.set("steer_receipts", id, hash);
+      });
       if (result.status === "accepted") core.notice(input, "补充内容已交给当前运行。", "steer");
-      else core.notice(input, result.status === "blocked" ? "补充内容未发送：" + result.error.code
-        : result.status === "unknown" ? "补充结果未确认，请核对当前任务，勿重复发送。"
-        : "当前运行无法接收即时补充。", "steer-unavailable");
+      else if (result.status === "blocked") core.notice(input, "补充内容未发送：" + result.error.code, "steer-unavailable");
+      else { input.source.text = content; return false; }
       return true;
     }
     if (!active?.runId) return false;

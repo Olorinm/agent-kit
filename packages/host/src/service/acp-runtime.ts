@@ -25,6 +25,7 @@ export function createAcpServiceRuntime(
       .promptCapabilities as JsonObject | undefined;
     const media: JsonObject[] = [];
     for (const item of request.attachments ?? []) {
+      if (request.workspaceAttachments?.length && promptCapabilities?.image !== true) continue;
       if (item.mediaType.startsWith("image/"))
         media.push({
           type: "image",

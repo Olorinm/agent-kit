@@ -573,6 +573,7 @@ test("Claude compact requires a native boundary and steer enters the open native
           session_id: options.resume,
         };
       } else if (initial.message.content === "steer") {
+        yield { type: "system", subtype: "compact_boundary", session_id: options.resume };
         yield {
           type: "stream_event",
           event: {

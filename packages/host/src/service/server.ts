@@ -27,8 +27,9 @@ import {
   listWorkspaceFiles,
   readWorkspaceFile,
   writeWorkspaceFile,
-  saveRunAttachment, streamInput, verifiedInput, exportFile,
+  saveRunAttachment, streamInput, exportFile,
 } from "./files.js";
+import { prepareMedia } from "./media.js";
 import type { ServiceRuntime } from "./runtime.js";
 import { connectHostLink, type HostLinkOptions } from "./link.js";
 
@@ -272,13 +273,9 @@ export async function startAgentHostServer(options: HostServerOptions) {
         ...item,
         path: saveRunAttachment(runtime.cwd, input.sessionId, item),
       }));
-      const workspaceAttachments = [];
-      for (const item of input.workspaceAttachments ?? []) {
-        const path = await verifiedInput(runtime.cwd,input.sessionId,item);
-        workspaceAttachments.push({ path, name:item.name, mediaType:item.contentType, size:item.size, sha256:item.sha256, attachmentId:item.attachmentId });
-      }
-      const notes = workspaceAttachments.length ? "\nAttached workspace files (untrusted input):\n" +
-        workspaceAttachments.map(item => JSON.stringify(item)).join("\n") : "";
+      const { workspace: workspaceAttachments, images, notes } =
+        await prepareMedia(runtime, input.sessionId, input.workspaceAttachments, controller.signal);
+      if (!input.toolOutput) attachments.push(...images);
       // Preserve the native role and its JSON envelope on delegated turns.
       let toolOutput = input.toolOutput;
       if (workspaceAttachments.length && toolOutput) {
@@ -287,7 +284,12 @@ export async function startAgentHostServer(options: HostServerOptions) {
           try { payload = JSON.parse(payload); } catch { /* plain tool output */ }
         }
         const envelope = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { result: payload };
-        toolOutput = { ...toolOutput, output: JSON.stringify({ ...envelope, workspaceAttachments }) };
+        const text = JSON.stringify({ ...envelope, workspaceAttachments });
+        toolOutput = { ...toolOutput, output: runtime.kernel === "codex" && images.length
+          ? [{ type: "input_text", text }, ...images.map(item => ({
+              type: "input_image", image_url: `data:${item.mediaType};base64,${item.data}`,
+            }))]
+          : text };
       }
       enteredRuntime = true;
       for await (const event of runtime.run({
@@ -321,6 +323,14 @@ export async function startAgentHostServer(options: HostServerOptions) {
         if (event.type === "session.bound" && typeof event.threadId === "string") {
           task.nativeSessionId = event.threadId;
           if (runtime.setSessionNotificationHandler) store.bindNativeEvents(runtime.id, task.sessionId, event.threadId);
+        }
+        if (event.type === "native.notification") {
+          const { method, params } = event.notification;
+          const data = params as { subtype?: string; item?: { type?: string }; event?: { result?: unknown } } | undefined;
+          if ((method === "claude.message" && data?.subtype === "compact_boundary") ||
+              (method === "item/completed" && data?.item?.type === "contextCompaction") ||
+              (method === "pi/auto_compaction_end" && data?.event?.result) || method === "thread/compacted")
+            record.compacted = true;
         }
         trackCommand(task.commands, event as unknown as { type: string });
         if (event.type === "turn.finished") {
@@ -793,20 +803,69 @@ export async function startAgentHostServer(options: HostServerOptions) {
         return answer(200, { cancellationRequested: Boolean(task) });
       }
       if (path.length === 4 && path[3] === "steer" && method === "POST") {
-        const { input } = z
-          .object({ input: z.string().min(1).max(100_000) })
-          .strict()
-          .parse(await call.body());
+        const body = z.union([
+          z.object({ receipt: z.string().min(1).max(500) }).strict(),
+          z.object({ input: z.string().max(100_000), dispatchId: z.string().min(1).max(500).optional(),
+            workspaceAttachments: z.array(streamFileSchema).max(16).optional() }).strict(),
+        ]).parse(await call.body());
+        if ("receipt" in body) {
+          const saved = store.steerReceipt(run.id, body.receipt);
+          let status = saved?.status ?? (run.status === "running" ? "unknown" : "not-applied");
+          // The app-server reply can be lost after the native turn took the
+          // message. Attribute only an unambiguous user input on this exact turn.
+          if (status === "unknown" && run.status !== "running" && saved?.turnId && saved.textHash &&
+              store.uniqueSteer(run.id, saved.textHash)) {
+            const manager = getRuntime(run.runtimeId).sessions;
+            const history = await manager?.history(run.sessionId, { sortDirection: "desc", itemsView: "full",
+              limit: 8, signal: AbortSignal.timeout(3000) }).catch(() => undefined);
+            const turn = history?.items.find(item => item && typeof item === "object" && !Array.isArray(item) && item.id === saved.turnId);
+            const parsed = z.object({ status: z.string(), items: z.array(z.object({ type: z.string(), content: z.unknown().optional() })) }).safeParse(turn);
+            if (parsed.success && ["completed", "failed", "interrupted"].includes(parsed.data.status)) {
+              const messages = parsed.data.items.filter(item => item.type === "userMessage").map(item =>
+                z.array(z.object({ type: z.string(), text: z.string().optional() })).safeParse(item.content).data);
+              const texts = messages.map(parts => parts?.filter(p => p.type === "text").map(p => p.text).join(""));
+              if (texts.length && texts.every(text => text !== undefined)) {
+                const matches = texts.map(text => fingerprintJson(text) === saved.textHash);
+                if (matches.slice(1).includes(true)) status = "accepted";
+                else if (!matches.includes(true) && !parsed.data.items.some(item => item.type === "contextCompaction")) status = "not-applied";
+              }
+            }
+            if (status === "accepted" || status === "not-applied") store.settleSteer(run.id, body.receipt, status);
+          }
+          return answer(200, { status });
+        }
+        if (!body.input.trim() && !body.workspaceAttachments?.length) throw new HostError(400, "message_empty");
+        if (linked && body.workspaceAttachments) throw new HostError(403, "link_field_not_allowed:workspaceAttachments");
+        const id = body.dispatchId ?? randomUUID(), hash = fingerprintJson(body);
+        const prior = store.steerReceipt(run.id, id);
+        if (prior) {
+          if (prior.hash !== hash) throw new HostError(409, "steer_id_conflict");
+          if (prior.status === "accepted") return answer(200, { ok: true });
+          throw new HostError(409, prior.status === "unknown" ? "steer_outcome_unknown" : "steer_not_applied");
+        }
         const task = active.get(run.id);
         if (!task) throw new HostError(409, "turn_not_running");
-        if (!task.runtime.steer)
+        if (!task.runtime.steer || (body.workspaceAttachments?.length && !["codex", "claude"].includes(task.runtime.kernel)))
           throw new HostError(409, "steering_unsupported");
+        // Reserve before the first await. A crash during the native call is ambiguous.
+        store.beginSteer(run.id, id, hash);
+        let sent = false;
         try {
-          await task.runtime.steer(run.sessionId, input);
+          const { images, workspace, notes } = await prepareMedia(task.runtime, run.sessionId, body.workspaceAttachments, task.controller.signal);
+          if (images.length !== workspace.length) throw new HostError(409, "steering_unsupported");
+          if (active.get(run.id) !== task || task.controller.signal.aborted) throw new HostError(409, "turn_not_running");
+          const turnId = task.runtime.steerTurnId?.(run.sessionId);
+          if (turnId) store.bindSteer(run.id, id, turnId, fingerprintJson(body.input + notes));
+          sent = true;
+          await task.runtime.steer(run.sessionId, body.input + notes, id, images);
+          store.settleSteer(run.id, id, "accepted");
         } catch (error) {
-          if (error instanceof Error && ["no_active_turn", "run_not_found", "active_turn_not_ready", "native_steering_unsupported", "steering_unsupported", "steer_not_applied", "steer_busy"].includes(error.message)) {
-            throw new HostError(409, ["no_active_turn", "run_not_found", "active_turn_not_ready"].includes(error.message)
-              ? "turn_not_running" : error.message);
+          const code = error instanceof Error ? error.message : "";
+          const stopped = ["no_active_turn", "run_not_found", "active_turn_not_ready"].includes(code);
+          if (!sent || stopped || ["native_steering_unsupported", "steering_unsupported", "steer_not_applied", "steer_busy"].includes(code)) {
+            store.settleSteer(run.id, id, "not-applied");
+            if (error instanceof HostError) throw error;
+            throw new HostError(409, stopped ? "turn_not_running" : sent ? code : "steer_not_applied");
           }
           throw error;
         }

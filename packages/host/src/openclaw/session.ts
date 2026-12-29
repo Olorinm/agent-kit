@@ -123,12 +123,12 @@ export class OpenClawAgent {
   }
   private readonly steering = new Map<
     string,
-    (input: string) => Promise<JsonObject>
+    (input: string, dispatchId?: string) => Promise<JsonObject>
   >();
-  async steer(sessionId: string, input: string) {
+  async steer(sessionId: string, input: string, dispatchId?: string) {
     const send = this.steering.get(sessionId);
     if (!send) throw new Error("run_not_found");
-    return send(input);
+    return send(input, dispatchId);
   }
   private sessionManager?: SessionManager;
   private readonly removeSessionListener?: () => void;
@@ -499,14 +499,14 @@ export class OpenClawAgent {
       acknowledged = true;
       for (const frame of early.splice(0)) project(frame);
       let steeringPending = false;
-      this.steering.set(request.sessionId, async input => {
+      this.steering.set(request.sessionId, async (input, dispatchId) => {
         if (steeringPending) throw new Error("steer_busy");
         if (settled || context.signal.aborted) throw new Error("run_not_found");
         steeringPending = true;
         try {
           // The message has its own delivery receipt. The active run retains its tools, approvals and output.
           return object(await this.client.request("chat.send", {
-            sessionKey, message: input, queueMode: "steer", deliver: false, idempotencyKey: randomUUID(),
+            sessionKey, message: input, queueMode: "steer", deliver: false, idempotencyKey: dispatchId ?? randomUUID(),
           }, { timeoutMs: 30_000, signal: context.signal }));
         } finally { steeringPending = false; }
       });

@@ -52,16 +52,14 @@ export class ConnectorReadClient {
   }
   async tools(principal: ReadPrincipal) {
     return this.session(principal, async (client, signal) => {
-      const result = await client.listTools({}, { signal });
-      if (result.nextCursor || result.tools.length > 300) throw new Error("connector_tool_catalog_invalid");
+      const result = await listConnectorTools(client, signal);
       return result.tools.filter(tool => tool.name !== "operation_status" && tool.annotations?.readOnlyHint === true)
         .map(({ name, description, inputSchema }) => ({ name, description: description ?? "", inputSchema }));
     });
   }
   async call(principal: ReadPrincipal, name: string, input: Record<string, unknown>) {
     return this.session(principal, async (client, signal) => {
-      const tools = await client.listTools({}, { signal });
-      if (tools.nextCursor || tools.tools.length > 300) throw new Error("connector_tool_catalog_invalid");
+      const tools = await listConnectorTools(client, signal);
       if (name === "operation_status" || !tools.tools.some(tool => tool.name === name && tool.annotations?.readOnlyHint === true))
         return { status: "failed", error: "tool_not_available" };
       // The signed readOnly claim is enforced again in ConnectorService; annotations alone are not the boundary.
@@ -70,4 +68,20 @@ export class ConnectorReadClient {
       return result.structuredContent;
     });
   }
+}
+
+/** ConnectorService may page a large multi-account catalogue. Never select a partial directory. */
+export async function listConnectorTools(client: Pick<Client, "listTools">, signal: AbortSignal) {
+  const result = await client.listTools({}, { signal });
+  const cursors = new Set<string>();
+  let cursor = result.nextCursor;
+  while (cursor) {
+    if (cursors.has(cursor)) throw new Error("connector_cursor_loop");
+    cursors.add(cursor);
+    const page = await client.listTools({ cursor }, { signal });
+    result.tools.push(...page.tools);
+    cursor = page.nextCursor;
+  }
+  delete result.nextCursor;
+  return result;
 }

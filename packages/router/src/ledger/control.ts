@@ -1,4 +1,5 @@
-import { steerRun } from "../execution/steer.js";
+import { quotedUploads } from "./blobs-hub.js";
+import { steerRun, type Dispatch } from "../execution/steer.js";
 import { OutboundBlockedError } from "../execution/outbound.js";
 import { randomUUID } from "node:crypto";
 import { ChannelHttpError } from "../http.js";
@@ -82,13 +83,14 @@ export interface ControlDependencies {
  * Phase 4 owner control over the ledger (ADR 0005 section 16): card answers from every surface into one card record,
  * the unknown-turn retry card, cancel, steer, reset and purge. Network calls never run inside a ledger transaction.
  */
+type SteerInput = { personId: string; idempotencyKey: string; text: string; attachments?: string[] | undefined; attachmentSource?: string | undefined };
 type SteeringResult = { status: "accepted"; event: LedgerEvent } | { status: "unsupported" | "busy" | "not-applied" };
 
 export class LedgerControl {
   private readonly steering = new Map<string, { hash: string; promise: Promise<SteeringResult> }>();
   /** A planned answer younger than this is still owned by its in-flight request. */
   replanGraceMs = 5_000;
-  constructor(readonly deps: ControlDependencies) {}
+  constructor(readonly deps: ControlDependencies) { deps.core.steering = this; }
   private get ledger() { return this.deps.ledger; }
   private tx<T>(work: () => T): T { return this.deps.store.db.isTransaction ? work() : this.deps.store.transaction(work); }
 
@@ -403,9 +405,10 @@ export class LedgerControl {
     this.deps.onWake?.();
     return { status: "accepted" };
   }
-  /** ADR 16.2 steer: requires a running binding; on success the steered text is a user message inside the turn. */
-  async steer(sessionKey: string, turnId: string, input: { personId: string; idempotencyKey: string; text: string }): Promise<SteeringResult> {
-    const id = digest(key(sessionKey, input.personId, input.idempotencyKey)), hash = digest(key(turnId, input.text));
+  /** The event and dispatch intent commit together. No dispatcher can take the input mid-injection. */
+  async steer(sessionKey: string, turnId: string, input: SteerInput): Promise<SteeringResult> {
+    const id = digest(key(sessionKey, input.personId, input.idempotencyKey));
+    const hash = digest([turnId, input.text, input.attachments ?? [], input.attachmentSource ?? null]);
     const active = this.steering.get(id);
     if (active) {
       if (active.hash !== hash) throw new WorkError("idempotency_conflict", 409);
@@ -415,31 +418,104 @@ export class LedgerControl {
     this.steering.set(id, { hash, promise });
     try { return await promise; } finally { this.steering.delete(id); }
   }
-  private async inject(sessionKey: string, turnId: string, input: { personId: string; idempotencyKey: string; text: string }, id: string, hash: string): Promise<SteeringResult> {
-    const turn = this.ledger.turn(turnId);
+  private async inject(sessionKey: string, turnId: string, input: SteerInput, id: string, hash: string): Promise<SteeringResult> {
+    const { store, core, host, agentId } = this.deps, ledger = this.ledger;
+    const turn = ledger.turn(turnId);
     if (!turn || turn.sessionKey !== sessionKey) throw new WorkError("turn_not_found", 404);
-    const idempotencyKey = `web:${input.personId}:${input.idempotencyKey}`, prior = this.ledger.eventByKey(sessionKey, idempotencyKey);
-    if (prior && (prior.turnId !== turnId || !prior.body.steer || !prior.body.redacted && prior.body.text !== input.text))
-      throw new WorkError("idempotency_conflict", 409);
-    if (prior) return { status: "accepted", event: prior };
-    const binding = this.deps.store.entries<RunBinding>("communication_runs").map(({ value }) => value)
-      .find((item) => item.taskId === turnId && item.phase === "running" && item.runId);
-    const runId = ["completed", "failed", "canceled"].includes(turn.state) ? undefined : binding?.runId;
-    const busy = this.ledger.busy(sessionKey);
-    let written: LedgerEvent | undefined;
-    const outcome = await steerRun(this.deps.store, this.deps.host, runId, input.text, {
-      busy: busy.activeTurns.some(id => id !== turnId) || busy.queuedInputs.length > 0 ||
-        this.deps.work.has(turnId) && !!this.deps.work.inspect(turnId).cancelRequested,
-      id, hash, record: () => {
-        written = this.ledger.append(sessionKey, { kind: "message", role: "user", senderType: "person", senderId: input.personId, turnId,
-          idempotencyKey, body: { text: input.text, steer: true, channel: "web" } }).event;
-      },
+    const idempotencyKey = `web:${input.personId}:${input.idempotencyKey}`, prior = ledger.eventByKey(sessionKey, idempotencyKey);
+    if (prior) {
+      if (prior.body.dispatchHash !== hash && !prior.body.redacted) throw new WorkError("idempotency_conflict", 409);
+      if (prior.body.delivery === "blocked") throw new OutboundBlockedError("policy_block");
+      return { status: "accepted", event: prior };
+    }
+    if (ledger.session(sessionKey)?.window !== turn.window) throw new WorkError("turn_not_running", 409);
+    const binding = store.entries<RunBinding>("communication_runs").map(({ value }) => value)
+      .find(item => item.taskId === turnId && item.phase === "running");
+    const busy = ledger.busy(sessionKey);
+    const runId = busy.activeTurns.some(other => other !== turnId) || busy.queuedInputs.length ||
+      ["completed", "failed", "canceled"].includes(turn.state) ||
+      this.deps.work.has(turnId) && this.deps.work.inspect(turnId).cancelRequested ? undefined : binding?.runId;
+    const ids = input.attachments ?? [], uploads = core.ownerUploads;
+    const quoted = input.attachmentSource ? quotedUploads(ledger, input.attachmentSource) : [];
+    if (input.attachmentSource && !quoted.length) throw new WorkError("attachment_not_found", 422);
+    if ((!input.text.trim() && !ids.length && !quoted.length) || (ids.length && quoted.length)) throw new WorkError("invalid_steer", 422);
+    if ((ids.length || quoted.length) && !uploads) throw new WorkError("attachments_unsupported", 422);
+    const owner = { ownerId: uploads?.ownerId ?? "", personId: input.personId };
+    const files = ids.length ? uploads!.service.reserve(owner, ids, { agentId }) : [];
+    let event: LedgerEvent;
+    try {
+      event = ledger.atomic(() => {
+        const { event } = ledger.append(sessionKey, { kind: "message", role: "user", senderType: "person", senderId: input.personId, turnId,
+          idempotencyKey, body: { text: input.text, steer: true, channel: "web", targetTurn: turnId, dispatchHash: hash, delivery: "sending",
+            ...(files.length && { attachments: files }), ...(input.attachmentSource && { attachmentSource: input.attachmentSource }) } });
+        if (files.length) uploads!.service.writeLedger(ledger, files, event.eventId);
+        store.set("steer_pending", id, { eventId: event.eventId, turnId, runId, hash, status: "sending" } satisfies Dispatch);
+        return event;
+      });
+    } catch (error) {
+      if (files.length) uploads!.service.abort(owner.ownerId, ids, { agentId });
+      throw error;
+    }
+    if (files.length) uploads!.service.commit(owner, ids);
+    const attachments = [...quoted, ...files].map(file => ({ ...file, open: () => uploads!.service.stream(owner.ownerId, file) }));
+    const result = await steerRun(host, runId, id, input.text, attachments);
+    if (result.status === "blocked") { this.settle(id, event.eventId, "blocked"); throw result.error; }
+    if (result.status === "accepted") this.settle(id, event.eventId, "accepted");
+    else {
+      const status = result.status === "unknown" ? "unknown" : "not-applied";
+      ledger.atomic(() => {
+        store.set("steer_pending", id, { eventId: event.eventId, turnId, runId, hash, status } satisfies Dispatch);
+        ledger.annotate(event.eventId, { body: { delivery: status } });
+      });
+      if (status === "not-applied") await this.reconcileOne(id);
+    }
+    return { status: "accepted", event: ledger.event(event.eventId) ?? event };
+  }
+  private settle(id: string, eventId: string, delivery: string) {
+    this.ledger.atomic(() => {
+      if (!this.ledger.event(eventId)?.body.redacted) this.ledger.annotate(eventId, { body: { delivery } });
+      this.deps.store.delete("steer_pending", id);
     });
-    if ("error" in outcome) throw outcome.error;
-    if (outcome.status === "not-running") throw new WorkError("turn_not_running", 409);
-    if (outcome.status !== "accepted") return { status: outcome.status };
-    const event = written!;
-    return { status: "accepted", event };
+  }
+  private readonly reconciling = new Set<string>();
+  /** Unknown delivery never reserves the next turn. A lost HTTP response may have a durable Host receipt. */
+  async reconcileSteers() {
+    for (const { id, value } of this.deps.store.entries<Dispatch>("steer_pending")) {
+      if (!value.eventId || this.steering.has(id)) continue;
+      const turn = this.ledger.turn(value.turnId);
+      if (value.status !== "not-applied" && turn && !["completed", "failed", "canceled"].includes(turn.state)) continue;
+      await this.reconcileOne(id);
+    }
+  }
+  private async reconcileOne(id: string) {
+    const { store, core, host } = this.deps, ledger = this.ledger;
+    const intent = store.get<Dispatch>("steer_pending", id);
+    if (!intent || this.reconciling.has(id)) return;
+    this.reconciling.add(id);
+    try {
+      const status = intent.status === "not-applied" || !intent.runId ? "not-applied"
+        : await host?.steerReceipt?.(intent.runId, id).catch(() => "unknown") ?? "unknown";
+      const event = ledger.event(intent.eventId);
+      if (!event || event.body.redacted || ledger.session(event.sessionKey)?.window !== event.window ||
+          ledger.turn(intent.turnId)?.state === "canceled") return this.settle(id, intent.eventId, "dropped");
+      if (status === "accepted") return this.settle(id, event.eventId, "accepted");
+      if (status === "unknown") ledger.annotate(event.eventId, { body: { possibleDuplicate: true } });
+      if (intent.channelInput) {
+        const state = ledger.input(intent.channelInput)?.state;
+        if (state === "control" || state === "starting") ledger.updateInput(intent.channelInput, "queued",
+          { reason: status === "unknown" ? "steer_duplicate" : "steer_queue" });
+      } else {
+        if (!core.queueSteer) return;
+        await core.queueSteer(event, status === "unknown");
+      }
+      this.settle(id, event.eventId, "queued");
+      this.deps.onWake?.();
+    } catch (error) {
+      if (error instanceof OutboundBlockedError) this.settle(id, intent.eventId, "blocked");
+      else if (error instanceof WorkError && ["steer_expired", "attachment_not_found", "session_archived"].includes(error.message))
+        this.settle(id, intent.eventId, "dropped");
+      else throw error;
+    } finally { this.reconciling.delete(id); }
   }
   /**
    * Cancel active turns and drop inputs that are not turns yet (reset or purge with `cancelActive`). `except` is the

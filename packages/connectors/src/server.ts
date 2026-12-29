@@ -112,10 +112,15 @@ async function handle(options: HttpOptions, request: IncomingMessage, response: 
 
 async function mcp(options: HttpOptions, caller: Caller, request: IncomingMessage, response: ServerResponse, parsed: unknown) {
   const server = new Server({ name: "agent-connectors", version: options.version ?? "0.1.0" }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) => {
+  server.setRequestHandler(ListToolsRequestSchema, async (request, extra) => {
     await options.service.prepare(caller, extra.signal);
+    const tools = options.service.tools(caller);
+    const start = Number(request.params?.cursor ?? "0");
+    if (!Number.isSafeInteger(start) || start < 0 || start > tools.length) throw new Error("invalid_cursor");
+    const end = start + 100;
     return { _meta: { "io.github.olorinm/assigned-connections": options.service.assignedConnections(caller) },
-      tools: options.service.tools(caller).map((tool) => ({
+      ...(end < tools.length && { nextCursor: String(end) }),
+      tools: tools.slice(start, end).map((tool) => ({
       name: tool.name, description: tool.description, inputSchema: tool.inputSchema as { type: "object" },
       annotations: tool.risk === "read" ? { readOnlyHint: true } : { readOnlyHint: false, destructiveHint: true },
     })) };

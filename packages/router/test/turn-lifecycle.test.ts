@@ -69,7 +69,7 @@ it("clears phase on offline release and records a fresh claim", async () => {
   expect(h.ledger.events(sessionId).filter(e => e.kind === "turn").map(e => e.body.phase ?? e.body.state))
     .toEqual(["queued", "starting", "queued", "starting", "running"]);
 });
-it("coalesces injection and never retries a lost acknowledgement", async () => {
+it("coalesces injection, keeps a lost acknowledgement visible and reconciles on completion", async () => {
   const { taskId, sessionId } = await setup();
   await h.round();
   const inject = vi.fn(async () => {});
@@ -79,23 +79,26 @@ it("coalesces injection and never retries a lost acknowledgement", async () => {
   await expect(send("x", "different")).rejects.toMatchObject({ status: 409 });
   expect(inject).toHaveBeenCalledTimes(1);
   inject.mockRejectedValueOnce(new Error("lost"));
-  await expect(send("y")).rejects.toMatchObject({ status: 503 });
-  await expect(send("y")).rejects.toThrow("steer_outcome_unknown");
+  await expect(send("y")).resolves.toMatchObject({ event: { body: { text: "hello", delivery: "unknown" } } });
+  await send("y");
   expect(inject).toHaveBeenCalledTimes(2);
-  for (const status of [401, 403, 409, 429, 503]) {
-    inject.mockRejectedValueOnce(new ChannelHttpError(status, "conflict"));
-    await expect(send(String(status))).rejects.toMatchObject({ status });
-  }
-  inject.mockRejectedValueOnce(new ChannelHttpError(409, "native_steering_unsupported"));
-  expect(await send("unsupported")).toEqual({ status: "unsupported" });
-  for (const [code, status] of [["steer_busy", "busy"], ["steer_not_applied", "not-applied"]] as const) {
-    inject.mockRejectedValueOnce(new ChannelHttpError(409, code));
-    expect(await send(code)).toEqual({ status });
-    expect((await send(code)).status).toBe("accepted");
-  }
-  inject.mockRejectedValueOnce(new ChannelHttpError(503, "steer_not_applied"));
-  await expect(send("ambiguous")).rejects.toMatchObject({ status: 503 });
-  await expect(send("ambiguous")).rejects.toThrow("steer_outcome_unknown");
+  await send("z", "later");
+  expect(inject).toHaveBeenCalledTimes(3);
+  h.host.finish(1,"done"); await h.round(6);
+  const original = h.ledger.events(sessionId).filter(event => event.body.text === "hello");
+  expect(original).toHaveLength(2);
+  expect(original[1]?.body).toMatchObject({ possibleDuplicate: true, delivery: "queued" });
+  expect(h.host.starts).toHaveLength(2);
+});
+it.each(["accepted", "not-applied"] as const)("reconciles lost HTTP response with Host %s", async status => {
+  const { taskId, sessionId } = await setup(); await h.round();
+  Object.assign(h.host, { steer: async () => { throw new Error("timeout"); }, steerReceipt: async () => status });
+  await h.control.steer(sessionId, taskId, { personId: owner, text: "addendum", idempotencyKey: "id" });
+  h.host.finish(1,"done"); await h.round(6);
+  const events = h.ledger.events(sessionId).filter(event => event.body.text === "addendum");
+  expect(events).toHaveLength(1);
+  expect(events[0]?.body.possibleDuplicate).toBeUndefined();
+  expect(h.host.starts).toHaveLength(status === "accepted" ? 1 : 2);
 });
 it("allows a confirmed plain-text retry after an interrupted owner turn", async () => {
   const { sessionId } = await setup();

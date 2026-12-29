@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { startAgentHostServer } from "./server.js";
@@ -132,6 +133,21 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
       console.log(`Device credential: ${hostLinkFile(stateDirectory)}`);
     }
     if (values["enroll-only"]) return;
+  }
+  let relayBin: string | undefined;
+  // Process-local wrappers. Never replace a user's installed commands or write to their shell profile.
+  if (operation === "serve" && config.relayCommands?.length && config.sessionRelayTools?.includes("connected_apps")) {
+    await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
+    const bin = relayBin = await mkdtemp(join(stateDirectory, "relay-bin-"));
+    const relay = fileURLToPath(new URL("./relay-cli.js", import.meta.url));
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+    for (const name of config.relayCommands) {
+      const windows = process.platform === "win32";
+      await writeFile(join(bin, windows ? name + ".cmd" : name), windows
+        ? `@"${process.execPath}" "${relay}" ${name} %*\r\n`
+        : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(relay)} ${name} "$@"\n`, { mode: 0o700 });
+    }
+    process.env.PATH = bin + delimiter + (process.env.PATH ?? "");
   }
   const runtimes = createConfiguredRuntimes(config, filename);
   if (operation === "doctor") {
@@ -274,6 +290,8 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
       ? z.coerce.number().int().min(0).max(65535).parse(values.port)
       : config.port,
   });
+  // Use the actual bound port, including --port 0. Kernels inherit this process's environment.
+  if (relayBin) process.env.AGENT_HOST_RELAY_URL = "http://127.0.0.1:" + new URL(host.url).port;
   console.log(`Agent Host listening at ${host.url}`);
   console.log(
     process.env.AGENT_HOST_TOKEN
@@ -288,7 +306,7 @@ Native credentials stay in the Kernel's existing configuration. --native starts 
       process.exit(1);
     }, 15_000);
     deadline.unref();
-    void host.close().then(
+    void host.close().finally(() => relayBin ? rm(relayBin, { recursive: true, force: true }) : undefined).then(
       () => {
         clearTimeout(deadline);
       },

@@ -21,6 +21,7 @@ export interface HostAdmission {
   expiresAt?: string | undefined; maxToolCalls?: number | undefined;
 }
 export type FileInput = AttachmentMeta & { open(): Promise<import("node:stream").Readable> };
+export interface SteerDispatch { dispatchId: string; files?: FileInput[] }
 export interface HostStartInput {
   deadlineAt?: string;
   files?: FileInput[];
@@ -74,7 +75,8 @@ export interface HostPort {
   resolve(id: string, callId: string, result: unknown): Promise<void>;
   /** `historyTruncated`: events were lost. `liveGap`: superseded streaming fragments are gone. */
   events?(id: string, after: number, limit?: number): Promise<{ events: Array<{ sequence: number; event: Record<string, unknown> }>; cursor: number; hasMore: boolean; historyTruncated: boolean; liveGap: boolean; contentTruncated?: boolean }>;
-  steer?(id: string, input: string): Promise<void>;
+  steer?(id: string, input: string, dispatch?: SteerDispatch): Promise<void>;
+  steerReceipt?(id: string, dispatchId: string): Promise<"accepted" | "not-applied" | "unknown">;
   readFile?(sessionId: string, path: string): Promise<{ content: string; encoding: string }>;
   writeFile?(sessionId: string, path: string, content: string): Promise<void>;
 }
@@ -139,9 +141,15 @@ export class HostRuns implements HostPort {
     if (page.cursor < after) throw new Error("invalid_host_event_cursor");
     return page;
   }
-  async steer(id: string, input: string) {
+  async steerReceipt(id: string, dispatchId: string) {
+    const result = await this.http.request(`/v1/runs/${encodeURIComponent(id)}/steer`, { body: { receipt: dispatchId } });
+    return z.enum(["accepted", "not-applied", "unknown"]).parse(result.status);
+  }
+  async steer(id: string, input: string, dispatch?: SteerDispatch) {
+    // Linked Hosts only accept text here. Files follow the granted start path.
+    if (dispatch?.files?.length) throw new ChannelHttpError(409, "steering_unsupported");
     if (this.guard) await checkOutbound(this.guard, { phase: "dispatch", operation: "agent.steer", source: "unknown", payload: { runId: id, input } });
-    await this.http.request(`/v1/runs/${encodeURIComponent(id)}/steer`, { body: { input } });
+    await this.http.request(`/v1/runs/${encodeURIComponent(id)}/steer`, { body: { input, ...(dispatch && { dispatchId: dispatch.dispatchId }) } });
   }
 }
 
@@ -155,6 +163,22 @@ export class HttpAgentHost extends HostRuns {
     const {files, ...run} = input;
     if (!files?.length) return super.start(run,beforeDispatch);
     if (!this.streamFiles) throw new ChannelHttpError(422,"attachments_unsupported");
+    const workspaceAttachments = await this.upload(input, files);
+    const request = { ...run, workspaceAttachments };
+    return super.start(request, beforeDispatch);
+  }
+  override async steer(id: string, input: string, dispatch?: SteerDispatch) {
+    if (!dispatch?.files?.length) return super.steer(id, input, dispatch);
+    if (!this.streamFiles) throw new ChannelHttpError(409, "steering_unsupported");
+    const run = await this.get(id);
+    if (run.status !== "running") throw new ChannelHttpError(409, "turn_not_running");
+    const workspaceAttachments = await this.upload(run, dispatch.files)
+      .catch(() => { throw new ChannelHttpError(409, "steer_not_applied"); });
+    await this.http.request(`/v1/runs/${encodeURIComponent(id)}/steer`, {
+      body: { input, dispatchId: dispatch.dispatchId, workspaceAttachments },
+    });
+  }
+  private async upload(input: Pick<HostStartInput, "runtimeId" | "sessionId">, files: FileInput[]) {
     const workspaceAttachments: AttachmentMeta[] = [];
     for (const {open,...meta} of files) {
       const query = new URLSearchParams({runtimeId:input.runtimeId,sessionId:input.sessionId,
@@ -166,8 +190,7 @@ export class HttpAgentHost extends HostRuns {
         workspaceAttachments.push(meta);
       } finally { body.destroy(); }
     }
-    const request = {...run,workspaceAttachments};
-    return super.start(request,beforeDispatch);
+    return workspaceAttachments;
   }
   async exportAttachment(runtimeId:string, runId:string, path:string): Promise<{size:number;body:import("node:stream").Readable}> {
     return this.http.request("/v1/attachments/export?" + new URLSearchParams({runtimeId,runId,path}),{download:true});

@@ -39,3 +39,23 @@ test("streamed workspace inputs verify before publication and never replace exis
     await assert.rejects(exportFile(root, "hard"), /attachment_hardlink_forbidden/);
   }
 });
+
+test("only verified workspace image bytes enter native media once, keeping paths for documents and oversized images", async t => {
+  const { prepareMedia } = await import("../dist/service/media.js");
+  const cwd = await mkdtemp(join(tmpdir(), "media-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const signal = new AbortController().signal, files = [];
+  for (const [name, contentType, size] of [["photo.jpg", "image/jpeg", 17], ["notes.pdf", "application/pdf", 12],
+    ["large.png", "image/png", 20 * 1024 ** 2 + 1]]) {
+    const bytes = Buffer.alloc(size, 32);
+    const item = { name, contentType, size, sha256: createHash("sha256").update(bytes).digest("hex") };
+    await streamInput(cwd, "test", item, Readable.from([bytes]));
+    files.push(item);
+  }
+  const result = await prepareMedia({cwd, inputs:{images:"native"}}, "test", files, signal);
+  assert.deepEqual(result.images.map(i => i.data), [Buffer.alloc(17,32).toString("base64")]);
+  assert.equal(result.workspace.length, 3);
+  assert.equal((await prepareMedia({cwd, inputs:{images:"workspace"}}, "test", files, signal)).images.length, 0);
+  await writeFile(result.images[0].path, Buffer.alloc(17));
+  await assert.rejects(prepareMedia({cwd, inputs:{images:"native"}}, "test", files, signal), /attachment_content_conflict/);
+});

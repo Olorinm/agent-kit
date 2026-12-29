@@ -108,6 +108,8 @@ export class CommunicationCore {
   private dispatching = false;
   private flushing = false;
   private lastError = "";
+  steering?: import("../ledger/control.js").LedgerControl;
+  queueSteer?: (event: import("../ledger/ledger.js").LedgerEvent, duplicate: boolean) => Promise<void>;
   control?: (input: ChannelInput) => Promise<boolean>;
   readonly ledger: AgentLedger;
   ownerPersonId: string | undefined;
@@ -351,7 +353,9 @@ export class CommunicationCore {
         // Taken by the dispatcher: a later redaction no longer drops it. After a crash `starting` is retried with the
         // same message id, and CliWork returns the same task.
         if (pending.state === "queued") ledger.updateInput(id, "starting");
-        if (this.control && await this.control(value)) { ledger.updateInput(id, "control", { reason: "control" }); continue; }
+        const replay = value.reason === "steer_queue" || value.reason === "steer_duplicate";
+        if (replay) value.source = { ...value.source, text: value.source.text.trim().replace(/^\/steer\s+/i, "") };
+        if (!replay && this.control && await this.control(value)) { ledger.updateInput(id, "control", { reason: "control" }); continue; }
         if (value.source.action) {
           ledger.atomic(() => { this.notice(value, "这个按钮已失效，请根据当前提问重新操作。", "stale-action"); ledger.updateInput(id, "control", { reason: "stale_action" }); });
           continue;
@@ -589,10 +593,20 @@ export class CommunicationCore {
     const uploads = this.ownerUploads, input = this.input(taskId);
     if (!uploads) return [];
     const channel = input && !input.routed && input.connectionId !== WEB_CONNECTION;
-    if (channel && (!linked || !input.source.attachments?.length)) return [];
+    if (channel && !input.source.attachments?.length) return [];
     const turn = this.ledger.turn(taskId);
     if (!turn?.originEventId) return [];
-    const event = this.ledger.event(turn.originEventId);
+    try { return await this.eventFiles(turn.originEventId, !!channel); }
+    catch (error) {
+      // A channel without a retained blob still has its adapter's legacy inline delivery.
+      if (channel && !linked && error instanceof WorkError && error.message === "attachment_not_found") return [];
+      throw error;
+    }
+  }
+  async eventFiles(eventId: string, channel = false): Promise<import("../execution/host.js").FileInput[]> {
+    const uploads = this.ownerUploads;
+    if (!uploads) return [];
+    const event = this.ledger.event(eventId);
     if (!event || event.body.redacted) return [];
     const files = typeof event.body.attachmentSource === "string" ? quotedUploads(this.ledger,event.body.attachmentSource) : [];
     if (event.body.attachmentSource && !files.length) throw new WorkError("attachment_not_found",422);

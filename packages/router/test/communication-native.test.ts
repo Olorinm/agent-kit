@@ -74,7 +74,7 @@ describe("native communication round trips", () => {
   });
   it("cancels and steers the active run without creating a new task", async () => {
     const h = fixture(); await h.core.start(); h.receive("one", "开始"); await h.tick();
-    h.receive("steer", "/steer 改成中文"); await h.tick(); expect(h.host.steer).toHaveBeenCalledWith("run-0", "改成中文");
+    h.receive("steer", "/steer 改成中文"); await h.tick(); expect(h.host.steer).toHaveBeenCalledWith("run-0", "改成中文", { dispatchId: expect.stringMatching(/^channel:/) });
     h.receive("stop", "/cancel"); await h.tick(); expect(h.host.cancel).toHaveBeenCalledWith("run-0");
     expect(h.work.list(true)).toHaveLength(1);
   });

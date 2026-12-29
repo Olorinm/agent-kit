@@ -193,6 +193,10 @@ export async function exportFile(root: string, path: string) {
 }
 
 export async function verifiedInput(root: string, session: string, item: StreamMeta) {
+  return (await readVerifiedInput(root, session, item, false)).path;
+}
+
+export async function readVerifiedInput(root: string, session: string, item: StreamMeta, collect: boolean) {
   const target = inside(root,filePath(session,item.sha256,item.name));
   const handle = await open(target,constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
   try {
@@ -200,9 +204,18 @@ export async function verifiedInput(root: string, session: string, item: StreamM
     if (!stat.isFile() || stat.size !== item.size || stat.nlink !== 1)
       throw new HostError(409,"attachment_content_conflict");
     const sha = createHash("sha256");
-    for await (const chunk of handle.createReadStream({ autoClose:false })) sha.update(chunk);
+    // Retain only the bounded range whose digest we verify, on this same file descriptor.
+    const bytes = collect ? Buffer.alloc(item.size) : undefined;
+    let offset = 0;
+    for await (const chunk of handle.createReadStream({ autoClose:false, end: item.size })) {
+      if (offset + chunk.length > item.size) throw new HostError(409,"attachment_content_conflict");
+      sha.update(chunk);
+      if (bytes) chunk.copy(bytes, offset);
+      offset += chunk.length;
+    }
+    if (offset !== item.size) throw new HostError(409,"attachment_content_conflict");
     if (sha.digest("hex") !== item.sha256) throw new HostError(409,"attachment_content_conflict");
-    return target;
+    return { path: target, bytes };
   } finally { await handle.close(); }
 }
 

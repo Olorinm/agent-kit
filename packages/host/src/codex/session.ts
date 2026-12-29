@@ -256,7 +256,8 @@ export class CodexAgent {
     }
   }
 
-  async steer(sessionId: string, input: string): Promise<void> {
+  steerTurnId(sessionId: string) { return this.active.get(sessionId)?.turnId; }
+  async steer(sessionId: string, input: string, images: Array<{ data: string; mediaType: string }> = []): Promise<void> {
     const active = this.active.get(sessionId);
     if (!active?.turnId) throw new Error("active_turn_not_ready");
     const response = await (
@@ -266,7 +267,8 @@ export class CodexAgent {
       {
         threadId: active.threadId,
         expectedTurnId: active.turnId,
-        input: [{ type: "text", text: input, text_elements: [] }],
+        input: [...(input ? [{ type: "text", text: input, text_elements: [] }] : []),
+          ...images.map(item => ({ type: "image", url: `data:${item.mediaType};base64,${item.data}` }))],
       },
       { timeoutMs: this.options.requestTimeoutMs ?? 15_000 },
     );
@@ -737,8 +739,8 @@ export class CodexAgent {
         request.mode === "compact"
           ? { threadId }
           : { ...request.turn, threadId, input: turnInput as JsonValue,
-              // Omission now retains the last set. Replace our per-turn context even
-              // when empty, preserving the owner's other explicit context sources.
+              // Only supply this turn's context. An empty map adds nothing and does
+              // not erase prior turns or the caller's other context sources.
               additionalContext: request.context ? {
                 ...object(request.turn?.additionalContext),
                 agent_host: { kind: "untrusted", value: request.context },

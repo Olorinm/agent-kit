@@ -13,7 +13,7 @@ test("relay client forwards a command's arguments, falling back to the write too
     let body = ""; request.on("data", (chunk) => body += chunk); request.on("end", () => {
       const input = JSON.parse(body); seen.push(input);
       const action = input.input;
-      const result = action.action === "tools" ? { status: "completed", tools: [{ name: "google_gmail__gws_read" }, { name: "google_gmail__gws_write" }, { name: "google_gmail__get_thread" }] }
+      const result = action.action === "accounts" ? { status: "completed", accounts: [{ id: "google-gmail", kind: "google" }] }
         : action.name.endsWith("_read") ? { status: "failed", error: "gws_command_requires_write_tool" }
         : { status: "completed", result: { output: "sent" } };
       response.writeHead(200, { "content-type": "application/json" });
@@ -21,10 +21,10 @@ test("relay client forwards a command's arguments, falling back to the write too
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r)); t.after(() => server.close());
-  const env = { ...process.env, CODEX_THREAD_ID: "thread-1", CODEX_TOOL_CALL_ID: "exec-1", AGENT_HOST_RELAY_URL: `http://127.0.0.1:${server.address().port}` };
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, CODEX_THREAD_ID: "thread-1", CODEX_TOOL_CALL_ID: "exec-1", AGENT_HOST_RELAY_URL: `http://127.0.0.1:${server.address().port}` };
   const { stdout } = await run(process.execPath, [cli, "gws", "gmail", "+send", "--to", "a@example.test", "--subject", "Hi", "--body", "x y"], { env });
   assert.equal(stdout, "sent\n");
-  assert.deepEqual(seen.map((call) => call.input.name ?? call.input.action), ["tools", "google_gmail__gws_read", "google_gmail__gws_write"]);
+  assert.deepEqual(seen.map((call) => call.input.name ?? call.input.action), ["accounts", "google_gmail__gws_read", "google_gmail__gws_write"]);
   assert.deepEqual(seen[2].input.arguments.args, ["gmail", "+send", "--to", "a@example.test", "--subject", "Hi", "--body", "x y"]);
   assert.ok(seen.every((call) => call.threadId === "thread-1" && call.callId === "exec-1" && call.tool === "connected_apps"));
   // Outside an Agent shell command there is no identity to relay.
@@ -42,4 +42,30 @@ test("native session ID is enough and conflicting identities fail closed", async
   assert.equal(supportsSessionRelay("openclaw"), false);
   assert.equal(relayIdentity({}), undefined);
   assert.throws(() => relayIdentity({ DSH_SESSION_ID: "a", CLAUDE_CODE_SESSION_ID: "b" }), /ambiguous_shell_session/);
+});
+
+test("multi-account mail uses scoped references, exact selectors and a single approval-bound send", async t => {
+  const calls = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { input } = JSON.parse(body);
+    if (input.name) calls.push(input);
+    const result = input.action === "accounts" ? { accounts: [{ id: "mail-a", kind: "gmail", email: "a@example.test" },
+      { id: "mail-b", kind: "netease" }] } : { status: "completed", result: input.name.endsWith("read_message")
+        ? { id: "123:7", replyTo: "other@example.test", subject: "question" } : { messages: [{ id: "123:7" }] } };
+    res.end(JSON.stringify({ result: { success: true, contentItems: [{ text: JSON.stringify(result) }] } }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const exec = (...args) => run(process.execPath, [cli, "mau-mail", ...args], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+    CLAUDE_CODE_SESSION_ID: "s", AGENT_HOST_RELAY_URL: `http://127.0.0.1:${server.address().port}` } });
+  await assert.rejects(exec("search"), /Select one/);
+  await assert.rejects(exec("search", "--account", "mail-a"), /before/);
+  await assert.rejects(exec("--account", "mail-a", "read", "mail-b:123:7"), /another account/);
+  assert.equal(calls.length, 0);
+  assert.match((await exec("--account", "a@example.test", "search", "--unread")).stdout, /mail-a:123:7/);
+  await exec("reply", "mail-a:123:7", "--text", "answer");
+  assert.deepEqual(calls.map(c => c.name), ["mail_a__search_inbox", "mail_a__read_message", "mail_a__send_message"]);
+  assert.deepEqual(calls.at(-1).arguments, { to: "other@example.test", subject: "Re: question", text: "answer" });
 });

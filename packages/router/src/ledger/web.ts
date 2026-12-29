@@ -67,7 +67,8 @@ export const readRequest = z.object({ seq }).strict();
 export const redactRequest = z.object({ idempotencyKey: key, deleteReply: z.literal(true).optional() }).strict();
 export const answerRequest = z.object({ idempotencyKey: key, choiceId: z.string().min(1).max(16).optional(), text: z.string().min(1).max(baseLimits.textBytes).optional(),
   result: z.json().optional() }).strict().refine((body) => [body.choiceId !== undefined, body.text !== undefined, "result" in body].filter(Boolean).length <= 1, "one_answer_form");
-export const steerRequest = z.object({ idempotencyKey: key, text: z.string().min(1).max(baseLimits.textBytes) }).strict();
+export const steerRequest = z.object({ idempotencyKey: key, text: z.string().max(baseLimits.textBytes),
+  attachments: z.array(z.string().min(1).max(128)).max(ATTACHMENT_LIMITS.perMessage).optional() }).strict();
 export const resetRequest = z.object({ idempotencyKey: key, cancelActive: z.boolean().optional() }).strict();
 export const purgeRequest = z.object({ idempotencyKey: key, confirm: z.string().max(512), cancelActive: z.boolean().optional() }).strict();
 const historyQuery = z.object({ before: seq.optional(), after: seq.optional(), generation: z.coerce.number().int().min(1).optional(),
@@ -350,11 +351,11 @@ export function createWebLedger(dependencies: WebLedgerDependencies) {
   router.post("/chats/:chatId/turns/:turnId/steer", commands, async (req, res) => {
     const body = steerRequest.parse(req.body ?? {});
     if (Buffer.byteLength(body.text) > baseLimits.textBytes) throw new WorkError("message_too_large", 413);
-    if (!body.text.trim()) throw new WorkError("message_empty", 422);
+    if (!body.text.trim() && !body.attachments?.length) throw new WorkError("message_empty", 422);
     const chatId = req.params.chatId as string, turnId = req.params.turnId as string, { target, resolved, control, render, work } = await controlled(res, chatId, true, true);
     work?.validate(body.text);
-    res.json(await once(res, target, body.idempotencyKey, ["turn.steer", chatId, turnId, body.text], async () => {
-      const result = await control.steer(resolved.sessionKey, turnId, { personId: principal(res).personId, idempotencyKey: body.idempotencyKey, text: body.text });
+    res.json(await once(res, target, body.idempotencyKey, ["turn.steer", chatId, turnId, body.text, body.attachments ?? []], async () => {
+      const result = await control.steer(resolved.sessionKey, turnId, { personId: principal(res).personId, ...body });
       if (work && result.status === "accepted" && !resolved.ledger.event(result.event.eventId)?.body.redacted)
         work.record(resolved.sessionKey, result.event, false);
       return result.status === "accepted" ? { status: "accepted", event: render(result.event) } : result;

@@ -233,6 +233,7 @@ export function createNativeRuntime(
   let run: ServiceRuntime["run"];
   let close: ServiceRuntime["close"];
   let steer: ServiceRuntime["steer"];
+  let steerTurnId: ServiceRuntime["steerTurnId"];
   let commands: ServiceRuntime["commands"];
   let compact:
     | ((request: RuntimeTurn) => Promise<{
@@ -331,7 +332,8 @@ export function createNativeRuntime(
       };
       sessions = agent.sessions;
       close = () => { native?.close(); return agent.close(); };
-      steer = (sessionId, input) => agent.steer(sessionId, input);
+      steerTurnId = sessionId => agent.steerTurnId(sessionId);
+      steer = (sessionId, input, _id, images) => agent.steer(sessionId, input, images);
       nativeCompaction = true;
       break;
     }
@@ -370,7 +372,7 @@ export function createNativeRuntime(
       });
       sessions = agent.sessions;
       close = () => agent.close();
-      steer = (sessionId, input) => agent.steer(sessionId, input);
+      steer = (sessionId, input, _id, images) => agent.steer(sessionId, input, images);
       nativeCompaction = true;
       break;
     }
@@ -491,7 +493,7 @@ export function createNativeRuntime(
             details: "Requires Gateway question.requested and question.resolve for this run." }
         : { status: "unsupported", reason: "configuration_required",
             details: "This Gateway connection has questionInput disabled." };
-      steer = (sessionId, input) => agent.steer(sessionId, input);
+      steer = (sessionId, input, dispatchId) => agent.steer(sessionId, input, dispatchId);
       run = (request) =>
         agent.run({
           ...config.runOptions,
@@ -716,11 +718,12 @@ export function createNativeRuntime(
     unloadSession,
     supportsCompaction: nativeCompaction || Boolean(compact),
     steer,
+    ...(steerTurnId && { steerTurnId }),
     commands,
     close,
     async *run(request): AsyncIterable<ServiceEvent> {
       await validateRuntimeSettings(request.settings);
-      if (request.attachments?.length)
+      if (request.attachments?.length && !request.workspaceAttachments?.length)
         request = {
           ...config.runOptions,
           ...request,

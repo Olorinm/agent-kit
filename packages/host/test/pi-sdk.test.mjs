@@ -42,7 +42,8 @@ test("Host resumes and forks native Pi session files with the same IDs Pi lists"
   assert.deepEqual(resumed.at(-1).outcome, { status: "completed" });
   assert.equal(resumed.find(e => e.type === "session.bound").threadId, id);
   const system = JSON.stringify(seen.at(-1).messages.filter(m => m.role === "system"));
-  assert.match(system, /Changed duty/); assert.match(system, /Current state/);
+  assert.match(system, /Changed duty/); assert.doesNotMatch(system, /Current state/);
+  assert.match(JSON.stringify(seen.at(-1).messages.filter(m => m.role === "user")), /Current state/);
   assert.ok((await second.sessions.history("document")).items.length);
   await second.sessions.rename("document", "My title");
   assert.equal(PiSessions.open(file).getSessionName(), "My title");

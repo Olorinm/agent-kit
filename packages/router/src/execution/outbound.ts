@@ -49,7 +49,7 @@ export const hostOperations = {
   preflightFiles: "check", claimOutputs: "read", online: "read", connect: "control", start: "check", findRun: "read", inspectRuntime: "read",
   discoverRuntime: "deny", nativeSessions: "deny", nativeRequest: "deny", nativeNotification: "deny",
   nativeEvents: "deny", nativeRequests: "deny", resolveNativeRequest: "deny", get: "read", cancel: "control",
-  calls: "read", resolve: "check", events: "read", steer: "check", readFile: "deny", writeFile: "deny",
+  calls: "read", resolve: "check", events: "read", steer: "check", steerReceipt: "read", readFile: "deny", writeFile: "deny",
 } satisfies Record<Methods, "read" | "control" | "check" | "deny">;
 
 // All interaction surfaces, including recovery, use the same refusal path.

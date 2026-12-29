@@ -9,6 +9,7 @@ import WebSocket from "ws";
 import { OutboundBlockedError, type OutboundGuard, HostRuns, createRouter, HostLinks, HOST_LINK_SOCKET_PATH, HOST_OFFLINE, type HostLinkEvent } from "../src/server.js";
 import { DurableStore } from "../src/communication/store.js";
 import { PAIRING } from "../src/ledger/pairing-codes.js";
+import { AgentLedger } from "../src/ledger/ledger.js";
 import { ChannelHttpError } from "../src/http.js";
 import { until } from "./ledger-fixture.js";
 import { admission, harness, WorkHost } from "./fixtures/work-harness.js";
@@ -315,6 +316,12 @@ describe("a Host that is not connected", () => {
     await h.round();
     expect(host.starts).toHaveLength(2);
     expect(host.starts[1]!.sessionId).not.toBe(host.starts[0]!.sessionId);
+    const ledger = AgentLedger.open(h.store);
+    expect(ledger.events(submitted.sessionId).filter(e => e.kind === "window")).toMatchObject([{
+      role: "system", senderType: "system", turnId: submitted.taskId, body: { window: 1, reason: "migration" },
+    }]);
+    expect(ledger.contextFor(submitted.sessionId)).toBe(submitted.sessionId);
+    expect(ledger.events(submitted.sessionId).some(e => e.role === "assistant")).toBe(false);
     host.finish(2, "Continued."); await h.round();
     expect(h.sessions.get("changed")).toMatchObject({ taskId: submitted.taskId, status: "completed", answer: "Continued." });
   });
@@ -618,6 +625,8 @@ it("rotates idle contexts on scope change, retaining active and unknown bindings
   await h.round();
   expect(h.host.starts).toHaveLength(2);
   expect(h.host.starts[1]!.sessionId).not.toBe(old);
+  expect(AgentLedger.open(h.store).eventByKey(start.sessionId, "fresh:" + h.host.starts[1]!.sessionId))
+    .toMatchObject({ kind: "window", role: "system", body: { window: 1, reason: "migration" } });
   expect(h.store.get("communication_runs", "pending")).toMatchObject({ phase: "unknown" });
 });
 

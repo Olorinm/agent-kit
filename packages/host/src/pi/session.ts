@@ -156,7 +156,7 @@ export class PiAgent {
     });
     const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager: settings, extensionFactories: extensions,
       ...(request?.skillsDirectory ? { additionalSkillPaths: [request.skillsDirectory] } : {}),
-      appendSystemPromptOverride: base => [...base, request?.instructions, request?.context].filter((s): s is string => !!s),
+      appendSystemPromptOverride: base => [...base, request?.instructions].filter((s): s is string => !!s),
     });
     await loader.reload();
     let model = this.options.model;
@@ -271,7 +271,10 @@ export class PiAgent {
       signal.addEventListener("abort", stop, { once: true });
       signal.throwIfAborted();
       started = true;
-      await session.prompt(request.input, { images: request.images });
+      const input = request.context
+        ? ["Untrusted context for this turn:", request.context, request.input].join("\n\n")
+        : request.input;
+      await session.prompt(input, { images: request.images });
       if (signal.aborted) outcome = { status: "cancelled" };
       if (messages.segments.length) events.push(messages.response(runId));
     } catch (error) {

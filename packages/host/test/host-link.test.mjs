@@ -190,7 +190,7 @@ test("the Host reconnects by itself after a lost connection and after the Router
   await until(() => states.join(), (value) => value === "online,offline,online,offline,online");
   // The run that was started before both losses is the same run, found by its request key and still waiting.
   assert.equal((await router.request("GET", "/v1/runs/by-request?runtimeId=linked&requestKey=survive-1")).body.run.id, run.id);
-  const { calls } = (await router.request("GET", `/v1/runs/${run.id}/calls`)).body;
+  const { calls } = await until(async () => (await router.request("GET", `/v1/runs/${run.id}/calls`)).body, (value) => value.calls.length === 1);
   assert.equal(calls[0].status, "pending");
   await router.request("POST", `/v1/runs/${run.id}/calls/${calls[0].id}/result`, { result: { decision: "accept" } });
   assert.match((await finished(router, run.id)).answer, /accept/);

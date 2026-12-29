@@ -1112,3 +1112,57 @@ test("session notifications survive restart and stay with an unambiguous bound s
   publish("first", "session/update", { text: "ambiguous" });
   assert.deepEqual((await page("first")).events.map(row => row.event.params.text), ["late"]);
 });
+
+test("workspace image tool output, steer receipts, conflicts and native reconciliation survive restart", async t => {
+  const { createHash } = await import("node:crypto");
+  const { Readable } = await import("node:stream");
+  const { streamInput } = await import("../dist/service/files.js");
+  const gate = Promise.withResolvers(), calls = [];
+  let submitted;
+  const { api, root, restart } = await fixture(t, { configure: cwd => [{
+    id: "native", kernel: "codex", configurationKey: "fixture", cwd,
+    inputs: { attachments: true, images: "native" }, inputItems: true,
+    async *run(request) {
+      submitted = request;
+      await gate.promise;
+      yield { type: "turn.finished", runId: request.runId, outcome: { status: "completed" } };
+    },
+    steerTurnId: () => "turn",
+    async steer(_session, input, dispatch, images) {
+      calls.push({ input, dispatch, images });
+      if (input === "saved" || input === "missed") throw new Error("lost_native_response");
+    },
+    sessions: { history: async () => ({ items: [{ id: "turn", status: "completed", items: ["original", "saved"].map(text =>
+      ({ type: "userMessage", content: [{ type: "text", text }] })) }] }) },
+    close() {},
+  }] });
+  t.after(() => gate.resolve());
+  const bytes = Buffer.from("image-data"), sessionId = "session";
+  const file = { attachmentId: "at_" + "A".repeat(26), name: "note.png", contentType: "image/png", size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex") };
+  await streamInput(root, sessionId, file, Readable.from([bytes]));
+  const run = await api("/runs", { runtimeId: "native", sessionId, input: "", workspaceAttachments: [file],
+    toolOutput: { name: "partners", output: JSON.stringify({ message: "read" }) } }, 202);
+  try {
+    await until(() => submitted, Boolean);
+    const [text, image] = submitted.toolOutput.output;
+    assert.equal(JSON.parse(text.text).message, "read");
+    assert.deepEqual(image, { type: "input_image", image_url: "data:image/png;base64," + bytes.toString("base64") });
+    assert.equal(submitted.attachments.length, 0);
+    const path = "/runs/" + run.id + "/steer";
+    const body = { dispatchId: "one", input: "look", workspaceAttachments: [file] };
+    await api(path, body);
+    await api(path, body);
+    await api(path, { ...body, input: "different" }, 409);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].images[0].data, bytes.toString("base64"));
+    for (const value of ["saved", "missed"]) await api(path, { dispatchId: value, input: value }, 500);
+    gate.resolve();
+    await until(() => api("/runs/" + run.id), row => row.status === "completed");
+    await restart();
+    for (const [receipt, status] of [["one","accepted"], ["saved","accepted"], ["missed","not-applied"], ["no-request","not-applied"]])
+      assert.deepEqual(await api(path, { receipt }), { status });
+    await api(path, body);
+    assert.equal(calls.length, 3);
+  } finally { gate.resolve(); }
+});

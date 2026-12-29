@@ -279,8 +279,8 @@ export class AgentHostClient {
   cancel(runId: string) {
     return this.request(`/runs/${encodeURIComponent(runId)}/cancel`, {});
   }
-  steer(runId: string, input: string) {
-    return this.request(`/runs/${encodeURIComponent(runId)}/steer`, { input });
+  steer(runId: string, input: string, dispatchId?: string) {
+    return this.request(`/runs/${encodeURIComponent(runId)}/steer`, { input, dispatchId });
   }
   async readFile(
     sessionId: string,

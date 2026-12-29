@@ -41,3 +41,15 @@ test("read client rejects non-private keys, insecure or variable endpoints and o
   finally { globalThis.fetch = fetch; }
   assert.equal(calls, 1);
 });
+
+test("catalogs beyond 300 tools are complete and a repeated cursor cannot loop", async () => {
+  const { listConnectorTools } = await import("../dist/read-client.js");
+  const signal = new AbortController().signal;
+  const result = await listConnectorTools({ listTools: async ({ cursor }) => {
+    const page = Number(cursor || 0);
+    return { tools: Array.from({ length: 100 }, (_, i) => ({ name: String(page * 100 + i) })),
+      ...(page < 3 ? { nextCursor: String(page + 1) } : {}) };
+  } }, signal);
+  assert.equal(result.tools.at(-1).name, "399");
+  await assert.rejects(listConnectorTools({ listTools: async () => ({ tools: [], nextCursor: "1" }) }, signal), /connector_cursor_loop/);
+});

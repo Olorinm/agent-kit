@@ -56,6 +56,8 @@ export class TaskStore {
         CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, run_id TEXT NOT NULL, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS steer_receipts (run_id TEXT, dispatch_id TEXT, hash TEXT NOT NULL,
+          status TEXT NOT NULL, turn_id TEXT, text_hash TEXT, PRIMARY KEY(run_id, dispatch_id));
         CREATE TABLE IF NOT EXISTS submissions (runtime_id TEXT NOT NULL, request_key TEXT NOT NULL, hash TEXT NOT NULL, run_id TEXT NOT NULL, PRIMARY KEY(runtime_id, request_key));
         CREATE TABLE IF NOT EXISTS events (run_id TEXT NOT NULL, sequence INTEGER NOT NULL, data TEXT NOT NULL, transient INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run_id, sequence));
         ${eventBlockSchema}
@@ -84,6 +86,22 @@ export class TaskStore {
       this.db.close();
       throw error;
     }
+  }
+  steerReceipt(run: string, id: string) {
+    return this.db.prepare("SELECT hash,status,turn_id AS turnId,text_hash AS textHash FROM steer_receipts WHERE run_id=? AND dispatch_id=?")
+      .get(run, id) as { hash: string; status: string; turnId?: string; textHash?: string } | undefined;
+  }
+  beginSteer(run: string, id: string, hash: string) {
+    this.db.prepare("INSERT INTO steer_receipts(run_id,dispatch_id,hash,status) VALUES(?,?,?,'unknown')").run(run, id, hash);
+  }
+  bindSteer(run: string, id: string, turn: string, textHash: string) {
+    this.db.prepare("UPDATE steer_receipts SET turn_id=?, text_hash=? WHERE run_id=? AND dispatch_id=?").run(turn, textHash, run, id);
+  }
+  uniqueSteer(run: string, textHash: string) {
+    return this.db.prepare("SELECT count(*) AS n FROM steer_receipts WHERE run_id=? AND text_hash=?").get(run, textHash)?.n === 1;
+  }
+  settleSteer(run: string, id: string, status: "accepted" | "not-applied") {
+    this.db.prepare("UPDATE steer_receipts SET status=? WHERE run_id=? AND dispatch_id=?").run(status, run, id);
   }
   close() {
     this.db.close();

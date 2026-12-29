@@ -91,16 +91,28 @@ export class ClaudeAgent {
   private readonly active = new Map<string, AbortController>();
   private readonly inputs = new Map<
     string,
-    { sessionId: string; queue: AsyncEventQueue<SDKUserMessage> }
+    { sessionId: string; queue: AsyncEventQueue<SDKUserMessage>; receipts: Map<string, (taken: boolean) => void> }
   >();
-  async steer(sessionId: string, input: string) {
+  async steer(sessionId: string, input: string, images: Array<{ data: string; mediaType: string }> = []) {
     const active = this.inputs.get(sessionId);
     if (!active) throw new Error("run_not_found");
+    const message = userMessage(input, active.sessionId);
+    if (images.length) {
+      message.message.content = [
+        ...(input ? [{ type: "text" as const, text: input }] : []),
+        ...images.map(image => ({ type: "image" as const, source: {
+          type: "base64" as const, media_type: claudeImage(image.mediaType)!, data: image.data,
+        } })),
+      ];
+    }
+    const uuid = randomUUID();
+    const taken = new Promise<boolean>(resolve => active.receipts.set(uuid, resolve));
     active.queue.push({
-      ...userMessage(input, active.sessionId),
-      uuid: randomUUID(),
+      ...message,
+      uuid,
       priority: "now",
     });
+    if (!await taken) throw new Error("steer_not_applied");
   }
   // The bundled CLI accepts settings over initialize. Preserve explicit transports
   // and the SDK's compatibility defaults when owners supply an external CLI.
@@ -294,6 +306,7 @@ export class ClaudeAgent {
     let compacted = false;
     let flushDiagnostic: (() => void) | undefined;
     let inputQueue: AsyncEventQueue<SDKUserMessage> | undefined;
+    const receipts = new Map<string, (taken: boolean) => void>();
     let outcome: TurnOutcome = {
       status: "failed",
       error: "native_terminal_missing",
@@ -562,15 +575,22 @@ export class ClaudeAgent {
         once: true,
       });
       if (request.mode !== "compact")
-        this.inputs.set(request.sessionId, { sessionId, queue: inputQueue });
+        this.inputs.set(request.sessionId, { sessionId, queue: inputQueue, receipts });
       started = true;
       for await (const message of this.host.stream({
         sessionId,
-        prompt: inputQueue,
+        // A queued SDK input is not yet a receipt. If the result wins this
+        // race, the host can safely tell Router to deliver it next turn.
+        prompt: (async function* (queue) {
+          for await (const item of queue) {
+            if (item.uuid) { receipts.get(item.uuid)?.(true); receipts.delete(item.uuid); }
+            yield item;
+          }
+        })(inputQueue),
         afterMessage: async (message) => {
           if (
             message.type === "result" ||
-            (message.type === "system" &&
+            (request.mode === "compact" && message.type === "system" &&
               message.subtype === "compact_boundary")
           ) {
             this.inputs.delete(request.sessionId);
@@ -663,6 +683,7 @@ export class ClaudeAgent {
             };
     } finally {
       flushDiagnostic?.();
+      for (const settle of receipts.values()) settle(false);
       inputQueue?.close();
       if (registered) this.inputs.delete(request.sessionId);
       controller.abort();

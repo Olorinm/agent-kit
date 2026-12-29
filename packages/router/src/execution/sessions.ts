@@ -1,4 +1,4 @@
-import { steerRun } from "./steer.js";
+import { randomUUID } from "node:crypto";
 import { preflightMessage, type OutboundGuard } from "./outbound.js";
 import { SendMessageRequest, TaskState } from "@a2a-js/sdk";
 import { z } from "zod";
@@ -145,6 +145,13 @@ export class WorkSessions {
     private readonly validate: () => void = () => {},
     private readonly dependencyWait?: (input: WorkDependencyWait) => () => void,
     private readonly guard?: OutboundGuard) {
+    communication.queueSteer = async (event, duplicate) => {
+      const eventId = "steer-" + event.eventId;
+      await this.enqueue({ eventId, sessionId: event.sessionKey, input: String(event.body.text ?? ""),
+        admission: { kind: "owner", owner, agentId, reference: eventId },
+        ...(duplicate && { context: { possibleDuplicate: true } }),
+      }, event.eventId);
+    };
     // A work event's turn ended: recorded with the task's terminal state, in the same transaction (`settlements`).
     work.settled = (task) => {
       const ledger = AgentLedger.open(this.store), inputId = ledger.inputForTurn(task.id);
@@ -387,7 +394,8 @@ export class WorkSessions {
     }
     uploads.service.commit(owner, ids);
   }
-  async submit(input: WorkSessionSubmission): Promise<WorkEventResult> {
+  submit(input: WorkSessionSubmission) { return this.enqueue(input); }
+  private async enqueue(input: WorkSessionSubmission, steerEvent?: string): Promise<WorkEventResult> {
     this.validate(); identifier.parse(input.eventId);
     admissionSchema.parse(input.admission);
     if (input.admission.agentId !== this.agentId || input.admission.owner !== this.owner || !input.admission.reference)
@@ -424,7 +432,8 @@ export class WorkSessions {
     }
     if ((this.guard || this.host.preflightFiles) && input.admission.kind === "owner") {
       const uploads = this.communication.ownerUploads, ids = input.attachments ?? [];
-      const files = input.attachmentSource ? quotedUploads(this.communication.ledger, input.attachmentSource) : this.retryFiles(input);
+      const files: MessageAttachment[] = steerEvent ? await this.communication.eventFiles(steerEvent)
+        : input.attachmentSource ? quotedUploads(this.communication.ledger, input.attachmentSource) : this.retryFiles(input);
       if (input.attachmentSource && !files.length) throw new WorkError("attachment_not_found", 422);
       if (ids.length + files.length > ATTACHMENT_LIMITS.perMessage) throw new WorkError("too_many_attachments", 422);
       if (ids.length || files.length) {
@@ -453,6 +462,11 @@ export class WorkSessions {
     if (this.store.get<SessionMetadata>("work_sessions", sessionId)?.archived) throw new WorkError("session_archived", 409);
     // Frozen at submission, as a channel turn's reply route is frozen at receipt.
     const route = reply ? this.communication.ownerRoute(sessionId, reply.connectionId) : undefined;
+    if (steerEvent) {
+      const origin = this.communication.ledger.event(steerEvent);
+      if (!origin || origin.body.redacted || origin.sessionKey !== sessionId ||
+          this.communication.ledger.session(sessionId)?.window !== origin.window) throw new WorkError("steer_expired", 409);
+    }
     this.withUploads(input, files => this.work.submit(SendMessageRequest.fromJSON({ message: {
       messageId: `work-event-${digest(key(this.agentId, input.eventId))}`, contextId,
       role: input.admission.kind === "owner" ? "ROLE_USER" : "ROLE_AGENT", parts: [{ text: input.input }],
@@ -470,7 +484,7 @@ export class WorkSessions {
       } satisfies WorkInput);
       this.store.set("work_session_events", input.eventId, { eventId: input.eventId, sessionId, taskId: task.id, hash,
         ...(route ? { reply: routeFacts(route, reply!.connectionId) } : {}) } satisfies WorkEvent);
-      this.record({ ...input, sender, display }, sessionId, task.id, files, route);
+      this.record({ ...input, sender, display }, sessionId, task.id, files, route, steerEvent);
     }));
     return this.get(input.eventId);
   }
@@ -478,14 +492,15 @@ export class WorkSessions {
    * ADR 0005 6.7: the submitted input and its turn, in the target or a fresh work session, with the admission. With an
    * owner route (ADR 20.2) the input keeps it, and the turn answers along it. `display` is kept here only: on the event.
    */
-  private record(input: WorkSessionSubmission, sessionId: string, taskId: string, files: MessageAttachment[], route?: OwnerRoute) {
+  private record(input: WorkSessionSubmission, sessionId: string, taskId: string, files: MessageAttachment[], route?: OwnerRoute, steerEvent?: string) {
     const ledger = AgentLedger.open(this.store);
     ledger.atomic(() => {
       const kind = input.admission.kind === "owner" ? "work" : input.admission.kind;
       if (sessionId === this.ownerSession) ledger.ensureSession(sessionId, "owner_main", "owner-main");
       else ledger.ensureSession(sessionId, kind, `${kind}:${sessionId}`);
       const owner = input.admission.kind === "owner", sender = input.sender;
-      const event = ledger.append(sessionId, { kind: "message", role: "user", senderType: owner ? "person" : sender ? "agent" : "system",
+      if (steerEvent) ledger.annotate(steerEvent, { turnId: taskId, body: { steer: false, delivery: "queued" } });
+      const event = steerEvent ? ledger.event(steerEvent)! : ledger.append(sessionId, { kind: "message", role: "user", senderType: owner ? "person" : sender ? "agent" : "system",
         senderId: owner ? personId(this.owner) : sender ? sender.id : input.admission.kind, idempotencyKey: `work:${input.eventId}`, turnId: taskId,
         ...(route?.conversationId ? { conversationId: route.conversationId } : {}),
         body: { text: input.input, origin: owner ? "work" : input.admission.kind, reference: input.admission.reference,
@@ -549,15 +564,16 @@ export class WorkSessions {
   history(sessionId: string, options: { cursor?: string; limit?: number; itemsView?: "notLoaded" | "summary" | "full"; sortDirection?: "asc" | "desc" } = {}) {
     return this.native(sessionId, { action: "history", ...options });
   }
-  async steer(sessionId: string, input: string) {
+  async steer(sessionId: string, input: string, idempotencyKey: string = randomUUID(), attachments?: string[]) {
+    const ledger = this.communication.ledger, control = this.communication.steering;
     const binding = this.binding(sessionId);
-    if (!this.host.steer) throw new WorkError("host_steer_unsupported", 409);
     const run = this.store.entries<RunBinding>("communication_runs").map(({ value }) => value)
       .find(run => run.sessionId === binding.sessionId && run.phase === "running" && run.runId);
-    if (!run?.runId) throw new WorkError("active_run_not_found", 404);
-    const result = await steerRun(this.store, this.host, run.runId, input);
-    if ("error" in result) throw result.error;
-    if (result.status !== "accepted") throw new WorkError("steer_" + result.status.replace("-", "_"), 409);
+    const person = personId(this.owner);
+    const prior = ledger.eventByKey(sessionId, `web:${person}:${idempotencyKey}`);
+    const turnId = prior?.body.targetTurn as string | undefined ?? run?.taskId;
+    if (!turnId || !control) throw new WorkError("active_run_not_found", 404);
+    await control.steer(sessionId, turnId, { personId: person, idempotencyKey, text: input, attachments });
   }
   /** Wait on durable Router observations; it does not wake a Host or hold the worker's dispatch loop. */
   async wait(eventIds: string[], options: WorkSessionWaitOptions = {}) {
