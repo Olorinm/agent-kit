@@ -5,6 +5,13 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [Unreleased]
+
+- Host upgrades Claude Agent SDK to 0.3.358 and Pi to 1.12.0, pins Codex 0.180.0 for tests and records the [nine kernel checks](packages/host/docs/kernel-support.md).
+- Host negotiates Kimi text steering, releases idle Kimi sessions for isolated history replay and reports Codex MCP task progress on the original call.
+- Host and Router support opt-in Codex history with deferred images and saved tool outputs. Upgrade both packages for the Router path. Existing full reads keep their defaults.
+- Environment updates the Cloudflare launcher to Codex 0.180.0, Antigravity 1.6.6 and DeepSeek Harness 0.4.0-rc.2. Deploy the matching egress policy with the launcher.
+
 ## [0.11.0-alpha.48] - 2026-12-30
 
 - Host and Router separate trusted per-turn instructions from contextual data, negotiate support with the active Host and preserve repeated instructions across Codex turns. Report session compaction on supported kernels.

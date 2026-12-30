@@ -27,7 +27,9 @@ The HTTP service preserves attachment bytes, supported native image inputs and i
 - Run personal tasks with `agent-host init`, `doctor` and `run`.
 - Connect product tools and route supported native approvals and structured questions to your UI.
 - Preserve native model loops, tools, transcripts and permission semantics.
-- Expose optional controls such as steering and compaction where supported by each Agent.
+- Steer active Kimi prompts when negotiated and track live Codex MCP task progress.
+- [Load Codex images and saved tool outputs on demand](docs/common-api.md#deferred-codex-history) while keeping full history available.
+- Expose optional controls such as compaction where supported by each Agent.
 - Query shared capability descriptions and select an embedded adapter through `createAgent()`, while retaining its native methods and options.
 - Keep storage, runtime configuration and product authorization explicit.
 
