@@ -46,6 +46,12 @@ and runtime. `list` and `getSession` inspect this directory without waking an ex
 environment. `read`, `history`, `native` (bounded session actions), `fork`, and `steer`
 operate on that stored mapping. A supplied native thread ID cannot select another session.
 
+For Codex summaries, use `sessions.history(id, { deferImages: true })`.
+Pass a returned reference to `sessions.native(id, { action: "readImage", imageRef })`.
+Use `action: "items"` with `turnId` and `deferOutput: { commandExecution: true, mcpToolCall: true }`
+to omit eligible outputs. To retrieve them, replace `deferOutput` with `itemIds` for that turn.
+These fields also work on the owner session's `native` route with an upgraded Host.
+
 `submit` writes the work event and server-authored admission in the same transaction as the
 durable work item. Reusing an event ID with different input is rejected. `lookup`/`get`
 return the saved task status and latest observed answer without contacting Host. `wait`

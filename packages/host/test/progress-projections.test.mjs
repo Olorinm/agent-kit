@@ -36,8 +36,11 @@ test("progress keeps raw messages and marks usage scope rather than inventing to
   assert.equal(projectProgress(usage)[1].inputTokens, 15);
 });
 
-test("tool progress projects actual Claude, Pi, Hermes and OpenClaw event shapes with stable call IDs", () => {
+test("tool progress projects actual Codex, Claude, Pi, Hermes and OpenClaw event shapes with stable call IDs", () => {
   const cases = [
+    ["item/started", { item: { type: "mcpToolCall", id: "call", tool: "lookup" } }, "started"],
+    ["item/mcpToolCall/progress", { threadId: "t", turnId: "u", itemId: "call", message: "page 2" }, "updated"],
+    ["item/completed", { item: { type: "mcpToolCall", id: "call", tool: "lookup" } }, "finished"],
     [
       "claude.message",
       {
@@ -123,5 +126,9 @@ test("tool progress projects actual Claude, Pi, Hermes and OpenClaw event shapes
     assert.equal(projected[1].type, "native.tool");
     assert.equal(projected[1].callId, "call");
     assert.equal(projected[1].phase, phase);
+    if (method === "item/mcpToolCall/progress") {
+      assert.equal(projected[1].summary, params.message);
+      assert.deepEqual(projected[1].native, params);
+    }
   }
 });

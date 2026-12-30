@@ -1,6 +1,6 @@
 import { AssistantMessages } from "../assistant-messages.js";
 import { storageIdentity } from "../storage.js";
-import { SessionManager, sessionPage } from "../sessions.js";
+import { InvalidSessionQuery, SessionManager, sessionPage } from "../sessions.js";
 import { projectProgress } from "../progress.js";
 import { routeInteraction, type InteractionHandler } from "../interactions.js";
 import {
@@ -114,10 +114,12 @@ export class CodexAgent {
           return sessionPage(native.data, native, native.nextCursor);
         },
         history: async (id, o) => {
+          const itemsView = o.itemsView ?? (o.deferImages ? "summary" : "full");
+          if (o.deferImages && itemsView !== "summary") throw new InvalidSessionQuery("defer_images_requires_summary");
           const client = await this.connect();
           const page = object(await client.request("thread/turns/list", {
             threadId: id, limit: o.limit ?? 100, cursor: o.cursor,
-            sortDirection: o.sortDirection, itemsView: o.itemsView ?? "full",
+            sortDirection: o.sortDirection, itemsView, deferImages: o.deferImages,
           }, { signal: o.signal })) ?? {};
           return sessionPage(page.data, page, page.nextCursor);
         },
@@ -130,10 +132,22 @@ export class CodexAgent {
           return sessionPage(page.data, page, page.nextCursor);
         },
         items: async (id, o) => {
-          const page = object(await (await this.connect()).request("thread/items/list", {
-            threadId: id, turnId: o.turnId, limit: o.limit ?? 100, cursor: o.cursor, sortDirection: o.sortDirection,
+          if ((o.itemIds || o.deferOutput) && !o.turnId) throw new InvalidSessionQuery("turn_id_required");
+          if (o.itemIds && (o.limit != null || o.cursor != null || o.sortDirection))
+            throw new InvalidSessionQuery("item_ids_conflict_with_pagination");
+          const page = object(await (await this.connect()).request(o.itemIds ? "thread/items/read" : "thread/items/list", {
+            threadId: id, turnId: o.turnId, deferImages: o.deferImages, deferOutput: o.deferOutput,
+            ...(o.itemIds ? { itemIds: o.itemIds } : { limit: o.limit ?? 100, cursor: o.cursor, sortDirection: o.sortDirection }),
           }, { signal: o.signal })) ?? {};
           return sessionPage(page.data, page, page.nextCursor);
+        },
+        readImage: async (id, { turnId, itemId, index, sourceKey }, signal) => {
+          const image = object(await (await this.connect()).request("thread/images/read", {
+            threadId: id, turnId, itemId, index, sourceKey: sourceKey ?? undefined,
+          }, { signal }));
+          if (typeof image?.url === "string") return { url: image.url };
+          if (typeof image?.result === "string") return { result: image.result };
+          throw new Error("invalid_native_session_image");
         },
         rename: async (id, name) => { await (await this.connect()).request("thread/name/set", { threadId: id, name }); },
         archive: async (id, archived) => { await (await this.connect()).request(archived ? "thread/archive" : "thread/unarchive", { threadId: id }); },

@@ -32,10 +32,14 @@ export interface HostStartInput {
   admission?: HostAdmission;
 }
 export interface NativeSessionInput {
-  runtimeId: string; action: "list" | "bindings" | "read" | "history" | "items" | "fork" | "delete" | "rename" | "archive" | "unarchive" | "adopt" | "commands" | "background-events";
+  runtimeId: string; action: "list" | "bindings" | "read" | "history" | "items" | "readImage" | "fork" | "delete" | "rename" | "archive" | "unarchive" | "adopt" | "commands" | "background-events";
   sessionId?: string | undefined; targetSessionId?: string | undefined; nativeSessionId?: string | undefined; entryId?: string | undefined;
   limit?: number | undefined; cursor?: string | undefined; name?: string | undefined; turnId?: string | undefined; sortDirection?: "asc" | "desc" | undefined;
   itemsView?: "notLoaded" | "summary" | "full" | undefined; beforeEntryId?: string | undefined; archived?: boolean | undefined;
+  deferImages?: boolean | undefined; itemIds?: string[] | undefined;
+  deferOutput?: { commandExecution?: boolean | undefined; mcpToolCall?: boolean | undefined } | undefined;
+  imageRef?: { turnId: string; itemId: string; index: number; sourceKey?: string | null | undefined;
+    width?: number | null | undefined; height?: number | null | undefined } | undefined;
   searchTerm?: string | undefined; sourceKinds?: string[] | undefined; instructions?: string | undefined; tools?: HostTool[] | undefined;
 }
 /** How Router reaches a Host's v1 operations: plain HTTP (`ServiceHttp`) or a connection the Host opened. */

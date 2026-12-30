@@ -100,10 +100,16 @@ export interface ServiceDependencies {
 /** Request bodies of the owner routes below; `api-reference.ts` publishes them as JSON Schema. */
 export const emptyRequest = z.object({}).strict();
 export const createAgentRequest = z.object({ name: agentProfileName }).strict();
-export const nativeSessionRequest = z.object({ action: z.enum(["read", "history", "items", "rename", "archive", "unarchive", "delete", "commands", "background-events"]),
+export const nativeSessionRequest = z.object({ action: z.enum(["read", "history", "items", "readImage", "rename", "archive", "unarchive", "delete", "commands", "background-events"]),
   name: z.string().min(1).max(1000).optional(), limit: z.number().int().min(1).max(1000).optional(),
   cursor: z.string().max(10000).optional(), turnId: z.string().max(160).optional(),
   itemsView: z.enum(["notLoaded", "summary", "full"]).optional(), sortDirection: z.enum(["asc", "desc"]).optional(),
+  deferImages: z.boolean().optional(), itemIds: z.array(z.string().min(1)).min(1).max(100).optional(),
+  deferOutput: z.object({ commandExecution: z.boolean().optional(), mcpToolCall: z.boolean().optional() }).strict().optional(),
+  imageRef: z.object({
+    turnId: z.string().min(1), itemId: z.string().min(1), index: z.number().int().nonnegative(),
+    sourceKey: z.string().nullish(), width: z.number().nullish(), height: z.number().nullish(),
+  }).strict().optional(),
 }).strict();
 export const forkSessionRequest = z.object({ targetSessionId: z.string().min(1).max(160), entryId: z.string().max(160).optional(), beforeEntryId: z.string().max(160).optional() }).strict();
 export const steerSessionRequest = z.object({ input: z.string().max(1_000_000),

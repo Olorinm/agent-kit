@@ -175,6 +175,9 @@ export function projectProgress(event: AgentEvent): AgentEvent[] {
       cachedInputTokens: "cachedInputTokens",
       reasoningTokens: "reasoningOutputTokens",
     });
+  if (method === "item/mcpToolCall/progress" && typeof p.itemId === "string" && p.itemId && typeof p.message === "string")
+    output.push({ type: "native.tool", ...scope, runId, phase: "updated", callId: p.itemId,
+      summary: p.message.slice(0, 240), native: p });
   if (["item/started", "item/completed"].includes(method)) {
     if (
       [

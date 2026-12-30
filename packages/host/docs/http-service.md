@@ -6,6 +6,10 @@ Codex supports paginated turns, items, metadata, rename, archive, restore and
 explicit adoption through `/v1/native-sessions`. Use `action: "metadata"` with a bound
 `sessionId`, optional `turnId`, `cursor` and `limit`. The response retains the native
 `unavailableTurnIds` list. Older app-servers can reject this method.
+For [deferred history](common-api.md#deferred-codex-history), send `deferImages` on `history` or `items`.
+On `items`, pass `turnId` with `deferOutput` to omit eligible outputs or with `itemIds` to retrieve saved entries.
+For `action: "readImage"`, pass the returned `imageRef` alongside `runtimeId` and `sessionId`.
+The Host resolves the native thread from the binding.
 Read operations can inspect a running thread without resuming it. A fork accepts
 either `entryId` (inclusive last native turn) or `beforeEntryId` (exclusive).
 An active source can fork. Without an explicit boundary, Codex forks before its
@@ -301,7 +305,7 @@ Every operation requires `Authorization: Bearer <token>` and JSON bodies for POS
 | `POST /v1/runtimes/inspect`                     | Check `{ runtimeId }` without running an Agent.                                                                                |
 | `POST /v1/runs`                                 | Submit `{ sessionId, runtimeId, requestKey?, instructions?, turnInstructions?, input, inputItems?, toolOutput?, attachments?, context?, tools?, settings?, mode?, timeoutMs? }`; returns `202` with a run record. |
 | `POST /v1/runtimes/discover` | Explicit native handshake for `{runtimeId}`; static fallback is labelled. |
-| `POST /v1/native-sessions` | Native list/bindings/read/history/items/metadata/fork/delete/rename/archive/unarchive/adopt. See the native management contract above for boundaries and parameters. |
+| `POST /v1/native-sessions` | Native list/bindings/read/history/items/readImage/metadata/fork/delete/rename/archive/unarchive/adopt. See the native management contract above for boundaries and parameters. |
 | `GET /v1/runs/by-request?runtimeId=...&requestKey=...` | Find the original run for an idempotent submission. |
 | `GET /v1/sessions`                              | Session configurations.                                                                                                        |
 | `GET /v1/runs?sessionId=...`                    | Run records, newest first.                                                                                                     |

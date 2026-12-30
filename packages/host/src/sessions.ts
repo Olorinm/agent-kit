@@ -13,6 +13,26 @@ export interface SessionQuery {
   searchTerm?: string;
   sourceKinds?: string[];
 }
+export class InvalidSessionQuery extends Error {}
+export interface HistoryQuery extends SessionQuery {
+  /** Codex turn summaries may contain imageRef in place of inline images. */
+  deferImages?: boolean;
+}
+export interface ItemsQuery extends HistoryQuery {
+  /** Codex, one turn only. Omit on readback to retrieve saved outputs. */
+  deferOutput?: { commandExecution?: boolean; mcpToolCall?: boolean };
+  /** Select persisted items in one turn instead of paging. */
+  itemIds?: string[];
+}
+export interface SessionImageRef {
+  turnId: string;
+  itemId: string;
+  index: number;
+  sourceKey?: string | null;
+  width?: number | null;
+  height?: number | null;
+}
+export type SessionImage = { url: string } | { result: string };
 export interface SessionPage {
   source: "native";
   items: JsonValue[];
@@ -27,12 +47,13 @@ export interface ForkOptions {
 }
 export interface NativeSessionPort {
   list?(options: SessionQuery): Promise<SessionPage>;
-  history?(nativeId: string, options: SessionQuery): Promise<SessionPage>;
+  history?(nativeId: string, options: HistoryQuery): Promise<SessionPage>;
   fork?(nativeId: string, options: ForkOptions): Promise<string>;
   delete?(nativeId: string, options: ForkOptions): Promise<void>;
   read?(nativeId: string, options: SessionQuery): Promise<JsonValue>;
   metadata?(nativeId: string, options: SessionQuery): Promise<SessionPage>;
-  items?(nativeId: string, options: SessionQuery): Promise<SessionPage>;
+  items?(nativeId: string, options: ItemsQuery): Promise<SessionPage>;
+  readImage?(nativeId: string, ref: SessionImageRef, signal?: AbortSignal): Promise<SessionImage>;
   rename?(nativeId: string, name: string): Promise<void>;
   archive?(nativeId: string, archived: boolean): Promise<void>;
   /** Only adapters with native snapshot reads can opt out of the idle requirement. */
@@ -62,7 +83,7 @@ export class SessionManager {
     if (!this.native.list) throw new Error("native_session_list_unsupported");
     return this.native.list(options);
   }
-  history(sessionId: string, options: SessionQuery = {}) {
+  history(sessionId: string, options: HistoryQuery = {}) {
     return this.readLock(sessionId, async () => {
       if (!this.native.history)
         throw new Error("native_session_history_unsupported");
@@ -84,10 +105,16 @@ export class SessionManager {
       return this.native.metadata((await this.binding(sessionId)).threadId, options);
     });
   }
-  items(sessionId: string, options: SessionQuery = {}) {
+  items(sessionId: string, options: ItemsQuery = {}) {
     return this.readLock(sessionId, async () => {
       if (!this.native.items) throw new Error("native_session_items_unsupported");
       return this.native.items((await this.binding(sessionId)).threadId, options);
+    });
+  }
+  readImage(sessionId: string, ref: SessionImageRef, signal?: AbortSignal) {
+    return this.readLock(sessionId, async () => {
+      if (!this.native.readImage) throw new Error("native_session_image_unsupported");
+      return this.native.readImage((await this.binding(sessionId)).threadId, ref, signal);
     });
   }
   rename(sessionId: string, name: string) {

@@ -4,6 +4,7 @@ import { routeInteraction, type InteractionHandler } from "../interactions.js";
 import { capabilityNames } from "../capabilities.js";
 import type { ProductToolResult } from "../agent.js";
 import type { JsonValue } from "../types.js";
+import type { HistoryQuery, ItemsQuery, SessionImage, SessionImageRef, SessionPage } from "../sessions.js";
 import type {
   RunAttachment,
   StartRunInput,
@@ -119,13 +120,16 @@ export class AgentHostClient {
       read: (sessionId: string) => request("read", { sessionId }),
       metadata: (sessionId: string, options: Pick<import("../sessions.js").SessionQuery, "turnId" | "cursor" | "limit"> = {}) =>
         request("metadata", { sessionId, ...options }) as unknown as Promise<import("../sessions.js").SessionPage>,
-      items: (sessionId: string, options: Omit<import("../sessions.js").SessionQuery, "signal" | "cwd"> = {}) => request("items", { sessionId, ...options }),
+      items: (sessionId: string, options: Omit<ItemsQuery, "signal" | "cwd"> = {}) =>
+        request("items", { sessionId, ...options }) as unknown as Promise<SessionPage>,
+      readImage: (sessionId: string, imageRef: SessionImageRef) =>
+        request("readImage", { sessionId, imageRef }) as unknown as Promise<SessionImage>,
       rename: (sessionId: string, name: string) => request("rename", { sessionId, name }),
       archive: (sessionId: string) => request("archive", { sessionId }),
       unarchive: (sessionId: string) => request("unarchive", { sessionId }),
       history: (
         sessionId: string,
-        options: Omit<import("../sessions.js").SessionQuery, "signal" | "cwd"> = {},
+        options: Omit<HistoryQuery, "signal" | "cwd"> = {},
       ) =>
         request("history", { sessionId, ...options }) as unknown as Promise<
           import("../sessions.js").SessionPage

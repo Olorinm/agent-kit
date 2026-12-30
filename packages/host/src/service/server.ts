@@ -1,3 +1,4 @@
+import { InvalidSessionQuery } from "../sessions.js";
 import { HostChanges } from "./changes.js";
 import { unknownCapabilities } from "../capabilities.js";
 import { fingerprintJson } from "../codex/session.js";
@@ -508,7 +509,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
     status:
       error instanceof HostError
         ? error.status
-        : error instanceof z.ZodError || error instanceof SyntaxError
+        : error instanceof z.ZodError || error instanceof SyntaxError || error instanceof InvalidSessionQuery
           ? 400
           : (error as NodeJS.ErrnoException)?.code === "ENOENT"
             ? 404
@@ -687,7 +688,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
       const input = z
         .object({
           runtimeId: idSchema,
-          action: z.enum(["list", "bindings", "read", "history", "metadata", "items", "fork", "delete", "rename", "archive", "unarchive", "adopt", "commands", "background-events"]),
+          action: z.enum(["list", "bindings", "read", "history", "metadata", "items", "readImage", "fork", "delete", "rename", "archive", "unarchive", "adopt", "commands", "background-events"]),
           sessionId: idSchema.optional(),
           targetSessionId: idSchema.optional(),
           nativeSessionId: z.string().min(1).max(1000).optional(),
@@ -699,6 +700,13 @@ export async function startAgentHostServer(options: HostServerOptions) {
           turnId: z.string().max(1000).optional(),
           sortDirection: z.enum(["asc", "desc"]).optional(),
           itemsView: z.enum(["notLoaded", "summary", "full"]).optional(),
+          deferImages: z.boolean().optional(),
+          deferOutput: z.object({ commandExecution: z.boolean().optional(), mcpToolCall: z.boolean().optional() }).strict().optional(),
+          itemIds: z.array(z.string().min(1)).min(1).max(100).optional(),
+          imageRef: z.object({
+            turnId: z.string().min(1), itemId: z.string().min(1), index: z.number().int().nonnegative(),
+            sourceKey: z.string().nullish(), width: z.number().nullish(), height: z.number().nullish(),
+          }).strict().optional(),
           archived: z.boolean().optional(),
           searchTerm: z.string().max(1000).optional(),
           sourceKinds: z.array(z.string()).max(100).optional(),
@@ -715,6 +723,7 @@ export async function startAgentHostServer(options: HostServerOptions) {
         limit: input.limit,
         cursor: input.cursor,
         turnId: input.turnId, sortDirection: input.sortDirection, itemsView: input.itemsView,
+        deferImages: input.deferImages, deferOutput: input.deferOutput, itemIds: input.itemIds,
         archived: input.archived, searchTerm: input.searchTerm, sourceKinds: input.sourceKinds,
         signal: AbortSignal.timeout(60_000),
       };
@@ -749,7 +758,10 @@ export async function startAgentHostServer(options: HostServerOptions) {
         return answer(200, { commands: await runtime.commands(input.sessionId) });
       }
       const { action, sessionId } = input;
-      const snapshot = action === "read" || action === "history" || action === "metadata" || action === "items"
+      const snapshot = action === "readImage" ? () => {
+        if (!input.imageRef) throw new HostError(400, "image_ref_required");
+        return manager.readImage(sessionId, input.imageRef, query.signal);
+      } : action === "read" || action === "history" || action === "metadata" || action === "items"
         ? () => manager[action](sessionId, query)
         : undefined;
       if (snapshot && manager.supportsConcurrentReads) return answer(200, await snapshot());

@@ -171,6 +171,11 @@ describe("native session coordination", () => {
     const h = setup(); await h.sessions.submit({ eventId: "one", sessionId: "owned", input: "one", admission }); await h.worker.tick();
     await h.sessions.history("owned", { limit: 2, cursor: "native-cursor", itemsView: "notLoaded" });
     expect(h.host.native.at(-1)).toMatchObject({ sessionId: h.host.starts[0]!.sessionId, limit: 2, cursor: "native-cursor", itemsView: "notLoaded", action: "history" });
+    await h.sessions.history("owned", { deferImages: true });
+    expect(h.host.native.at(-1)).toMatchObject({ sessionId: h.host.starts[0]!.sessionId, deferImages: true, action: "history" });
+    const imageRef = { turnId: "turn", itemId: "msg", index: 1, sourceKey: "client:0" };
+    await h.sessions.native("owned", { action: "readImage", imageRef });
+    expect(h.host.native.at(-1)).toMatchObject({ sessionId: h.host.starts[0]!.sessionId, action: "readImage", imageRef });
     await expect(h.sessions.native("owned", { action: "list" })).rejects.toThrow("use_scoped_session_operation");
     await expect(h.sessions.read("someone-elses-native-id")).rejects.toThrow("session_not_found");
     await expect(h.sessions.configureSkill("/private/unknown", true)).rejects.toThrow("skill_not_in_runtime_catalog");

@@ -82,6 +82,42 @@ test("native history reads do not block a live turn; structured input and pagina
   assert.deepEqual(turn.params.additionalContext.agent_host, { kind: "untrusted", value: "external fact" });
   assert.equal(turn.params.input.some(i => i.text === "external fact"), false);
 });
+test("Codex reads deferred history within the bound thread and preserves default full history", async t => {
+  const { client, log } = await setup(t, "codex/0.180.0");
+  const session = "deferred", turnId = "native-turn";
+  await (await client.start({ runtimeId: "codex", sessionId: session, input: "hello" })).wait();
+  const api = client.nativeSessions("codex");
+  const [{ nativeSessionId: threadId }] = (await api.bindings()).bindings;
+  await api.history(session);
+  await api.history(session, { deferImages: true });
+  const ref = { turnId, itemId: "msg", index: 2, sourceKey: "client:1", width: 20, height: 10 };
+  assert.deepEqual(await api.readImage(session, ref), { url: "data:image/png;base64,AA==" });
+  assert.deepEqual(await api.readImage(session, { ...ref, index: 0, sourceKey: null }), { result: "AA==" });
+  await assert.rejects(api.readImage("other", ref), /session_not_found/);
+  const deferOutput = { commandExecution: true, mcpToolCall: true };
+  const page = await api.items(session, { turnId, deferImages: true, deferOutput });
+  assert.equal(page.items[0].outputDeferred, true);
+  const itemIds = page.items.map(entry => entry.item.id);
+  const saved = await api.items(session, { turnId, itemIds });
+  assert.equal(saved.items[0].item.aggregatedOutput, "saved");
+  await assert.rejects(api.items(session, { turnId, itemIds: [] }));
+  await assert.rejects(api.items(session, { deferOutput }), { status: 400, message: "turn_id_required" });
+  await assert.rejects(api.items(session, { turnId, itemIds, cursor: "opaque" }), { status: 400, message: "item_ids_conflict_with_pagination" });
+  await assert.rejects(api.history(session, { deferImages: true, itemsView: "full" }), { status: 400, message: "defer_images_requires_summary" });
+  const wire = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
+  const params = method => wire.filter(m => m.method === method).map(m => m.params);
+  assert.deepEqual(params("thread/turns/list"), [
+    { threadId, limit: 100, itemsView: "full" },
+    { threadId, limit: 100, itemsView: "summary", deferImages: true },
+  ]);
+  assert.deepEqual(params("thread/images/read"), [
+    { threadId, turnId, itemId: "msg", index: 2, sourceKey: "client:1" },
+    { threadId, turnId, itemId: "msg", index: 0 },
+  ]);
+  assert.deepEqual(params("thread/items/list"), [{ threadId, turnId, limit: 100, deferImages: true, deferOutput }]);
+  assert.deepEqual(params("thread/items/read"), [{ threadId, turnId, itemIds }]);
+});
+
 test("unsupported turn pagination preserves the native error without substituting thread/read", async t => {
   const messages = [], handlers = new Set();
   const transport = {

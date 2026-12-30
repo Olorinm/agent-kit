@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ManagedService, createManagedApp, type ServiceConfig } from "../src/service/managed.js";
+import { ManagedService, createManagedApp, nativeSessionRequest, type ServiceConfig } from "../src/service/managed.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -32,6 +32,16 @@ async function setup(overrides: Partial<ServiceConfig> = {}) {
   return { service, api, cfg, base };
 }
 const root = "/_agent-router/v1";
+it("keeps deferred reads scoped to the bound session", () => {
+  const imageRef = { turnId: "turn", itemId: "message", index: 1, sourceKey: "client:0", width: null, height: null };
+  for (const body of [
+    { action: "history", deferImages: true },
+    { action: "items", turnId: "turn", deferOutput: { commandExecution: true, mcpToolCall: true } },
+    { action: "items", turnId: "turn", itemIds: ["call"] },
+    { action: "readImage", imageRef },
+  ]) expect(nativeSessionRequest.parse(body)).toEqual(body);
+  expect(nativeSessionRequest.safeParse({ action: "readImage", imageRef: { ...imageRef, threadId: "other" } }).success).toBe(false);
+});
 describe("owner accounts, Agents and worker instances", () => {
   it("keeps identity and address stable when an agent is renamed and its name reused", async () => {
     const { service } = await setup();

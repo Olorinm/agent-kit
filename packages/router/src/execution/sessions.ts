@@ -596,7 +596,7 @@ export class WorkSessions {
   }
   async cancel(eventId: string) { const event = this.get(eventId); await this.work.cancel(event.taskId); return this.get(eventId); }
   read(sessionId: string) { return this.native(sessionId, { action: "read" }); }
-  history(sessionId: string, options: { cursor?: string; limit?: number; itemsView?: "notLoaded" | "summary" | "full"; sortDirection?: "asc" | "desc" } = {}) {
+  history(sessionId: string, options: Pick<NativeSessionInput, "cursor" | "limit" | "itemsView" | "sortDirection" | "deferImages"> = {}) {
     return this.native(sessionId, { action: "history", ...options });
   }
   async steer(sessionId: string, input: string, idempotencyKey: string = randomUUID(), attachments?: string[]) {

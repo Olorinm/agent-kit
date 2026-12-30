@@ -24,6 +24,28 @@ transport coverage does not imply account, platform or model availability.
 
 Use `createAgent({kernel, options})` for a typed embedded adapter. Use `createNativeRuntime(profile, stateDirectory)` to embed the same runtime composition used by the HTTP service, including profile settings and attachment routing. Use `AgentHostClient` for another process or a browser. All three retain native execution and durable identity.
 
+## Deferred Codex history
+
+Use `agent.sessions` or `client.nativeSessions(runtimeId)` with a bound Host session ID.
+History defaults to full turns. To load lighter pages, use the experimental
+[Codex app-server methods](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md).
+
+```ts
+const turns = await sessions.history(sessionId, { deferImages: true })
+const page = await sessions.items(sessionId, {
+  turnId, deferImages: true,
+  deferOutput: { commandExecution: true, mcpToolCall: true },
+})
+
+// On demand, pass the imageRef unchanged or fetch specific saved items.
+const image = await sessions.readImage(sessionId, imageRef)
+const saved = await sessions.items(sessionId, { turnId, itemIds: [itemId] })
+```
+
+- `deferImages: true` selects turn summaries when `itemsView` is omitted. It also works on item pages and targeted item reads. Handle inline data too. Older servers and some storage backends can leave images inline. Input images return `url` and generated images return `result`.
+- Use `deferOutput` for one turn. Look for `outputDeferred` on the entry. Omit that option to retrieve the stored output, which may itself be a bounded preview. Targeted reads accept 1–100 item IDs in one turn, with no pagination or sort options. Codex returns stored order.
+- For live MCP Tasks, `item/mcpToolCall/progress` also emits `native.tool` with phase `updated`. Merge by thread, turn and call ID. The short message is in `summary` and the original payload remains in `native`. Delivery depends on the native client and server negotiating Tasks.
+
 ## Approvals, questions and progress
 
 ```ts

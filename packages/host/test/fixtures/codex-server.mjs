@@ -89,6 +89,12 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (m.method === "thread/metadata/list") return reply(m.id, p.cursor
     ? { data: [{ turnId: p.turnId, sourceItemId: null, firstSeenOrdinal: 1, record: { type: "attachment", path: "test" } }], unavailableTurnIds: [], nextCursor: null }
     : { data: [], unavailableTurnIds: ["pending"], nextCursor: "metadata-next" });
+  if (m.method === "thread/images/read") return reply(m.id, p.sourceKey ? { url: "data:image/png;base64,AA==" } : { result: "AA==" });
+  if (m.method === "thread/items/read") return reply(m.id, { data: p.itemIds.map(id => ({
+    turnId: p.turnId, item: { id, type: "commandExecution", aggregatedOutput: "saved" },
+  })) });
+  if (m.method === "thread/items/list" && p.deferOutput?.commandExecution)
+    return reply(m.id, { data: [{ turnId: p.turnId, outputDeferred: true, item: { id: "cmd", type: "commandExecution" } }] });
   if (m.method === "thread/items/list") return reply(m.id, { data: [{ turnId: "native-turn", item: { type: "userMessage", text: "native history" } }], nextCursor: null });
   if (m.method === "thread/fork") {
     const threadId = `fork-${++id}`;
