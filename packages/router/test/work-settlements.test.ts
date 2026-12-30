@@ -114,12 +114,12 @@ it("releases four ended ambiguous runs without reopening their sessions", async 
 });
 it("keeps a slot for the owner when ordinary work fills the pool", async () => {
   const h = await setup();
-  for (let n = 1; n <= 5; n++) await h.sessions.submit({ eventId: "job-" + n, input: "job", admission: admission("delegation") });
+  for (let n = 1; n <= 17; n++) await h.sessions.submit({ eventId: "job-" + n, input: "job", admission: admission("delegation") });
   await h.round();
-  expect(h.host.starts).toHaveLength(4);
+  expect(h.host.starts).toHaveLength(16);
   h.chat.say("direct", "Hello", OWNER_ON_CHAT);
   await h.round();
-  expect(h.host.starts).toHaveLength(5);
+  expect(h.host.starts).toHaveLength(17);
   expect(h.host.starts.at(-1)?.input).toContain("Hello");
 });
 it("requeues runtime_busy and preserves a large encoded result after completion", async () => {

@@ -159,8 +159,8 @@ dispatch loop. Native run IDs and original claim IDs remain stable after a Route
 An uncertain submission is only reconciled by its original request key; it is never blindly
 executed again.
 
-The default budget is four regular runs plus a fixed reserve of four dependency runs, for
-a hard ceiling of eight live Host runs. A product tool calling `wait` supplies its actual
+The default budget is 16 regular runs plus a reserve of 16 dependency runs per worker.
+The Router ceiling is 32. The Host may impose a lower runtime limit (16 by default). A product tool calling `wait` supplies its actual
 `waitingRunId`, `waitingReference`, and `waitingCallId` from the trusted execution context;
 these are never model arguments. Each valid waiting parent permits one extra dispatch,
 only for an explicitly awaited task, within that fixed ceiling. The parent remains live

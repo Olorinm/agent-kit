@@ -1,4 +1,4 @@
-import { quotedUploads } from "./blobs-hub.js";
+import { checkBatch, quotedUploads } from "./blobs-hub.js";
 import { steerRun, type Dispatch } from "../execution/steer.js";
 import { OutboundBlockedError } from "../execution/outbound.js";
 import { randomUUID } from "node:crypto";
@@ -84,7 +84,9 @@ export interface ControlDependencies {
  * Phase 4 owner control over the ledger (ADR 0005 section 16): card answers from every surface into one card record,
  * the unknown-turn retry card, cancel, steer, reset and purge. Network calls never run inside a ledger transaction.
  */
-type SteerInput = { personId: string; idempotencyKey: string; text: string; attachments?: string[] | undefined; attachmentSource?: string | undefined };
+type SteerInput = { personId: string; idempotencyKey: string; text: string; attachments?: string[] | undefined; attachmentSource?: string | string[] | undefined;
+  /** Trusted product presentation. The ledger and a queue fallback keep the original text. */
+  deliveryText?: string | undefined; display?: WorkDisplay | undefined };
 type SteeringResult = { status: "accepted"; event: LedgerEvent } | { status: "unsupported" | "busy" | "not-applied" };
 
 export class LedgerControl {
@@ -409,7 +411,8 @@ export class LedgerControl {
   /** The event and dispatch intent commit together. No dispatcher can take the input mid-injection. */
   async steer(sessionKey: string, turnId: string, input: SteerInput): Promise<SteeringResult> {
     const id = digest(key(sessionKey, input.personId, input.idempotencyKey));
-    const hash = digest([turnId, input.text, input.attachments ?? [], input.attachmentSource ?? null]);
+    const hash = digest([turnId, input.text, input.attachments ?? [], input.attachmentSource ?? null,
+      ...(input.display || input.deliveryText !== undefined ? [input.display, input.deliveryText] : [])]);
     const active = this.steering.get(id);
     if (active) {
       if (active.hash !== hash) throw new WorkError("idempotency_conflict", 409);
@@ -440,6 +443,7 @@ export class LedgerControl {
     const ids = input.attachments ?? [], uploads = core.ownerUploads;
     const quoted = input.attachmentSource ? quotedUploads(ledger, input.attachmentSource) : [];
     if (input.attachmentSource && !quoted.length) throw new WorkError("attachment_not_found", 422);
+    checkBatch(quoted);
     if ((!input.text.trim() && !ids.length && !quoted.length) || (ids.length && quoted.length)) throw new WorkError("invalid_steer", 422);
     if ((ids.length || quoted.length) && !uploads) throw new WorkError("attachments_unsupported", 422);
     const owner = { ownerId: uploads?.ownerId ?? "", personId: input.personId };
@@ -449,7 +453,7 @@ export class LedgerControl {
       event = ledger.atomic(() => {
         const { event } = ledger.append(sessionKey, { kind: "message", role: "user", senderType: "person", senderId: input.personId, turnId,
           idempotencyKey, body: { text: input.text, steer: true, channel: "web", targetTurn: turnId, dispatchHash: hash, steerStatus: "sending",
-            ...(files.length && { attachments: files }), ...(input.attachmentSource && { attachmentSource: input.attachmentSource }) } });
+            ...(input.display && { display: input.display }), ...(files.length && { attachments: files }), ...(input.attachmentSource && { attachmentSource: input.attachmentSource }) } });
         if (files.length) uploads!.service.writeLedger(ledger, files, event.eventId);
         store.set("steer_pending", id, { eventId: event.eventId, turnId, runId, hash, status: "sending" } satisfies Dispatch);
         return event;
@@ -460,7 +464,7 @@ export class LedgerControl {
     }
     if (files.length) uploads!.service.commit(owner, ids);
     const attachments = [...quoted, ...files].map(file => ({ ...file, open: () => uploads!.service.stream(owner.ownerId, file) }));
-    const result = await steerRun(host, runId, id, input.text, attachments);
+    const result = await steerRun(host, runId, id, input.deliveryText ?? input.text, attachments);
     if (result.status === "blocked") { this.settle(id, event.eventId, "blocked"); throw result.error; }
     if (result.status === "accepted") this.settle(id, event.eventId, "accepted");
     else {

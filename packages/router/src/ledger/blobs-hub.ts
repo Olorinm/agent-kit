@@ -28,7 +28,17 @@ export function checkBatch(items: readonly { size: number }[]) {
     throw new WorkError("attachments_too_large", 413);
 }
 /** A quote borrows the original web message's files. A withdrawal or purge ends that access. */
-export function quotedUploads(ledger: AgentLedger, eventId: string): MessageAttachment[] {
+export function quotedUploads(ledger: AgentLedger, eventId: unknown): MessageAttachment[] {
+  if (Array.isArray(eventId)) {
+    const unique = new Map<string, MessageAttachment>();
+    for (const id of eventId) {
+      const files = typeof id === "string" ? quotedUploads(ledger, id) : [];
+      if (!files.length) return [];
+      for (const file of files) unique.set(JSON.stringify([file.name, file.sha256]), file);
+    }
+    return [...unique.values()];
+  }
+  if (typeof eventId !== "string") return [];
   const source = ledger.event(eventId);
   if (source?.kind !== "message" || source.body.redacted || ledger.session(source.sessionKey)?.kind !== "owner_main"
       || !(source.senderType === "person" && source.body.channel === "web" || source.senderType === "agent")) return [];
@@ -263,6 +273,14 @@ export class OwnerAttachments {
       this.addRef(hub, item.sha256, refs.agent(agentId, attachmentId), at);
       return { ...item, attachmentId };
     }));
+  }
+  /** Drop only unused staged uploads belonging to this principal. Committed copies are untouched. */
+  discard(owner: { ownerId: string; personId: string }, ids: string[]) {
+    const hub = this.hub(owner.ownerId);
+    hub.store.transaction(() => {
+      const remove = hub.store.db.prepare("DELETE FROM hub_uploads WHERE attachment_id=? AND uploaded_by=? AND bound_at IS NULL");
+      for (const id of ids) if (remove.run(id, owner.personId).changes) this.releaseIn(hub, [refs.upload(id)], Date.now());
+    });
   }
   /** Step 2, inside the agent ledger's send transaction: the DM rows (`locator {"blob":"sha256:<hex>"}`, `event_id` set). */
   writeLedger(ledger: AgentLedger, items: MessageAttachment[], eventId: string, at = Date.now()): void {

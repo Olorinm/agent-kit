@@ -272,6 +272,13 @@ export class AgentLedger {
   references(eventId: string, kind: string): LedgerEvent[] {
     return this.rows("SELECT * FROM ledger_events WHERE ref_event_id=? AND kind=? ORDER BY seq", eventId, kind).map(this.decodeEvent);
   }
+  /** Only updates actually injected into this turn belong to its input. Queued messages own a separate turn. */
+  acceptedSteers(turnId: string, personId: string) {
+    const turn = this.turn(turnId);
+    return turn ? this.turnEvents(turnId).filter(e => e.sessionKey === turn.sessionKey && e.window === turn.window &&
+      e.kind === "message" && e.role === "user" && e.senderType === "person" && e.senderId === personId &&
+      e.body.channel === "web" && e.body.steer === true && e.body.steerStatus === "accepted" && !e.body.redacted) : [];
+  }
   turnEvents(turnId: string): LedgerEvent[] { return this.rows("SELECT * FROM ledger_events WHERE turn_id=? ORDER BY session_key, seq", turnId).map(this.decodeEvent); }
   /** Patch an event that has not changed meaning (backfill linking only). */
   annotate(eventId: string, patch: { turnId?: string; body?: Record<string, unknown> }): void {

@@ -43,7 +43,7 @@ export interface WorkSessionSubmission {
   /** Ids staged for this destination and delegation reference. */
   delegatedAttachments?: string[];
   attachments?: string[] | undefined;
-  attachmentSource?: string | undefined;
+  attachmentSource?: string | string[] | undefined;
   context?: unknown | undefined; inputItems?: Record<string, unknown>[] | undefined; settings?: Record<string, unknown> | undefined; mode?: "turn" | "compact" | undefined;
   /**
    * Answer the owner: the turn's answer, notices and cards go to the owner as a channel turn's do. Only for the owner
@@ -338,8 +338,12 @@ export class WorkSessions {
     const row = ledger.store.db.prepare("SELECT event_id FROM ledger_attachments WHERE attachment_id=?").get(attachmentId);
     const event = row && ledger.event(String(row.event_id));
     const origin = turn?.originEventId && ledger.event(turn.originEventId);
-    if (!turn || !origin || !event || event.body.redacted || origin.body.redacted ||
-        (event.sessionKey !== turn.sessionKey && origin.body.attachmentSource !== event.eventId))
+    if (!turn || !origin || !event || event.body.redacted || origin.body.redacted)
+      throw new WorkError("attachment_not_found", 404);
+    const quotes = (input: typeof event) => quotedUploads(ledger, input.body.attachmentSource)
+      .some(file => file.attachmentId === attachmentId);
+    if (event.sessionKey !== turn.sessionKey && !quotes(origin) &&
+        !ledger.acceptedSteers(turn.turnId, personId(this.owner)).some(quotes))
       throw new WorkError("attachment_not_found", 404);
     return service.share(this.owner, this.agentId, event.eventId, [attachmentId], recipient.personId)[0]!;
   }
@@ -354,6 +358,10 @@ export class WorkSessions {
     const {body,size} = await this.host.exportAttachment(this.runtimeId,runId,path);
     try { return await service.upload(recipient,body,{name,size,contentType}); }
     finally { body.destroy(); }
+  }
+  discardDelegation(reference: string, ids: string[]) {
+    this.validate();
+    this.communication.ownerUploads?.service.discard(this.recipient(reference), ids);
   }
   async preflightDelegation(reference:string, ids:string[]) {
     const uploads = this.communication.ownerUploads;
@@ -372,7 +380,7 @@ export class WorkSessions {
         origin.senderType !== "person" || origin.senderId !== personId(this.owner) || origin.body.redacted ||
         input.admission.kind !== "owner" || input.attachments?.length || input.attachmentSource)
       throw new WorkError("retry_not_allowed", 403);
-    const files = typeof origin.body.attachmentSource === "string" ? quotedUploads(ledger, origin.body.attachmentSource) : [];
+    const files = quotedUploads(ledger, origin.body.attachmentSource);
     if (origin.body.attachmentSource && !files.length) throw new WorkError("attachment_not_found", 422);
     if (Array.isArray(origin.body.attachments)) files.push(...origin.body.attachments as MessageAttachment[]);
     return files;

@@ -68,9 +68,9 @@ export class HostWorker {
     private readonly saveResult: (taskId: string, answer: string) => boolean = () => false, readonly tools?: HostTools, readonly communication?: CommunicationCore,
     private readonly wake?: () => void,
     private readonly options: { maxConcurrentRuns?: number; maxDependencyRuns?: number; admission?: (contextId: string, taskId: string) => HostAdmission | undefined } = {}) {
-    if (!Number.isInteger(options.maxConcurrentRuns ?? 4) || (options.maxConcurrentRuns ?? 4) < 1 || (options.maxConcurrentRuns ?? 4) > 32)
+    if (!Number.isInteger(this.concurrency) || this.concurrency < 1 || this.concurrency > 32)
       throw new Error("invalid_host_concurrency");
-    if (!Number.isInteger(options.maxDependencyRuns ?? options.maxConcurrentRuns ?? 4) || (options.maxDependencyRuns ?? options.maxConcurrentRuns ?? 4) < 0 || (options.maxDependencyRuns ?? options.maxConcurrentRuns ?? 4) > 32)
+    if (!Number.isInteger(options.maxDependencyRuns ?? this.concurrency) || (options.maxDependencyRuns ?? this.concurrency) < 0 || (options.maxDependencyRuns ?? this.concurrency) > 32)
       throw new Error("invalid_host_dependency_concurrency");
     const scope = "storage:" + digest({ agentId, instanceId, runtimeId, host: host.identity ?? "embedded" });
     const prior = store.get<string>("communication_host", "scope");
@@ -220,7 +220,7 @@ export class HostWorker {
     });
   }
   private static card(call: HostCall) { return `cd_${digest(key(call.runId, call.id)).slice(0, 40)}`; }
-  private get concurrency() { return this.options.maxConcurrentRuns ?? 4; }
+  private get concurrency() { return this.options.maxConcurrentRuns ?? 16; }
   private get hardConcurrency() { return this.concurrency + (this.options.maxDependencyRuns ?? this.concurrency); }
   private occupied(bindings = this.store.runs.open().map(({ value }) => value)) {
     // A lost response may still have started native work. Keep its reservation until

@@ -42,10 +42,10 @@ class Host implements HostPort {
   }
 }
 const admission = { kind: "owner" as const, owner: "owner", agentId: "agent", reference: "request" };
-function setup(tools?: HostTools, maxConcurrentRuns = 4) {
+function setup(tools?: HostTools, maxConcurrentRuns?: number) {
   const store = new DurableStore(":memory:", "agent"); stores.push(store);
   const work = new CliWork(store), core = new CommunicationCore("agent", store, work), host = new Host();
-  const worker = new HostWorker("agent", "instance", store, work, host, "codex", "instructions", () => {}, () => false, tools, core, undefined, { maxConcurrentRuns });
+  const worker = new HostWorker("agent", "instance", store, work, host, "codex", "instructions", () => {}, () => false, tools, core, undefined, maxConcurrentRuns === undefined ? {} : { maxConcurrentRuns });
   const sessions = new WorkSessions("agent", "owner", "codex", "instance", store, work, host, core, () => {}, input => worker.dependencyWait(input));
   return { store, work, core, host, sessions, worker };
 }
@@ -83,6 +83,15 @@ describe("native session coordination", () => {
     await h.worker.tick(); expect(h.sessions.get("child").status).toBe("completed");
     release(); await ticks(h.worker);
     expect(h.host.resolved).toHaveLength(1);
+  });
+  it("admits 16 regular contexts by default and waits for capacity before starting a 17th", async () => {
+    const h = setup();
+    for (let i = 0; i < 17; i++) await h.sessions.submit({ eventId: "e" + i, sessionId: "s" + i, input: "task", admission });
+    await ticks(h.worker, 18);
+    expect(h.host.starts).toHaveLength(16);
+    Object.assign(h.host.runs.get("run-1")!, { status: "completed", answer: "done" });
+    await ticks(h.worker);
+    expect(h.host.starts).toHaveLength(17);
   });
   it("bounds concurrency while serializing each session, including deferred tasks", async () => {
     const h = setup(undefined, 2);

@@ -101,7 +101,7 @@ export class OwnerHub {
   render(chatId: string, agentId: string, ledger: AgentLedger, generation: number, event: LedgerEvent, history: boolean): ChatEvent {
     const body = event.body, picked: Record<string, unknown> = {};
     for (const name of fields[event.kind] ?? []) if (body[name] !== undefined && body[name] !== null) picked[name] = body[name];
-    if (event.kind === "message" && typeof body.attachmentSource === "string")
+    if (event.kind === "message" && body.attachmentSource)
       picked.quotedAttachments = quotedUploads(ledger, body.attachmentSource);
     for (const field of ["attachments", "quotedAttachments"]) {
       if (Array.isArray(picked[field])) picked[field] = picked[field].map(item =>

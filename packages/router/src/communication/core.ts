@@ -613,7 +613,7 @@ export class CommunicationCore {
     if (!uploads) return [];
     const event = this.ledger.event(eventId);
     if (!event || event.body.redacted) return [];
-    const files = typeof event.body.attachmentSource === "string" ? quotedUploads(this.ledger,event.body.attachmentSource) : [];
+    const files = quotedUploads(this.ledger,event.body.attachmentSource);
     if (event.body.attachmentSource && !files.length) throw new WorkError("attachment_not_found",422);
     if (Array.isArray(event.body.attachments)) {
       const rows = this.ledger.store.db.prepare("SELECT * FROM ledger_attachments WHERE event_id=? ORDER BY rowid").all(event.eventId);
@@ -634,7 +634,7 @@ export class CommunicationCore {
       const turn = this.ledger.turn(taskId);
       if ((turn?.admission !== "work" && turn?.admission !== "delegation") || !turn.originEventId) return [];
       const body = this.ledger.event(turn.originEventId)?.body;
-      const files = typeof body?.attachmentSource === "string" ? quotedUploads(this.ledger, body.attachmentSource) : [];
+      const files = quotedUploads(this.ledger, body?.attachmentSource);
       if (Array.isArray(body?.attachments)) files.push(...body.attachments as MessageAttachment[]);
       if (!files.length) return [];
       if (turn.admission === "delegation") throw new WorkError("stream_files_unsupported",422);

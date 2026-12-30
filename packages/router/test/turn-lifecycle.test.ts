@@ -70,6 +70,23 @@ it("clears phase on offline release and records a fresh claim", async () => {
   expect(h.ledger.events(sessionId).filter(e => e.kind === "turn").map(e => e.body.phase ?? e.body.state))
     .toEqual(["queued", "starting", "queued", "starting", "running"]);
 });
+it("separates delivered text and origin, and only grants accepted, visible updates from this owner", async () => {
+  const { taskId, sessionId } = await setup(); await h.round();
+  const inject = vi.fn(async () => {});
+  Object.assign(h.host, { steer: inject });
+  const input = { personId: owner, text: "/discuss prices", idempotencyKey: "origin",
+    display: { forwarded: { source: "main" } }, deliveryText: 'Discuss. Owner said "prices".' };
+  const { event } = await h.control.steer(sessionId, taskId, input);
+  expect(inject.mock.calls[0]).toContain(input.deliveryText);
+  expect(event.body).toMatchObject({ text: input.text, display: input.display, steerStatus: "accepted" });
+  await expect(h.control.steer(sessionId, taskId, { ...input, deliveryText: "different" })).rejects.toMatchObject({ status: 409 });
+  inject.mockRejectedValueOnce(new Error("lost"));
+  await h.control.steer(sessionId, taskId, { ...input, idempotencyKey: "uncertain" });
+  expect(h.ledger.acceptedSteers(taskId, owner).map(e => e.eventId)).toEqual([event.eventId]);
+  expect(h.ledger.acceptedSteers(taskId, "elsewhere")).toEqual([]);
+  h.ledger.redactBody(event.eventId);
+  expect(h.ledger.acceptedSteers(taskId, owner)).toEqual([]);
+});
 it("coalesces injection, keeps a lost acknowledgement visible and reconciles on completion", async () => {
   const { taskId, sessionId } = await setup();
   await h.round();
