@@ -47,7 +47,7 @@ A handshake can discover capabilities without proving model access. Pi has no se
 | OpenCode | `init --kernel opencode --model provider/model` | OpenCode 2 `opencode` executable from `@opencode/cli`, native V2 provider configuration and state. Existing V1 uses the explicit compatibility path. |
 | Kimi | `init --kernel kimi` | Existing `kimi` executable and native login. |
 | Antigravity | `init --kernel agy` | Existing `agy` executable (Antigravity CLI) signed in with `agy acp --login` or its own `/login`. |
-| DeepSeek Harness | `init --kernel dsh` | Install `@deepseek-ai/dsh@0.2.2-rc.5` and set `DEEPSEEK_API_KEY`. |
+| DeepSeek Harness | `init --kernel dsh` | Install `@deepseek-ai/dsh@0.4.0-rc.2` and set `DEEPSEEK_API_KEY`. |
 | Hermes | `init --kernel hermes` | Install Hermes with the ACP and MCP extras and sign in to the active profile. |
 | OpenClaw | `init --kernel openclaw` | Existing local Gateway at the configured URL. Set `gatewayTokenEnv` to your token environment variable; product tools also need the [bundled plugin](api.md#openclaw-product-tools). |
 

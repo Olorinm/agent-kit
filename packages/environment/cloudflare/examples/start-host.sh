@@ -7,7 +7,7 @@ set -eu
 umask 022
 base=/opt/agent-environment
 host_dir=/home/user/.agent-host-service
-export PATH="/opt/agy-1.5.30/bin:/opt/dsh/node_modules/.bin:/opt/agent-host/node_modules/.bin:/opt/codex/node_modules/.bin:$PATH"
+export PATH="/opt/agy-1.6.6/bin:/opt/dsh/node_modules/.bin:/opt/agent-host/node_modules/.bin:/opt/codex/node_modules/.bin:$PATH"
 export HOME=/home/user
 
 if ! cmp -s "$base/agent-host.sha256" "$base/host-installed"; then
@@ -85,19 +85,19 @@ uses_kernel() {
   node -e 'const profile = require(process.argv[1]); process.exit(profile.runtimes.some(r => r.kernel === process.argv[2]) ? 0 : 1)' "$host_dir/host.json" "$1"
 }
 
-codex_version=0.177.3
+codex_version=0.180.0
 if uses_kernel codex && [ "$(node -p 'require("/opt/codex/node_modules/@openai/codex/package.json").version' 2>/dev/null || true)" != "$codex_version" ]; then
   npm install --prefix /opt/codex "@openai/codex@$codex_version"
 fi
 
 # Google publishes the release paths and SHA-512 digests in its platform-specific CLI manifests.
-if uses_kernel agy && [ ! -x /opt/agy-1.5.30/bin/agy ]; then
+if uses_kernel agy && [ ! -x /opt/agy-1.6.6/bin/agy ]; then
   case "$(dpkg --print-architecture)" in
-    amd64) payload=linux-x64/cli_linux_x64.tar.gz; digest=de52a594377781005cf96e28736e15f9e198abec6c473a366ada3c96072798d37a6327c8af4e6297e9bada5f3a1419c686588d85d09ac59a38335525d99dc868 ;;
-    arm64) payload=linux-arm/cli_linux_arm64.tar.gz; digest=9d8cd240217558b6bfd78d1128f61972266e2da8461f1c0a099e211042847863c50bc9873232f3927b123901585faa8513375b614cd4318817452b41562f0e83 ;;
+    amd64) payload=linux-x64/cli_linux_x64.tar.gz; digest=c094bc26f28e5fe1808ad9dc68362cb1e3d3baa02ddbc7431da85aee76a240887556cb34f412810cc953851b32e5cb9667013795d574b1bcfbb637c89f49c96a ;;
+    arm64) payload=linux-arm/cli_linux_arm64.tar.gz; digest=cadbc20a94043e7fd7d0c5441bdb98f8545171e8f9aa4f6cd68656278e12d6a9b1853928e26e334133bd6f0ecf25aaa74622f2f76960ee92f308c342e648e900 ;;
     *) echo "Unsupported Antigravity architecture" >&2; exit 1 ;;
   esac
-  package_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/$payload"
+  package_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.6-5246849309868032/$payload"
   staging=$(mktemp -d)
   trap 'rm -rf "$staging"' EXIT
   node --input-type=module - "$package_url" "$staging/agy.tgz" <<'DOWNLOAD'
@@ -109,19 +109,19 @@ await pipeline(response.body, createWriteStream(process.argv[3]));
 DOWNLOAD
   echo "$digest  $staging/agy.tgz" | sha512sum -c -
   tar -xzf "$staging/agy.tgz" -C "$staging" antigravity
-  install -d /opt/agy-1.5.30/bin
-  install -m 755 "$staging/antigravity" /opt/agy-1.5.30/bin/agy.new
-  /opt/agy-1.5.30/bin/agy.new --version
-  mv /opt/agy-1.5.30/bin/agy.new /opt/agy-1.5.30/bin/agy
+  install -d /opt/agy-1.6.6/bin
+  install -m 755 "$staging/antigravity" /opt/agy-1.6.6/bin/agy.new
+  /opt/agy-1.6.6/bin/agy.new --version
+  mv /opt/agy-1.6.6/bin/agy.new /opt/agy-1.6.6/bin/agy
   rm -rf "$staging"
   trap - EXIT
 fi
 
 if uses_kernel dsh; then
-  if [ ! -f "$base/dsh-installed-0.2.2-rc.5" ]; then
-    npm install --prefix /opt/dsh --omit=dev --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
+  if [ ! -f "$base/dsh-installed-0.4.0-rc.2" ]; then
+    npm install --prefix /opt/dsh --omit=dev --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.2
     dsh --version
-    touch "$base/dsh-installed-0.2.2-rc.5"
+    touch "$base/dsh-installed-0.4.0-rc.2"
   fi
 fi
 # Mau supplies the pinned offline skill bundle before publishing this start script.
