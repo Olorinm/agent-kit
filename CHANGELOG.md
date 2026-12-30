@@ -5,6 +5,12 @@ tag publishes a GitHub Release whose notes are this file's section for that vers
 section in the version-bump commit before tagging. Changes up to the versions listed under
 0.8.0-alpha.1 are in each package's own `CHANGELOG.md`.
 
+## [0.11.0-alpha.48] - 2026-12-30
+
+- Host and Router separate trusted per-turn instructions from contextual data, negotiate support with the active Host and preserve repeated instructions across Codex turns. Report session compaction on supported kernels.
+- Host lets a product save large tool results as private temporary files in the active workspace and removes them when the turn ends.
+- Router documents channel inputs and distinguishes rejected calls from uncertain outcomes so callers can recover without repeating a write.
+
 ## [0.11.0-alpha.47] - 2026-12-29
 
 - Environment treats Linux zombie (`Z`/`X`) processes in `/proc/<pid>/stat` as exited so unreaped containers without an init reaper do not fail leftover verification or stall shutdown cleanup.
