@@ -149,7 +149,6 @@ describe("official channel contracts", () => {
   });
   it("uses grammY while advancing Telegram offsets only after durable receipt", async () => {
     const c = context(), bot = new Bot("123:test", { botInfo: { id: 123, is_bot: true, first_name: "bot", username: "testbot" } });
-    const update = { update_id: 50, message: { message_id: 7, date: Math.floor(Date.now() / 1000), from: { id: 456, is_bot: false, first_name: "owner" }, chat: { id: 456, type: "private" as const, first_name: "owner" }, text: "hello" } };
     const offsets: number[] = [];
     bot.api.config.use(async (_previous, method, payload) => {
       if (method === "getWebhookInfo") return { ok: true, result: { url: "", has_custom_certificate: false, pending_update_count: 0 } };
@@ -157,6 +156,7 @@ describe("official channel contracts", () => {
       throw new Error("unexpected_method");
     });
     const channel = new Telegram("unused", bot); await channel.activate(c.value);
+    const update = { update_id: 50, message: { message_id: 7, date: c.value.checkpoint<number>("activation")!, from: { id: 456, is_bot: false, first_name: "owner" }, chat: { id: 456, type: "private" as const, first_name: "owner" }, text: "hello" } };
     const receive = c.value.receive; c.value.receive = () => { throw new Error("disk_full"); };
     await expect(channel.once()).rejects.toThrow(); expect(c.checkpoints.has("update")).toBe(false);
     c.value.receive = receive; await channel.once(); expect(c.checkpoints.get("update")).toBe(50);
