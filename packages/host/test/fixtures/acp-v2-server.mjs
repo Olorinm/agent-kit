@@ -33,12 +33,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === "initialize")
     reply({
       protocolVersion: 1,
-      agentInfo: { name: "OpenCode", version: process.env.ACP_V2_VERSION ?? "2.0.29" },
+      agentInfo: { name: process.env.ACP_V2_NAME ?? "OpenCode", version: process.env.ACP_V2_VERSION ?? "2.0.29" },
       authMethods: [{ id: "opencode-login", name: "Login" }],
       agentCapabilities: {
         loadSession: true,
         promptCapabilities: { embeddedContext: true, image: true },
         sessionCapabilities: {
+          ...(process.env.ACP_V2_NAME === "Kimi Code CLI" && { close: {} }),
           resume: {},
           list: {},
           fork: {},
@@ -48,6 +49,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         _meta: { "opencode/child-session-updates": true },
       },
     });
+  else if (method === "session/close") reply({});
   else if (["session/new", "session/resume", "session/load"].includes(method)) {
     if (method === "session/load") text(sessionId, "historical answer");
     // The adapter must retain native setup updates even before the lifecycle reply.

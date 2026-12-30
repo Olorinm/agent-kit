@@ -176,6 +176,19 @@ test("OpenCode 2 preserves native child attribution, commands, context annotatio
   );
 });
 
+test("Kimi releases its idle session for isolated replay and resumes after the reader releases it", async t => {
+  const { agent, entries } = await setup(t, { compaction: "kimi", env: { ACP_V2_NAME: "Kimi Code CLI" } });
+  const options = { additionalDirectories: ["/shared/granted"] };
+  await run(agent, options);
+  const page = await agent.sessions.history("host");
+  assert.ok(page.items.some(item => item.content?.text === "historical answer"));
+  const next = await run(agent, options);
+  assert.equal(next.find(e => e.type === "session.bound").resumed, true);
+  const calls = (await entries()).filter(c => ["session/close", "session/load", "session/resume"].includes(c.method));
+  assert.deepEqual(calls.map(c => c.method), ["session/close", "session/load", "session/close", "session/resume"]);
+  assert.deepEqual(calls[1].params.additionalDirectories, options.additionalDirectories);
+});
+
 test("OpenCode 2 preserves grants on resume, history and fork and deletes through ACP", async (t) => {
   const bindings = new MemoryBindingStore();
   const first = await setup(t, { bindings });

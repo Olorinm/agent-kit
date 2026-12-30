@@ -406,7 +406,7 @@ export function createNativeRuntime(
       }));
       commands = id => agent.sessionCommands(id);
       unloadSession = id => agent.unloadSession(id);
-      if (config.kernel === "opencode" || config.kernel === "agy") steer = (id, input) => agent.steer(id, input);
+      if (capabilities.features["controls.steer"].status !== "unsupported") steer = (id, input) => agent.steer(id, input);
       nativeCompaction = compaction !== undefined;
       break;
     }

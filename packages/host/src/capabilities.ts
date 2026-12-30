@@ -236,7 +236,7 @@ export function getKernelCapabilities(
         "configuration_required",
         "Requires a native elicitation request and a configured product handler; embedded clients must advertise supported elicitation modes.",
       );
-    if (kernel === "agy" || kernel === "opencode")
+    if (kernel === "agy" || kernel === "opencode" || kernel === "kimi")
       f["controls.steer"] = conditional("native_negotiation_required", "The connected ACP server must accept steering during an active prompt.");
     if (kernel === "opencode" || kernel === "kimi")
       f["controls.compact"] = conditional(
@@ -339,7 +339,6 @@ export function getKernelCapabilities(
     );
   const nativeUnavailable: Partial<Record<Kernel, Array<CapabilityName>>> = {
     pi: ["interactions.elicitation"],
-    kimi: ["controls.steer"],
     dsh: [
       "controls.steer", "controls.compact", "sessions.history", "sessions.fork",
       "sessions.delete", "interactions.questions", "interactions.elicitation",

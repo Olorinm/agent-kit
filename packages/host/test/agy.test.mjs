@@ -218,6 +218,7 @@ test("the agy adapter starts `agy acp` by default and selects transcript verific
     assert.deepEqual(agent.getOperationSupport(client), {
       resume: true,
       history: true,
+      steer: false,
       delete: false,
       compact: true,
       compactionTransport: "agy-transcript",

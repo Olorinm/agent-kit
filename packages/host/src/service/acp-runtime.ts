@@ -105,12 +105,8 @@ export function createAcpServiceRuntime(
         reason: "configuration_required",
         details: "Session resumption is disabled by the service-owner profile.",
       };
-    if (capabilities.kernel === "opencode" || capabilities.kernel === "agy") {
-      const meta = native._meta as JsonObject | undefined;
-      // Only advertise steering when the ACP server explicitly negotiates `_meta.steering.supported`.
-      // Sending a second `session/prompt` to Antigravity ACP aborts the active tool step.
-      const supported = (meta?.steering as JsonObject | undefined)?.supported === true;
-      capabilities.features["controls.steer"] = supported
+    if (capabilities.features["controls.steer"].status === "conditional") {
+      capabilities.features["controls.steer"] = operations.steer
         ? { status: "supported", details: "Steering is scoped to an active native prompt." }
         : { status: "unsupported", reason: "native_not_supported", details: "The connected harness offers no safe steering method." };
     }

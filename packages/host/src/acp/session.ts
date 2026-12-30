@@ -191,6 +191,12 @@ export class AcpAgent {
             const client = await reader.connect();
             if (reader.getCapabilities(client).loadSession !== true)
               throw new Error("native_session_history_unsupported");
+            // Kimi locks each session to one CLI. Release only our idle binding before
+            // replay, and close the reader's session before returning it to the caller.
+            const exclusive = this.isKimi(connected) && object(this.getCapabilities(connected).sessionCapabilities).close != null;
+            const owner = this.openedSessions.get(connected)?.get(id);
+            const directories = await this.preserveDirectories(connected, id, cwd(o.cwd), o.signal);
+            if (exclusive && owner && this.options.resumeSessions !== false) await this.unloadSession(owner);
             const items: JsonValue[] = [];
             const stop = client.addNotificationHandler((n) => {
               const p = object(n.params);
@@ -203,15 +209,11 @@ export class AcpAgent {
                   sessionId: id,
                   cwd: cwd(o.cwd),
                   mcpServers: [],
-                  ...(await this.preserveDirectories(
-                    connected,
-                    id,
-                    cwd(o.cwd),
-                    o.signal,
-                  )),
+                  ...directories,
                 },
                 { signal: o.signal, timeoutMs: 30_000 },
               );
+              if (exclusive) await client.request("session/close", { sessionId: id }, { timeoutMs: 10_000 });
               return sessionPage(items);
             } finally {
               stop();
@@ -471,6 +473,10 @@ export class AcpAgent {
         (native.loadSession === true ||
           object(native.sessionCapabilities).resume != null),
       history: native.loadSession === true,
+      // Kimi advertises the extension on initialize itself. Other servers nest it in agentCapabilities.
+      steer: [native, this.getInitialization(client)].some(
+        source => object(object(source._meta).steering).supported === true,
+      ),
       delete:
         object(native.sessionCapabilities).delete != null,
       compact: transport !== undefined,
@@ -489,6 +495,9 @@ export class AcpAgent {
   ): readonly JsonObject[] {
     return this.commands.get(client)?.get(sessionId) ?? [];
   }
+  private isKimi(client: StdioJsonRpcClient): boolean {
+    return object(this.getInitialization(client).agentInfo).name === "Kimi Code CLI";
+  }
   private isOpenCodeV2(client: StdioJsonRpcClient): boolean {
     if (this.options.compaction !== "opencode") return false;
     const info = object(this.getInitialization(client).agentInfo);
@@ -503,8 +512,9 @@ export class AcpAgent {
     cwd: string,
     signal?: AbortSignal,
   ): Promise<JsonObject> {
-    // V2 load/fork replaces grants. Reading history must not silently revoke them.
-    if (!this.isOpenCodeV2(client)) return {};
+    // OpenCode 2 and Kimi replace directory grants on load/fork.
+    if (!this.isOpenCodeV2(client) && !(this.isKimi(client) &&
+        object(this.getCapabilities(client).sessionCapabilities).additionalDirectories != null)) return {};
     if (object(this.getCapabilities(client).sessionCapabilities).list == null)
       throw new Error("native_session_directory_lookup_unsupported");
     let cursor: string | undefined;
@@ -1034,10 +1044,9 @@ export class AcpAgent {
           && object(this.getInitialization(client).agentInfo).name === "deepseek-harness-acp") {
         prompt.splice(0, 2, { ...first, text: prefix + "\n\n" + first.text });
       }
-      const extensionSteer = object(object(this.getCapabilities(client)._meta).steering).supported === true;
       const verify = agyCommand ? await watchAgyCompaction(this.options, threadId, agyCommand) : undefined;
       if (agyControl && !verify) throw new Error("agy_compaction_transcript_unavailable");
-      if (!agyCommand && extensionSteer) {
+      if (!agyCommand && this.getOperationSupport(client).steer) {
         const transport = client;
         const sessionId = threadId;
         this.steering.set(request.sessionId, async text => {

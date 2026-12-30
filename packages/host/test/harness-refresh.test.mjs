@@ -93,6 +93,38 @@ for (const kernel of ["opencode", "kimi", "agy", "hermes"])
     assert.notEqual(await keyFor({ ...config, cwd: resolve(cwd, "other") }), initialKey);
   });
 
+for (const [kernel, location] of [["kimi", "top"], ["opencode", "nested"]])
+  test(`ACP ${kernel} only acknowledges injected steering on the original prompt`, async t => {
+    const cwd = await workspace(t);
+    const log = join(cwd, "wire.jsonl");
+    const runtime = createNativeRuntime({
+      id: kernel, kernel, cwd, options: {
+        command: process.execPath, args: [resolve("test/fixtures/acp-control-server.mjs")],
+        env: { ACP_CONTROL_LOG: log, ACP_STEERING: location },
+      },
+    }, cwd);
+    const token = "acp-steering-test-token";
+    const server = await startAgentHostServer({ stateDirectory: cwd, token, runtimes: [runtime] });
+    t.after(() => server.close());
+    const client = new AgentHostClient({ baseUrl: server.url, token });
+    assert.equal((await client.discover(kernel)).controls.steer, true);
+    const task = await client.start({ runtimeId: kernel, sessionId: "bound", input: "hold" });
+    const result = await task.wait({
+      signal: AbortSignal.timeout(5000),
+      async onEvent({ event }) {
+        if (event.type !== "assistant.delta") return;
+        await assert.rejects(client.steer(task.runId, "idle", "one"), /steer_not_applied/);
+        await client.steer(task.runId, "extra", "two");
+        await client.steer(task.runId, "extra", "two");
+      },
+    });
+    assert.equal(result.status, "completed");
+    const calls = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
+    assert.equal(calls.filter(c => c.method === "session/prompt").length, 1);
+    assert.deepEqual(calls.filter(c => c.method === "_session/steering").map(c => c.params),
+      ["idle", "extra"].map(text => ({ sessionId: "native-control-session", prompt: [{ type: "text", text }] })));
+  });
+
 test("ACP discovery reports actual history/delete support and preserves the native identity", async (t) => {
   const cwd = await workspace(t);
   for (const [kernel, fixture, expected] of [
@@ -117,6 +149,7 @@ test("ACP discovery reports actual history/delete support and preserves the nati
         discovered.capabilities.features["sessions.delete"].status,
         expected ? "supported" : "unsupported",
       );
+      assert.equal(discovered.capabilities.features["controls.steer"].status, "unsupported");
       if (expected) {
         assert.equal(
           discovered.capabilities.features["sessions.history"].status,
