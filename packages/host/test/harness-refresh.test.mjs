@@ -105,24 +105,28 @@ for (const [kernel, location] of [["kimi", "top"], ["opencode", "nested"]])
     }, cwd);
     const token = "acp-steering-test-token";
     const server = await startAgentHostServer({ stateDirectory: cwd, token, runtimes: [runtime] });
-    t.after(() => server.close());
-    const client = new AgentHostClient({ baseUrl: server.url, token });
-    assert.equal((await client.discover(kernel)).controls.steer, true);
-    const task = await client.start({ runtimeId: kernel, sessionId: "bound", input: "hold" });
-    const result = await task.wait({
-      signal: AbortSignal.timeout(5000),
-      async onEvent({ event }) {
-        if (event.type !== "assistant.delta") return;
-        await assert.rejects(client.steer(task.runId, "idle", "one"), /steer_not_applied/);
-        await client.steer(task.runId, "extra", "two");
-        await client.steer(task.runId, "extra", "two");
-      },
-    });
-    assert.equal(result.status, "completed");
-    const calls = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
-    assert.equal(calls.filter(c => c.method === "session/prompt").length, 1);
-    assert.deepEqual(calls.filter(c => c.method === "_session/steering").map(c => c.params),
-      ["idle", "extra"].map(text => ({ sessionId: "native-control-session", prompt: [{ type: "text", text }] })));
+    // Close the Host before workspace cleanup. Windows locks the open database and child cwd.
+    try {
+      const client = new AgentHostClient({ baseUrl: server.url, token });
+      assert.equal((await client.discover(kernel)).controls.steer, true);
+      const task = await client.start({ runtimeId: kernel, sessionId: "bound", input: "hold" });
+      const result = await task.wait({
+        signal: AbortSignal.timeout(5000),
+        async onEvent({ event }) {
+          if (event.type !== "assistant.delta") return;
+          await assert.rejects(client.steer(task.runId, "idle", "one"), /steer_not_applied/);
+          await client.steer(task.runId, "extra", "two");
+          await client.steer(task.runId, "extra", "two");
+        },
+      });
+      assert.equal(result.status, "completed");
+      const calls = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
+      assert.equal(calls.filter(c => c.method === "session/prompt").length, 1);
+      assert.deepEqual(calls.filter(c => c.method === "_session/steering").map(c => c.params),
+        ["idle", "extra"].map(text => ({ sessionId: "native-control-session", prompt: [{ type: "text", text }] })));
+    } finally {
+      await server.close();
+    }
   });
 
 test("ACP discovery reports actual history/delete support and preserves the native identity", async (t) => {

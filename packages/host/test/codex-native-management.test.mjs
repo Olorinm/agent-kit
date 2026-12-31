@@ -17,10 +17,16 @@ async function setup(t, version) {
   t.after(() => server.close());
   return { cwd, log, url: server.url, client: new AgentHostClient({ baseUrl: server.url, token: "native-test-secret-token" }) };
 }
+// Exercise request keys across independent connections. With both ends on the same
+// event loop, a slow synchronous commit can race a poll against idle socket expiry.
+function submissionClient(baseUrl) {
+  return new AgentHostClient({ baseUrl, token: "native-test-secret-token", headers: { connection: "close" } });
+}
 test("submissions are idempotent across concurrent clients and conflict before another execution", async t => {
-  const { client } = await setup(t);
+  const { url } = await setup(t);
+  const client = submissionClient(url);
   const input = { runtimeId: "codex", sessionId: "one", requestKey: "trigger:1", input: "hello" };
-  const [a, b] = await Promise.all([client.start(input), client.start(input)]);
+  const [a, b] = await Promise.all([client.start(input), submissionClient(url).start(input)]);
   assert.equal(a.runId, b.runId);
   assert.equal((await client.findRun("codex", input.requestKey)).id, a.runId);
   await assert.rejects(client.start({ ...input, input: "changed" }), /request_key_conflict/);
@@ -37,7 +43,7 @@ test("submission receipts and native bindings survive restart and administrative
     const runtime = createNativeRuntime({ ...config, nativeAccess }, cwd);
     const server = await startAgentHostServer({ stateDirectory: cwd, token: "native-test-secret-token", runtimes: [runtime] });
     t.after(() => server.close());
-    return { server, client: new AgentHostClient({ baseUrl: server.url, token: "native-test-secret-token" }) };
+    return { server, client: submissionClient(server.url) };
   };
   const first = await launch(undefined);
   const input = { runtimeId: "codex", sessionId: "persistent", requestKey: "durable-trigger", input: "first" };
